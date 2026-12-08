@@ -298,7 +298,9 @@ class SparsityVerdictTests(unittest.TestCase):
 
 
 class SolveScopeWarningTests(unittest.TestCase):
-    """A non-converged RFE ranking / fold solve must not read like a rejected fit."""
+    """A non-converged RFE ranking / fold solve is labelled with its scope and,
+    since [FIX SUPPORT-GATE], rejects the fit (the support it chose is unreliable)
+    unless PHEASY_ACCEPT_UNCONVERGED_SUPPORT=1."""
 
     @staticmethod
     def _lsmr_result(istop=7, itn=5000):
@@ -318,7 +320,8 @@ class SolveScopeWarningTests(unittest.TestCase):
         for scope in ("ranking", "fold"):
             msg = self._warn(scope)
             self.assertIn("LSMR did not converge [%s]" % scope, msg)
-            self.assertIn("not part of the acceptance gate", msg)
+            self.assertIn("selected support is unreliable", msg)
+            self.assertIn("PHEASY_ACCEPT_UNCONVERGED_SUPPORT=1", msg)
             self.assertIn("istop=7, iterations=5000", msg)
         msg = self._warn("full")
         self.assertIn("[full]", msg)
@@ -336,7 +339,9 @@ class SolveScopeWarningTests(unittest.TestCase):
                "PHEASY_CV_GROUP_SIZE": "12", "PHEASY_RFE_STEP": "0.2"}
         env.update(extra)
         clean = {k: v for k, v in os.environ.items()
-                 if k != "PHEASY_RFE_FINAL_LSMR_MAXITER"}
+                 if k not in ("PHEASY_RFE_FINAL_LSMR_MAXITER",
+                              "PHEASY_ACCEPT_UNCONVERGED_SUPPORT",
+                              "PHEASY_LSQR_MAXITER_CEILING", "PHEASY_RFE_WARM_START")}
         with patch.dict(os.environ, clean, clear=True), patch.dict(os.environ, env), \
                 contextlib.redirect_stdout(io.StringIO()) as log, \
                 warnings.catch_warnings(record=True) as w:
@@ -357,9 +362,10 @@ class SolveScopeWarningTests(unittest.TestCase):
         beta[:4] = rng.normal(size=4)
         return dense, dense @ beta + 1e-3 * rng.normal(size=120)
 
-    def test_rfe_ranking_nonconvergence_is_labelled_and_fit_accepted(self):
+    def test_rfe_ranking_nonconvergence_is_labelled_and_vetoes(self):
         # production operator: the final refit is exact, so only ranking / fold
-        # LSMR solves fail -- labelled, and they do not veto the fit
+        # LSMR solves fail -- labelled, and since [FIX SUPPORT-GATE] they veto
+        # the fit: the exact refit is computed on the support they chose
         import scipy.sparse as sp
         dense, y = self._problem()
         A = opt.TwoLevelSM(sp.csr_matrix(dense), sp.identity(10, format="csr"))
@@ -368,7 +374,22 @@ class SolveScopeWarningTests(unittest.TestCase):
         self.assertFalse(any("[full]" in m for m in msgs), msgs[:3])
         self.assertTrue(bad)
         self.assertTrue(set(bad) <= {"ranking", "fold"}, bad)
+        self.assertFalse(r["fit_accepted"])
+        sel = r["support_selection"]
+        self.assertFalse(sel["converged"])
+        self.assertEqual(sel["n_nonconverged"], len(bad))
+        self.assertGreater(sel["nonconverged_by_scope"]["ranking"], 0)
+        self.assertIn("ranking / fold solves did not converge", r["not_accepted_reason"])
+
+    def test_unconverged_support_can_be_accepted_knowingly(self):
+        import scipy.sparse as sp
+        dense, y = self._problem()
+        A = opt.TwoLevelSM(sp.csr_matrix(dense), sp.identity(10, format="csr"))
+        r, _, bad, log = self._rfe(A, y, PHEASY_ACCEPT_UNCONVERGED_SUPPORT="1")
+        self.assertTrue(bad)
         self.assertTrue(r["fit_accepted"])
+        self.assertTrue(r["support_selection"]["override"])
+        self.assertIn("PHEASY_ACCEPT_UNCONVERGED_SUPPORT=1", log)
 
     def test_rfe_final_lsmr_fallback_is_labelled_full_and_vetoes(self):
         # an operator the exact refit cannot slice falls back to LSMR for the
@@ -399,11 +420,13 @@ class SolveScopeWarningTests(unittest.TestCase):
 
     def test_final_cap_rescues_the_fit_without_touching_ranking(self):
         # shared cap 1 (every ranking / fold solve fails, as on Mg4C60), final
-        # cap 5000: the delivered solve converges and the fit is accepted
+        # cap 5000: the delivered solve converges; the fit is then accepted
+        # only with the unconverged support accepted knowingly
         from scipy.sparse.linalg import aslinearoperator
         dense, y = self._problem()
         r, msgs, bad, _ = self._rfe(aslinearoperator(dense), y,
-                                    PHEASY_RFE_FINAL_LSMR_MAXITER="5000")
+                                    PHEASY_RFE_FINAL_LSMR_MAXITER="5000",
+                                    PHEASY_ACCEPT_UNCONVERGED_SUPPORT="1")
         self.assertTrue(bad)
         self.assertTrue(set(bad) <= {"ranking", "fold"}, bad)
         self.assertTrue(r["fit_accepted"])
@@ -421,6 +444,123 @@ class SolveScopeWarningTests(unittest.TestCase):
                     opt._rfe_final_lsmr_maxiter()
         with patch.dict(os.environ, {"PHEASY_RFE_FINAL_LSMR_MAXITER": " "}):
             self.assertIsNone(opt._rfe_final_lsmr_maxiter())
+
+
+class LsmrBudgetAndWarmStartTests(unittest.TestCase):
+    """[FIX LSMR-BUDGET] / [FIX RFE-WARM] / [FIX SUPPORT-GATE]."""
+
+    _KEYS = ("PHEASY_LSQR_MAXITER", "PHEASY_LSQR_MAXITER_CEILING",
+             "PHEASY_RFE_WARM_START", "PHEASY_ACCEPT_UNCONVERGED_SUPPORT",
+             "PHEASY_RFE_FINAL_LSMR_MAXITER")
+
+    def _clean(self, **env):
+        base = {k: v for k, v in os.environ.items() if k not in self._KEYS}
+        base.update(env)
+        return patch.dict(os.environ, base, clear=True)
+
+    def test_budget_explicit_cap_is_hard(self):
+        with self._clean(PHEASY_LSQR_MAXITER="7"):
+            self.assertEqual(opt._lsmr_iteration_budget(5000), 7)
+
+    def test_budget_default_is_the_ceiling(self):
+        with self._clean():
+            self.assertEqual(opt._lsmr_iteration_budget(5000), 50000)
+        with self._clean(PHEASY_LSQR_MAXITER_CEILING="12000"):
+            self.assertEqual(opt._lsmr_iteration_budget(5000), 12000)
+        with self._clean(PHEASY_LSQR_MAXITER_CEILING="100"):
+            self.assertEqual(opt._lsmr_iteration_budget(5000), 5000)
+
+    def test_budget_rejects_nonpositive(self):
+        for env in ({"PHEASY_LSQR_MAXITER": "0"}, {"PHEASY_LSQR_MAXITER_CEILING": "-1"}):
+            with self._clean(**env):
+                with self.assertRaises(ValueError):
+                    opt._lsmr_iteration_budget(5000)
+
+    @staticmethod
+    def _illcond(n=400, p=60, seed=1):
+        rng = np.random.default_rng(seed)
+        U, _ = np.linalg.qr(rng.normal(size=(n, p)))
+        V, _ = np.linalg.qr(rng.normal(size=(p, p)))
+        A = (U * np.logspace(0, -3, p)) @ V.T
+        x = rng.normal(size=p)
+        return A, A @ x + 1e-6 * rng.normal(size=n)
+
+    def _op(self):
+        import scipy.sparse as sp
+        A, y = self._illcond()
+        return A, y, opt.TwoLevelSM(sp.csr_matrix(A), sp.identity(A.shape[1], format="csr"))
+
+    def test_solve_subset_default_cap_converges_where_the_hard_cap_does_not(self):
+        A, y, op = self._op()
+        cols = np.arange(A.shape[1])
+        sink = []
+        with self._clean(PHEASY_LSQR_MAXITER="20"):
+            opt._solve_subset(op, y, None, cols, diag_sink=sink, diag_scope="ranking")
+        with self._clean():
+            x = opt._solve_subset(op, y, None, cols, lsmr_maxiter=20,
+                                  diag_sink=sink, diag_scope="ranking")
+        hard, auto = sink
+        self.assertEqual((hard["istop"], hard["maxiter"]), (7, 20))
+        self.assertFalse(hard["converged"])
+        self.assertTrue(auto["converged"])
+        self.assertEqual(auto["maxiter"], 50000)
+        self.assertGreater(auto["itn"], 20)
+        ref = np.linalg.lstsq(A, y, rcond=None)[0]
+        np.testing.assert_allclose(x, ref, rtol=1e-4, atol=1e-6)
+
+    def test_warm_start_cuts_iterations_and_keeps_the_solution(self):
+        A, y, op = self._op()
+        cols = np.arange(A.shape[1])
+        sink = []
+        with self._clean():
+            x_cold = opt._solve_subset(op, y, None, cols, diag_sink=sink, diag_scope="ranking")
+            x_warm = opt._solve_subset(op, y, None, cols, diag_sink=sink,
+                                       diag_scope="ranking", x0=x_cold)
+            opt._solve_subset(op, y, None, cols, diag_sink=sink, diag_scope="ranking",
+                              x0=np.ones(3))   # malformed: ignored
+        cold, warm, bad = sink
+        self.assertFalse(cold["warm_start"])
+        self.assertTrue(warm["warm_start"])
+        self.assertLess(warm["itn"], cold["itn"])
+        np.testing.assert_allclose(x_warm, x_cold, rtol=1e-6, atol=1e-8)
+        self.assertFalse(bad["warm_start"])
+
+    def _rfe(self, A, y, **env):
+        import warnings
+        base = {"PHEASY_RFE_GRAM_GB": "0", "PHEASY_USE_GPU": "0", "PHEASY_GPU_SM": "0",
+                "PHEASY_CV_GROUP_SIZE": "10", "PHEASY_RFE_STEP": "0.2"}
+        base.update(env)
+        with self._clean(**base), contextlib.redirect_stdout(io.StringIO()), \
+                warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            o = opt.Optimizer("RFE-OLS", cv=3, rand_seed=0, use_gpu=False)
+            o.fit(A, y)
+        return o.results
+
+    def test_rfe_default_budget_converges_and_is_accepted(self):
+        # the same problem that fails at a hard 20-iteration cap converges with
+        # the default (unset) budget: support_selection is converged and accepted
+        A, y, op = self._op()
+        hard = self._rfe(op, y, PHEASY_LSQR_MAXITER="20")
+        self.assertFalse(hard["support_selection"]["converged"])
+        self.assertFalse(hard["fit_accepted"])
+        auto = self._rfe(op, y)
+        self.assertTrue(auto["support_selection"]["converged"], auto["support_selection"])
+        self.assertTrue(auto["fit_accepted"], auto.get("not_accepted_reason"))
+        diags = auto["backend_metadata"]["iterative_diagnostics"]
+        ranking = [d for d in diags if d.get("fit_scope") == "ranking"]
+        self.assertTrue(ranking)
+        self.assertFalse(ranking[0]["warm_start"])
+        if len(ranking) > 1:
+            self.assertTrue(all(d["warm_start"] for d in ranking[1:]))
+        folds = [d for d in diags if d.get("fit_scope") == "fold"]
+        self.assertTrue(folds and all(d["warm_start"] for d in folds))
+
+    def test_rfe_warm_start_can_be_disabled(self):
+        A, y, op = self._op()
+        r = self._rfe(op, y, PHEASY_RFE_WARM_START="0")
+        diags = r["backend_metadata"]["iterative_diagnostics"]
+        self.assertFalse(any(d.get("warm_start") for d in diags))
 
 
 class AvailableMemoryTests(unittest.TestCase):
@@ -525,9 +665,12 @@ class AvailableMemoryTests(unittest.TestCase):
         beta = np.zeros(10)
         beta[:4] = rng.normal(size=4)
         y = dense @ beta + 1e-3 * rng.normal(size=120)
+        # the 1-iteration cap also truncates every ranking / fold solve; this test
+        # is about the final refit's memory path, so accept that support knowingly
         env = {"PHEASY_LSQR_MAXITER": "1", "PHEASY_RFE_GRAM_GB": "0",
                "PHEASY_USE_GPU": "0", "PHEASY_GPU_SM": "0",
-               "PHEASY_CV_GROUP_SIZE": "12", "PHEASY_RFE_STEP": "0.2"}
+               "PHEASY_CV_GROUP_SIZE": "12", "PHEASY_RFE_STEP": "0.2",
+               "PHEASY_ACCEPT_UNCONVERGED_SUPPORT": "1"}
         results = {}
         for label, free_kb, avail_kb in (("cache", 1, 64 * 1024 ** 2),
                                          ("tight", 1, 1)):

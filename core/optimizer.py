@@ -1234,12 +1234,14 @@ def _dense_ols_fold_mse(A, y, splits):
 # read like a rejected fit (the same text used to say "check ... before using
 # these coefficients" for solves whose coefficients are never delivered).
 _SOLVE_SCOPE_NOTE = {
-    "ranking": ("RFE ranking solve: it only orders the features for elimination; "
-                "it is not part of the acceptance gate (fit_accepted) and its "
-                "coefficients are not delivered."),
-    "fold": ("CV fold solve: it only scores one validation fold; it is not part "
-             "of the acceptance gate (fit_accepted) and its coefficients are not "
-             "delivered."),
+    "ranking": ("RFE ranking solve: it orders the features for elimination, so "
+                "the selected support is unreliable; the fit is returned with "
+                "fit_accepted=False (support_selection.converged=False) unless "
+                "PHEASY_ACCEPT_UNCONVERGED_SUPPORT=1."),
+    "fold": ("CV fold solve: it scores the feature count the support is chosen "
+             "by, so the selected support is unreliable; the fit is returned with "
+             "fit_accepted=False (support_selection.converged=False) unless "
+             "PHEASY_ACCEPT_UNCONVERGED_SUPPORT=1."),
     "full": ("Full-data solve: counted by the acceptance gate, so the fit is "
              "returned with fit_accepted=False.  Check the fit residual and "
              "solver tolerances/iteration limit."),
@@ -3051,8 +3053,12 @@ def _ridge_normal_f64(A, y64, alpha, block_rows=20000):
 def _solve_subset(A, y, row_idx, col_idx, ridge_alpha=0.0, qr=False,
                   lsmr_atol=None, lsmr_btol=None, lsmr_maxiter=None,
                   block_rows=None, diag_floor=1e-12, column_scale=None,
-                  diag_sink=None, diag_scope="full", maxiter_override=None):
+                  diag_sink=None, diag_scope="full", maxiter_override=None,
+                  x0=None):
     """Solve min ||A[row_idx][:, col_idx] x - y[row_idx]||^2 (+ optional ridge).
+
+    x0 (coefficients of col_idx, same units as the returned vector) warm-starts
+    the operator-branch LSMR; the direct solvers ignore it.
 
     [FIX P09] the lsmr_* / block_rows / diag_floor knobs are threaded through
     from the estimator instead of being silently dropped on the floor.
@@ -3106,9 +3112,19 @@ def _solve_subset(A, y, row_idx, col_idx, ridge_alpha=0.0, qr=False,
                                (lsmr_btol if lsmr_btol is not None else 1e-8), op))
         # maxiter_override: the RFE final fallback's own cap
         # (PHEASY_RFE_FINAL_LSMR_MAXITER), which must win over the shared one
+        # and is a hard cap.  Otherwise [FIX LSMR-BUDGET]: the shared cap, and
+        # when PHEASY_LSQR_MAXITER is unset the cap is PHEASY_LSQR_MAXITER_CEILING.
         maxiter = (int(maxiter_override) if maxiter_override is not None else
-                   int(os.environ.get("PHEASY_LSQR_MAXITER", str(
-                       lsmr_maxiter if lsmr_maxiter is not None else 5000))))
+                   _lsmr_iteration_budget(lsmr_maxiter if lsmr_maxiter is not None
+                                          else 5000))
+        # [FIX RFE-WARM] warm start in the solver's (column-scaled) coordinates
+        xs0 = None
+        if x0 is not None:
+            xs0 = np.asarray(x0, dtype=np.float64).ravel()
+            if xs0.shape != (n,) or not np.isfinite(xs0).all():
+                xs0 = None
+            else:
+                xs0 = xs0 * scale
         if ridge_alpha > 0:
             sqrt_a = float(np.sqrt(ridge_alpha)) / scale
             base_op = op  # capture before reassignment below (closure safety)
@@ -3125,14 +3141,16 @@ def _solve_subset(A, y, row_idx, col_idx, ridge_alpha=0.0, qr=False,
             op = LinearOperator((base_op.shape[0] + n, n), matvec=mv_aug,
                                 rmatvec=rmv_aug, dtype=np.float64)
             y_sub = np.concatenate([y_sub, np.zeros(n)])
-        res = _lsmr(op, y_sub, atol=atol, btol=btol, maxiter=maxiter)
+        res = _lsmr(op, y_sub, atol=atol, btol=btol, maxiter=maxiter, x0=xs0)
         # only a solve recorded in diag_sink reaches the acceptance gate, so only
         # then does its scope say anything about fit_accepted
         _subset_info = _iterative_solver_info(
             res, "LSMR", scope=diag_scope if diag_sink is not None else None)
         if diag_sink is not None:
             diag_sink.append(dict(_subset_info, fit_scope=diag_scope,
-                                  n_features=int(len(col_idx))))
+                                  n_features=int(len(col_idx)),
+                                  maxiter=int(maxiter),
+                                  warm_start=xs0 is not None))
         return np.asarray(res[0], dtype=np.float64) / scale
 
     A_sub = A[:, col_idx]
@@ -6667,6 +6685,33 @@ def _rfe_final_lsmr_maxiter():
     return cap
 
 
+def _lsmr_iteration_budget(default_cap):
+    """Iteration cap of an RFE ranking / fold LSMR solve.
+
+    An explicit PHEASY_LSQR_MAXITER is a hard cap, exactly as before.  Unset,
+    the cap is PHEASY_LSQR_MAXITER_CEILING (default 50000, never below
+    default_cap): LSMR stops as soon as its tolerance test passes, so a higher
+    cap costs nothing on a problem that converges, and one LSMR run keeps its
+    Krylov space (restarting it in chunks stalls on ill-conditioned blocks).
+    A fixed 5000 did not scale with the problem: Mg2C60 c3=4.0 A (55,643
+    features) converged at 4970-4993 iterations, and at 4.5 / 5.0 A (up to
+    116,108 features) 67/85 and 132/133 solves stopped at the cap, so the RFE
+    support of those fits was chosen from truncated solves.
+    """
+    raw = os.environ.get("PHEASY_LSQR_MAXITER", "").strip()
+    if raw:
+        cap = int(raw)
+        if cap <= 0:
+            raise ValueError("PHEASY_LSQR_MAXITER must be a positive integer, got %r" % raw)
+        return cap
+    raw = os.environ.get("PHEASY_LSQR_MAXITER_CEILING", "").strip()
+    ceiling = int(raw) if raw else 50000
+    if ceiling <= 0:
+        raise ValueError("PHEASY_LSQR_MAXITER_CEILING must be a positive integer, "
+                         "got %r" % raw)
+    return max(int(default_cap), ceiling)
+
+
 def _cholesky_in_place():
     """[FIX RFE-CHOL] True when scipy's potrf factors a Fortran float64 array in
     place (no second n x n array), which the exact refit's memory gate assumes."""
@@ -7324,7 +7369,7 @@ class _RFECVBase:
             return resident_norms.index_select(0, cached_column_tensor)
 
         def solve(col_idx, row_idx=None, download=True, scope=None, maxiter=None,
-                  ridge=None):
+                  ridge=None, x0=None):
             nonlocal gpu_subset_solves, full_fit_coef, resident_subset_builds
             if resident_operator:
                 columns = resident_columns(col_idx)
@@ -7335,6 +7380,10 @@ class _RFECVBase:
                     ridge_alpha=self.ridge_alpha,
                     atol=float(os.environ.get("PHEASY_LSQR_ATOL", str(self.lsmr_atol))),
                     btol=float(os.environ.get("PHEASY_LSQR_BTOL", str(self.lsmr_btol))),
+                    # resident CGLS keeps the shared cap: [FIX LSMR-BUDGET]'s higher
+                    # default ceiling is for the float64 scipy LSMR path only (float32
+                    # CGLS can lose the gradient on long runs; see gpu_backend
+                    # _cgls_relative_floor)
                     maxiter=(int(maxiter) if maxiter is not None else
                              int(os.environ.get("PHEASY_LSQR_MAXITER", str(self.lsmr_maxiter)))),
                     # RFE's subset solves are for RANKING, not for delivering
@@ -7399,7 +7448,8 @@ class _RFECVBase:
                                  diag_sink=iterative_diagnostics,
                                  diag_scope=(scope if scope is not None
                                              else ("full" if row_idx is None else "fold")),
-                                 maxiter_override=maxiter)
+                                 maxiter_override=maxiter,
+                                 x0=x0)
 
         def operator_prediction(cols, rows, coef):
             nonlocal resident_subset_builds
@@ -7442,6 +7492,13 @@ class _RFECVBase:
         criterion = getattr(self, "_criterion", "cv")
         gpu_ranking_rounds = 0
         active = np.ones(n_features, dtype=bool)
+        # [FIX RFE-WARM] the previous round's full-data coefficients warm-start
+        # this round's ranking solve (surviving columns) and its fold solves
+        # (this round's ranking solution).  Only the iterative operator path
+        # uses it; the exact / dense / resident solvers ignore x0.
+        warm_start = os.environ.get("PHEASY_RFE_WARM_START", "1").lower() in (
+            "1", "true", "yes", "on")
+        warm_coef = None
         history = []      # (n_active, cv_mean, cv_se, support)
         history_bic = []  # [FIX P35] (n_active, bic, support) for TSQR BIC
 
@@ -7515,7 +7572,12 @@ class _RFECVBase:
             else:
                 defer_download = (resident_A is not None
                                   and os.environ.get("PHEASY_GPU_RFE_RANKING", "0").lower() in ("1", "true", "yes", "on"))
-                coef_active = solve(idx, download=not defer_download, scope="ranking")
+                coef_active = solve(idx, download=not defer_download, scope="ranking",
+                                    x0=(warm_coef[idx] if warm_start and warm_coef is not None
+                                        else None))
+                if warm_start and coef_active is not None:
+                    warm_coef = np.zeros(n_features, dtype=np.float64)
+                    warm_coef[idx] = np.asarray(coef_active, dtype=np.float64).ravel()
             if self.verbose:
                 nonzero_count = (int(torch.count_nonzero(full_fit_coef).item()) if coef_active is None
                                  else int(np.count_nonzero(coef_active)))
@@ -7555,7 +7617,13 @@ class _RFECVBase:
                 if _gram_loc is not None:
                     cv_mean, cv_se = _g_cv, _g_se
                 else:
-                    cv_mean, cv_se, _ = _cv_rmse(A, y, idx, solve, splits,
+                    if warm_start and warm_coef is not None:
+                        def _fold_solve(cols, rows=None, _w=warm_coef, **kw):
+                            kw.setdefault("x0", _w[cols])
+                            return solve(cols, rows, **kw)
+                    else:
+                        _fold_solve = solve
+                    cv_mean, cv_se, _ = _cv_rmse(A, y, idx, _fold_solve, splits,
                                                     n_jobs=self.n_jobs, predict=predict_subset,
                                                     score=score_subset if resident_A is not None else None)
                 history.append((n_active, cv_mean, cv_se, active.copy()))
@@ -9111,6 +9179,27 @@ class Optimizer(object):
                 if isinstance(_diag, dict) and _diag.get("fit_scope", "full") == "full":
                     _solver_infos.append(_diag)
         _nonconverged = [x for x in _solver_infos if x.get("converged") is False]
+        # [FIX SUPPORT-GATE] the ranking / fold solves choose the support that
+        # the exact final refit is computed on.  They used to be warning-only,
+        # so a fit whose support came from truncated solves (Mg2C60 5.0 A:
+        # 132/133 at the iteration cap) was still fit_accepted=True.
+        self._results.pop("support_selection", None)
+        _support_bad = []
+        if isinstance(_meta, dict) and _meta.get("iterative_diagnostics"):
+            _sel = [d for d in _meta["iterative_diagnostics"]
+                    if isinstance(d, dict) and d.get("fit_scope") in ("ranking", "fold")]
+            _support_bad = [d for d in _sel if d.get("converged") is False
+                            and not d.get("floor_accepted")]
+            if _sel:
+                self._results["support_selection"] = {
+                    "converged": not _support_bad,
+                    "n_solves": len(_sel),
+                    "n_nonconverged": len(_support_bad),
+                    "nonconverged_by_scope": {
+                        sc: sum(1 for d in _support_bad if d.get("fit_scope") == sc)
+                        for sc in ("ranking", "fold")},
+                    "max_iterations": max((int(d.get("itn") or 0) for d in _sel), default=0),
+                }
         # [FIX F32-ITER] a converged float32 iterate is not a certified answer
         for _k in ("not_accepted_reason", "float32_iterative_delivered",
                    "float32_iterative_override"):
@@ -9120,6 +9209,20 @@ class Optimizer(object):
             _reasons.append("an iterative solve counted by the acceptance gate did "
                             "not converge (%s)" % ", ".join(
                                 sorted({str(x.get("solver")) for x in _nonconverged})))
+        if _support_bad:
+            _n_sel = self._results["support_selection"]["n_solves"]
+            if _env_on("PHEASY_ACCEPT_UNCONVERGED_SUPPORT", "0"):
+                self._results["support_selection"]["override"] = True
+                print("[accept] WARNING: %d of %d RFE ranking / fold solves did not "
+                      "converge; accepted only because PHEASY_ACCEPT_UNCONVERGED_SUPPORT=1"
+                      % (len(_support_bad), _n_sel), flush=True)
+            else:
+                _reasons.append(
+                    "%d of %d RFE ranking / fold solves did not converge, so the "
+                    "selected support is not reliable.  Raise PHEASY_LSQR_MAXITER_CEILING "
+                    "(an explicit PHEASY_LSQR_MAXITER is a hard cap and overrides it); "
+                    "PHEASY_ACCEPT_UNCONVERGED_SUPPORT=1 accepts it knowingly"
+                    % (len(_support_bad), _n_sel))
         _f32_iter = _float32_iterative_deliveries(self._results, A, method)
         if _f32_iter:
             self._results["float32_iterative_delivered"] = _f32_iter
