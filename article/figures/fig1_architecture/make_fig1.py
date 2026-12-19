@@ -10,8 +10,9 @@
 (d) multi-GPU: shards balanced by nonzeros, and spare cards take folds, alphas
     or methods from a shared queue
 
-Every number printed on the schematic is read from ./data/key_numbers.csv,
-which names its source. Writes fig1_architecture.{pdf,png}.
+Every measured number printed on the schematic is read from
+./data/key_numbers.csv, which names its source; panels (c) and (d) state
+scalings, and Figure 4 gives the measured values for the large supercell. Writes fig1_architecture.{pdf,png}.
 """
 import sys
 from pathlib import Path
@@ -97,10 +98,12 @@ for i, s in enumerate(["-s   cluster space", "-c   symmetry + invariance: NS",
     text(bx[0][0] + 0.12, ya1 - 0.34 - 0.155 * i, s, ha="left", size=S.SMALL - 0.5)
 text(cx[1], ya1 - 0.13, "pheasy-gpu fit engine", size=S.FONT_SIZE, weight="bold",
      color=S.GPU_DARK)
-for i, s in enumerate(["OLS \u00b7 RIDGE \u00b7 LASSO \u00b7 ALASSO",
-                       "RFE-OLS \u00b7 RFE-OLS-TSQR \u00b7 ARDR \u00b7 RVM",
-                       "grouped CV \u00b7 debias \u00b7 acceptance gate"]):
-    text(cx[1], ya1 - 0.34 - 0.155 * i, s, size=S.SMALL - 0.5)
+# pheasy 0.0.2 exposes OLS and LASSO on its command line; the rest are added here
+for i, (s, c) in enumerate([("OLS \u00b7 LASSO   (pheasy command line)", S.TEXT2),
+                            ("+ RIDGE \u00b7 ALASSO \u00b7 RFE-OLS", S.GPU_DARK),
+                            ("+ RFE-OLS-TSQR \u00b7 ARDR \u00b7 RVM", S.GPU_DARK),
+                            ("grouped CV \u00b7 debias \u00b7 acceptance gate", S.TEXT)]):
+    text(cx[1], ya1 - 0.31 - 0.14 * i, s, size=S.SMALL - 0.5, color=c)
 text(cx[2], ya1 - 0.13, "the same output files", size=S.SMALL, weight="bold",
      color="#1d6b33")
 for i, s in enumerate(["FC2 / FC3: phonopy, phono3py HDF5", "ShengBTE CONTROL",
@@ -181,14 +184,15 @@ text(smx0 + smw + 0.09, 1.40, "\u00b7", size=12)
 text((nsx0 + x1) / 2 - 0.02, 1.86, "A v = SM\u2032 (NS v)", size=S.SMALL - 0.5)
 text(x1 - 0.08, 0.80, "dense A\nnever formed", size=S.SMALL - 1.5, ha="right",
      color=S.TEXT2, linespacing=1.05)
-callout(x0, x1, yc0, yc1, f"{K['sm_gib']} GiB",
-        f"instead of {K['dense_a_gib']} GiB\nfor dense A ({K['mg_atoms']} atoms)")
+callout(x0, x1, yc0, yc1, "O(nnz)",
+        "memory of SM\u2032 + NS,\nnot n \u00d7 p of dense A")
 
 # ---------------------------------------------------------------- (d)
 x0, x1 = cols[2]
 header(x0, 2.36, "d", "Multi-GPU sharding", "balanced by nonzeros; shared fold queue")
-share = float(K["shard_index_share"])
-bars = [("by index", [share, 100 - share], S.WARN),
+# schematic proportions only: an even split by row index overfills one card when
+# the nonzeros per row are uneven; the balanced split gives each card the same share
+bars = [("by row index", [66.0, 34.0], S.WARN),
         ("by nonzeros", [50.0, 50.0], S.GOOD)]
 bw, bh = 0.92, 0.17
 for j, (lab, parts, col) in enumerate(bars):
@@ -200,11 +204,10 @@ for j, (lab, parts, col) in enumerate(bars):
         w = bw * p / 100
         ax.add_patch(Rectangle((left, yy), w, bh, fc=["#3f88e4", "#9fc4f2"][k], ec="white",
                                lw=1.0, zorder=2))
-        text(left + w / 2, yy + bh / 2, f"{p:.0f} %", size=S.SMALL - 1.5,
+        text(left + w / 2, yy + bh / 2, f"card {k}", size=S.SMALL - 1.5,
              color="white" if k == 0 else S.TEXT, z=6)
         left += w
-    note = (f"{K['shard_index_gib']} GiB on card 0" if j == 0 else
-            f"{K['shard_balanced_gib']} GiB per card")
+    note = "card 0 overfull" if j == 0 else "equal per card"
     text(x0 + 0.02 + bw + 0.06, yy + bh / 2, note, size=S.SMALL - 1, ha="left", color=col)
 # shared fold queue
 qy = 1.00
@@ -219,11 +222,10 @@ for i in range(3):
     box(x1 - 0.50, gy - 0.065, x1 - 0.06, gy + 0.065, "white", S.TEXT2, lw=0.6, r=0.02)
     text(x1 - 0.28, gy, f"GPU {i}", size=S.SMALL - 1.5)
     arrow(x0 + 0.89, qy, x1 - 0.52, gy, color=S.TEXT2, lw=0.6, ms=5)
-text(x0 + 0.02, 0.70, f"one card already streams SM\u2032 at\n~{K['one_card_bw']} GB/s, "
-     f"{K['one_card_bw_frac']} % of its peak", size=S.SMALL - 1.5, ha="left", color=S.TEXT2,
-     linespacing=1.05)
-callout(x0, x1, yc0, yc1, f"{K['shard_balanced_gib']} GiB",
-        f"per card, not {K['shard_index_gib']}\non card 0 (2 cards)")
+text(x0 + 0.02, 0.70, "no peer links: shards save memory,\nspare cards add throughput",
+     size=S.SMALL - 1.5, ha="left", color=S.TEXT2, linespacing=1.05)
+callout(x0, x1, yc0, yc1, "1/k",
+        "of the nonzeros on each\nof k cards, 32-bit indices")
 
 out = S.save(fig, HERE / "fig1_architecture")
 print("\n".join(str(p) for p in out))

@@ -15,7 +15,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 FIGS = ["fig1_architecture", "fig2_speed_agreement", "fig3_mos2_screening",
-        "fig4_mg4c60_production", "fig5_mg4c60_wigner", "toc_graphic"]
+        "fig4_large_production", "fig5_large_wigner", "toc_graphic"]
 
 
 def main(argv):

@@ -1,0 +1,4 @@
+# Figure 5c. Cumulative kappa_P and kappa_C (W m^-1 K^-1, trace/3) against phonon frequency
+# for the production fit, from the phono3py kappa-*.hdf5 mode data (mode_kappa_P, mode_kappa_C).
+# RUNS_NEEDED.md R6. freq_THz ascending; values are cumulative sums up to freq_THz.
+freq_THz,kappa_P_cum,kappa_C_cum

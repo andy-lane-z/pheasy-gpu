@@ -2,8 +2,7 @@
 """Figure 2 -- speed in both regimes and agreement with the CPU path.
 
 (a) dense regime, MnIn2Se4 4,536 x 3,678: CPU (one process / 16 workers) vs GPU
-(b) iterative regime, identical penalty grids: MnIn2Se4 LASSO/ALASSO and the
-    Mg4C60 24-configuration RIDGE CV slice
+(b) iterative regime, identical penalty grids: MnIn2Se4 LASSO and ALASSO
 (c) agreement of the exact GPU solvers with CPU references
 (d) raw LASSO coefficients at fixed penalty, FISTA vs coordinate descent
 
@@ -106,9 +105,8 @@ for i, r in enumerate(itr):
              fontsize=S.SMALL - 0.5, color=S.TEXT)
     axB.text(i - w / 2, cpu * 1.12, f"{cpu:.0f}" if cpu >= 100 else f"{cpu:.1f}",
              ha="center", va="bottom", fontsize=S.SMALL - 0.5, color=S.TEXT)
-labels = ["LASSO\nMnIn$_2$Se$_4$\n5,103 \u00d7 3,678",
-          "ALASSO\nMnIn$_2$Se$_4$\n5,103 \u00d7 3,678",
-          "RIDGE CV\nMg$_4$C$_{60}$ slice\n36,864 \u00d7 69,487"]
+labels = [f"{r['label']}\n{S.formula(r['system'])}\n{r['shape'].replace(' x ', ' \u00d7 ')}"
+          for r in itr]
 axB.set_xticks(range(len(itr)), labels)
 axB.tick_params(axis="x", length=0)
 log_y(axB, 1, 2e4)
@@ -116,8 +114,8 @@ axB.set_ylabel("wall time (s)")
 S.ygrid(axB)
 S.title(axB, "Iterative regime, identical penalty grids")
 S.panel_label(axB, "b", x=-0.17, y=1.02, ha="left")
-axB.legend(handles=[Patch(color=S.CPU, label="CPU (CD / float64 LSMR)"),
-                    Patch(color=S.GPU, label="GPU (FISTA / CGLS)")],
+axB.legend(handles=[Patch(color=S.CPU, label="CPU (coordinate descent)"),
+                    Patch(color=S.GPU, label="GPU (resident FISTA)")],
            loc="upper left", bbox_to_anchor=(0.0, 1.0))
 
 # ---------------------------------------------------------------- (c)

@@ -1,0 +1,9 @@
+# Figure 4d. Memory of the production problem (bytes). RUNS_NEEDED.md R1 and R5.
+# kind = upstream : what pheasy 0.0.2 forms (run_pheasy.py: SM_prime.toarray(), then
+#                   SM_prime.dot(NS_full.toarray())), float64: n_rows * n_cluster * 8 and
+#                   n_rows * n_free * 8; measured = 1 if the run was attempted (note: outcome)
+# kind = dense    : dense A in float32 (n_rows * n_free * 4) and the Gram matrix (n_free^2 * 8)
+# kind = gpu      : resident CUDA CSR factors SM' + NS as reported by pheasy-gpu, and the
+#                   peak device memory sampled with nvidia-smi during the fit
+# kind = device   : capacity of one card
+item,label,bytes,kind,measured,note

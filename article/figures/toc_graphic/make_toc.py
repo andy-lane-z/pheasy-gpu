@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
-"""TOC graphic (3.25 x 1.75 in): the two headline advantages of pheasy-gpu.
+"""TOC graphic (3.25 x 1.75 in): two headline advantages of pheasy-gpu.
 
 left : LASSO fit time, 56 CPU threads vs one GPU (MnIn2Se4)
-right: memory of the 512-atom Mg4C60 fit, dense A vs the resident sparse factor,
-       against the 24 GiB of one consumer card
+right: fitting methods on the command line, pheasy 0.0.2 (2) vs pheasy-gpu (8)
 
 Reads ./data/toc_numbers.csv; writes toc_graphic.{pdf,png}.
 """
@@ -16,9 +15,11 @@ import pgstyle as S  # noqa: E402
 
 S.apply()
 import matplotlib.pyplot as plt  # noqa: E402
+from matplotlib.patches import FancyBboxPatch  # noqa: E402
 
 rows = S.read_table(HERE / "data" / "toc_numbers.csv")
 V = {(r["panel"], r["item"]): r for r in rows}
+methods = [r for r in rows if r["panel"] == "methods"]
 
 
 def val(p, i):
@@ -44,26 +45,33 @@ axT.text(tg + tc * 0.03, 0, f"GPU: {tg:.0f} s", fontsize=6, color=S.TEXT, ha="le
          va="center")
 axT.text(tc, -0.02, f"{tc / tg:.0f}\u00d7", fontsize=11, fontweight="bold", color=S.GPU_DARK,
          ha="right", va="center")
-axT.text(0, -0.58, "LASSO fit time (MnIn$_2$Se$_4$)", fontsize=6, color=S.TEXT2, ha="left", va="top")
+axT.text(0, -0.58, "LASSO fit time (MnIn$_2$Se$_4$)", fontsize=6, color=S.TEXT2, ha="left",
+         va="top")
 
-# ---------------------------------------------------------------- memory
-axM = fig.add_axes([0.55, 0.13, 0.40, 0.60])
-md, ms, mc = val("memory", "dense"), val("memory", "sparse"), val("memory", "card")
-axM.barh([1, 0], [md, ms], 0.62, color=[S.CPU_LIGHT, S.GPU], hatch=["////", None],
-         edgecolor=["white", S.GPU], lw=0, zorder=2)
-axM.axvline(mc, color=S.TEXT, lw=0.8, ls=(0, (3, 2)), zorder=3)
-axM.set_xlim(0, md * 1.02)
+# ---------------------------------------------------------------- methods
+axM = fig.add_axes([0.51, 0.13, 0.47, 0.60])
+axM.set_xlim(0, 4)
 axM.set_ylim(-0.55, 1.95)
 axM.axis("off")
-axM.text(mc + md * 0.03, 1.47, f"dense A: {md:.0f} GiB", fontsize=6, color=S.TEXT,
+n_old = sum(int(r["value"]) for r in methods)
+n_new = len(methods)
+axM.text(0, 1.62, "gray: in pheasy  \u00b7  blue: added", fontsize=6, color=S.TEXT,
          ha="left", va="center")
-axM.text(mc + md * 0.03, 0, f"GPU: {ms:.1f} GiB", fontsize=6, color=S.TEXT, ha="left",
-         va="center")
-axM.text(mc - md * 0.03, 1.47, f"{mc:.0f} GiB\ncard", fontsize=5, color=S.TEXT2,
-         ha="right", va="center", linespacing=1.0)
-axM.text(md, -0.02, f"{md / ms:.0f}\u00d7", fontsize=11, fontweight="bold", color=S.GPU_DARK,
+cw, ch, gap = 0.95, 0.34, 0.05
+for k, r in enumerate(methods):
+    col, row = k % 4, k // 4
+    x = col * (cw + gap) + 0.01
+    y = 1.12 - row * (ch + gap)
+    old = r["value"] == "1"
+    axM.add_patch(FancyBboxPatch((x, y - ch / 2), cw, ch,
+                                 boxstyle="round,pad=0,rounding_size=0.06",
+                                 fc=S.CPU_LIGHT if old else S.GPU, ec="none", zorder=2))
+    axM.text(x + cw / 2, y, r["label"], fontsize=4.8, color=S.TEXT if old else "white",
+             ha="center", va="center", zorder=3)
+axM.text(4, -0.02, f"{n_old}\u2192{n_new}", fontsize=11, fontweight="bold", color=S.GPU_DARK,
          ha="right", va="center")
-axM.text(0, -0.58, "memory, 512-atom Mg$_4$C$_{60}$ fit", fontsize=6, color=S.TEXT2, ha="left", va="top")
+axM.text(0, -0.58, "fitting methods on the command line", fontsize=6, color=S.TEXT2,
+         ha="left", va="top")
 
 out = S.save(fig, HERE / "toc_graphic")
 print("\n".join(str(p) for p in out))

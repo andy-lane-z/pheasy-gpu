@@ -1,6 +1,0 @@
-# In-sample LASSO sparsity vs data size (same auto grid: 6 decades, 12 alphas, cv = 3); quoted in the text.
-# Source: REPORT_Mg8C120_20260917.md section 4.
-n_conf,ols_nnz,lasso_nnz,lasso_nnz_pct,lasso_alpha
-24,69487,11549,16.6,5.43e-07
-120,69487,69376,99.8,3.65e-10
-296,69487,68955,99.2,2.31e-10

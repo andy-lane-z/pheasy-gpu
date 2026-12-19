@@ -210,3 +210,35 @@ def sci(v: float, digits: int = 1) -> str:
     if m_txt == "1":
         return f"10$^{{{e}}}$"
     return f"{m_txt}\u00d710$^{{{e}}}$"
+
+
+def formula(s: str) -> str:
+    """Chemical formula with mathtext subscripts: MnIn2Se4 -> MnIn$_2$Se$_4$."""
+    import re
+    return re.sub(r"(?<=[A-Za-z)\]])(\d+)", r"$_{\1}$", s)
+
+
+def read_meta(path: str | Path) -> dict:
+    """Read a two-column key,value CSV (comments allowed) into a dict."""
+    return {r["key"]: r["value"] for r in read_table(path)}
+
+
+PENDING = "#c00000"   # same red as the placeholders in the manuscript
+
+
+def pending(ax, what: str, xlabel: str = "", ylabel: str = "") -> None:
+    """Draw an empty panel that says which data file it is waiting for.
+
+    Used while a figure's data have not been computed yet, so the layout, labels
+    and caption can be reviewed without inventing numbers.
+    """
+    ax.set_xticks([])
+    ax.set_yticks([])
+    for s in ("top", "right"):
+        ax.spines[s].set_visible(False)
+    if xlabel:
+        ax.set_xlabel(xlabel)
+    if ylabel:
+        ax.set_ylabel(ylabel)
+    ax.text(0.5, 0.5, f"DATA PENDING\n{what}", transform=ax.transAxes, ha="center",
+            va="center", fontsize=SMALL, color=PENDING, fontweight="bold", linespacing=1.3)

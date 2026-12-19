@@ -1,10 +1,17 @@
-# TOC graphic. Two headline comparisons; sources in this repository.
-# LASSO wall time, MnIn2Se4 c7 (4536 x 3678, FP64): dev/speed_parallel_report.md
+# TOC graphic. Two headline advantages; sources in this repository.
+# time: LASSO wall time, MnIn2Se4 c7 (4536 x 3678, FP64): dev/speed_parallel_report.md
 #   (CPU: one process, 56 threads; GPU: one RTX 3090).
-# Memory of the 512-atom Mg4C60 fit (296 configurations): fig4_mg4c60_production/data/memory.csv.
+# methods: fitting methods selectable from the command line. pheasy 0.0.2 (PyPI sdist,
+#   pheasy/basic_io.py, option -l/--model: choices OLS, LASSO) against pheasy-gpu
+#   (README.md, method list). in_pheasy = 1: also on the pheasy 0.0.2 command line.
 panel,item,label,value,unit
 time,cpu,"CPU, 56 threads",1844.7,s
 time,gpu,"pheasy-gpu, 1 GPU",26.7,s
-memory,dense,"dense A",117.7,GiB
-memory,sparse,"SM′ (pheasy-gpu)",8.4,GiB
-memory,card,"one RTX 3090",24.0,GiB
+methods,OLS,OLS,1,in_pheasy
+methods,LASSO,LASSO,1,in_pheasy
+methods,RIDGE,RIDGE,0,in_pheasy
+methods,ALASSO,ALASSO,0,in_pheasy
+methods,RFE-OLS,RFE-OLS,0,in_pheasy
+methods,RFE-OLS-TSQR,RFE-TSQR,0,in_pheasy
+methods,ARDR,ARDR,0,in_pheasy
+methods,RVM,RVM,0,in_pheasy
