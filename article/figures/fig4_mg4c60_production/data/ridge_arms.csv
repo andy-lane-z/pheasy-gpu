@@ -1,0 +1,11 @@
+# Figure 4c. Full-size RIDGE (five-fold CV) at 296 configurations, 454,656 x 69,487, two RTX 3090 cards, shared host.
+# Source: GPU.md "Host cost is part of the GPU path: fold views, GPU column norms, canonical factors".
+# arm 1: every CV fold re-sliced the host factors and uploaded its own operator: built 3 replicas, the 4th was
+#        refused (free VRAM of both cards exhausted) and the fit stopped at 787 s without a result.
+# arm 2: folds are row views of one resident operator (fit completes).
+# arm 3: row views + GPU column-norm kernel + canonical host factors reused (no per-fit transpose).
+# Arms 2 and 3 return the same model: alpha, 69,487 nonzeros, RMSE 1.7661e-02 vs 1.7651e-02 eV/A, fit_accepted = true.
+arm,label,wall_s,completed,mean_gpu_util_pct,host_peak_GiB
+1,per-fold operators,787,0,,33.79
+2,row views of one operator,1298.8,1,21,20.48
+3,row views + GPU column norms + reused host factors,505.8,1,61,37.35

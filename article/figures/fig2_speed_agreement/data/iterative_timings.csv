@@ -1,0 +1,10 @@
+# Figure 2b. Iterative (matrix-free) solvers with identical penalty grids on both sides.
+# Rows 1-2: MnIn2Se4 c7, 9 configurations, 5,103 x 3,678 float32, identical alpha grid,
+#   CPU = scikit-learn coordinate descent, GPU = resident FISTA (one RTX 3090).   Source: GPU.md (certificate A/B table).
+# Row 3: Mg4C60 (512-atom supercell) 24-configuration slice, 36,864 x 69,487, five-fold RIDGE CV, identical alpha grid,
+#   CPU = float64 LSMR on the sparse factors, GPU = resident float32 CGLS; both select alpha = 7.196857e-04 along an
+#   identical fold-MSE path.   Source: GPU.md ("The float32 CV does not change model selection (measured)").
+label,system,shape,cpu_solver,cpu_s,gpu_solver,gpu_s,nnz_cpu,nnz_gpu,same_selection
+LASSO,MnIn2Se4,"5,103 x 3,678",coordinate descent,298.9,resident FISTA,4.4,2065,2065,alpha+support+RMSE
+ALASSO,MnIn2Se4,"5,103 x 3,678",coordinate descent,15.2,resident FISTA,4.1,336,338,alpha
+RIDGE CV,Mg4C60 slice,"36,864 x 69,487",LSMR float64,918.6,resident CGLS float32,57.4,,,alpha+fold path

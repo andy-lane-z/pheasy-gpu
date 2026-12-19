@@ -1,0 +1,8 @@
+# Figure 4b. Grouped holdout by configuration (resident operator), held-out relative L2 force error.
+# 296 configurations: train 197 / test 99. 24 configurations: earlier grouped holdout of the same system ("~" values).
+# n_free = 69,487 coefficients. Source: REPORT_Mg8C120_20260917.md section 4; GPU.md (same section).
+n_conf,method,heldout_rel_l2,nnz,approx
+24,OLS,5.66e-01,69487,1
+24,LASSO,1.11e-01,13219,1
+296,OLS,1.4153e-02,69487,0
+296,LASSO,1.7008e-02,69356,0

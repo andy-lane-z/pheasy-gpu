@@ -1,0 +1,10 @@
+# TOC graphic. Two headline comparisons; sources in this repository.
+# LASSO wall time, MnIn2Se4 c7 (4536 x 3678, FP64): dev/speed_parallel_report.md
+#   (CPU: one process, 56 threads; GPU: one RTX 3090).
+# Memory of the 512-atom Mg4C60 fit (296 configurations): fig4_mg4c60_production/data/memory.csv.
+panel,item,label,value,unit
+time,cpu,"CPU, 56 threads",1844.7,s
+time,gpu,"pheasy-gpu, 1 GPU",26.7,s
+memory,dense,"dense A",117.7,GiB
+memory,sparse,"SM′ (pheasy-gpu)",8.4,GiB
+memory,card,"one RTX 3090",24.0,GiB

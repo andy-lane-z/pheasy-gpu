@@ -1,0 +1,15 @@
+# Figure 4a. Mg4C60 (C120Mg8), 2x2x1 supercell, 512 atoms, c2 = 7.0 A, c3 = 4.0 A; operator 3*512*N_conf x 69,487,
+# float32 factors, one RTX 3090. All fits passed the acceptance gate (fit_accepted = true).
+# Source: REPORT_Mg8C120_20260917.md sections 3 and 5; GPU.md "Measured results, Mg8C120 (2026-09-17, RTX 3090)".
+# run: cli = production CLI (fit_scripts/fit_3090.sh -> pheasy-gpu); harness = same-size clean run.
+# contended = 1: a second LASSO job shared the card, so the wall time is an upper bound.
+# wall_lo_s / wall_hi_s: range over repeated runs where available.
+method,n_conf,wall_s,wall_lo_s,wall_hi_s,run,contended,stop_reason
+OLS,24,167,,,cli,0,converged
+OLS,120,371,,,cli,0,precision_floor
+OLS,296,605,515.0,605,cli,0,precision_floor
+LASSO,24,243,,,cli,0,converged_measured_floor
+LASSO,120,2723,,,cli,1,converged_measured_floor
+LASSO,296,2746.6,,,harness,0,converged_measured_floor
+RIDGE,296,592.0,,,harness,0,converged
+ALASSO,296,3654.0,,,harness,0,converged_measured_floor

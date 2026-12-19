@@ -1,0 +1,18 @@
+# Figure 1. Numbers printed on the schematic. Each row names its source in this repository.
+# key,value,unit,source
+key,value,unit,source
+dense_speedup_min,42,x,dev/speed_parallel_report.md (MnIn2Se4 c7; OLS 967.6 s / 23.1 s)
+dense_speedup_max,69,x,dev/speed_parallel_report.md (MnIn2Se4 c7; LASSO 1844.7 s / 26.7 s)
+dense_rows,4536,rows,dev/speed_parallel_report.md (MnIn2Se4 c7; n = 8 configurations)
+dense_cols,3678,columns,dev/speed_parallel_report.md
+cpu_threads,56,threads,dev/speed_parallel_report.md (CPU reference: one process; 56 threads)
+sm_gib,8.4,GiB,REPORT_Mg8C120_20260917.md section 1 (SM' 9019239821 B)
+dense_a_gib,117.7,GiB,454656 x 69487 x 4 B (float32); see fig4_mg4c60_production/data/memory.csv
+mg_atoms,512,atoms,test/Mg4C60/README.md (2x2x2 supercell)
+mg_configs,296,configurations,REPORT_Mg8C120_20260917.md
+shard_index_share,65,% of nonzeros on card 0,GPU.md (Methodology lessons; c3 = 5.0 A; 2.32e9 of 3.57e9)
+shard_index_gib,19.0,GiB on card 0,GPU.md (same item)
+shard_balanced_gib,14.6,GiB per card,GPU.md (same item; _balanced_shard_edges)
+shard_nnz,3.57e9,nonzeros,GPU.md (454656 x 265662 factors; FC3 to 5.0 A)
+one_card_bw,850,GB/s,GPU.md (Sharding is a memory tool; ~91 % of RTX 3090 peak)
+one_card_bw_frac,91,% of peak,GPU.md (same item)

@@ -1,0 +1,11 @@
+# Figure 2c. Agreement of GPU solvers with CPU references (relative difference).
+# Sources: GPU.md ("Verified numerics (GPU vs CPU)", acceptance re-verification 2026-09-11,
+#   recheck after the Lipschitz fix). value = 0 means bit-identical.
+check,reference,rel_diff,note
+matvec / adjoint,CPU sparse product,1e-16,24/24 hardware suite (1 and 3 GPUs)
+"Si chain, harmonic FC2",exact FC2,4e-16,real cuda lstsq call
+OLS lstsq,NumPy lstsq,1e-15,
+ridge solve,scikit-learn Ridge,1e-15,
+grouped ridge CV,CPU closed form,1e-15,
+rank-checked QR,NumPy lstsq,5e-15,full rank
+"debiased LASSO, ALASSO",CPU coordinate descent,0,identical alpha and support (c7 n=8)

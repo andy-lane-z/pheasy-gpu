@@ -1,0 +1,9 @@
+# Figure 4d. Memory of the 296-configuration Mg4C60 problem (n = 454,656 rows, p = 69,487 columns).
+# dense_A: n*p*4 bytes (float32), never formed by pheasy-gpu. gram: p*p*8 bytes (float64).
+# sm_factor: SM' (454,656 x 90,108, nnz 1,127,177,472, float32) as stored, 9,019,239,821 bytes
+#   (REPORT_Mg8C120_20260917.md section 1). device: RTX 3090, 24,576 MiB.
+item,label,bytes,formed_on_gpu
+dense_A,"dense A, float32",126370725888,0
+gram,"Gram AᵀA, float64",38627545352,0
+sm_factor,"sparse factor SM′, float32",9019239821,1
+device,one RTX 3090,25769803776,
