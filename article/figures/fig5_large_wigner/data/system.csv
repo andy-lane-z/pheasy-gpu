@@ -1,8 +1,9 @@
 # Figure 5 / Table 3. Same system as Figure 4 (copy name, formula, n_atom from
-# fig4_large_production/data/system.csv). q_mesh and T_K describe the Wigner runs (R6).
+# fig4_large_production/data/system.csv). q_mesh and T_K describe the Wigner runs (R6): the
+# pentacene mesh of phono3py-gpu (9x9x7) at 300 K, no isotope scattering.
 key,value
-name,
-formula,
-n_atom,
-q_mesh,
+name,pentacene
+formula,C22H14
+n_atom,576
+q_mesh,9x9x7
 T_K,300

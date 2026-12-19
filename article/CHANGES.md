@@ -4,6 +4,23 @@
 for the authors, to be deleted before submission. All figures are rebuilt from
 `figures/` (see `figures/README.md`).
 
+## Third pass: pentacene is the large supercell
+
+* **System.** The draft now names crystalline pentacene (C22H14, P1̄, 72 atoms
+  per cell) in a 2 × 2 × 2 supercell (576 atoms). Forces come from the
+  moment-tensor potential of Legenstein et al. Wigner κ is computed at 300 K on
+  the 9 × 9 × 7 mesh that phono3py-gpu used, without isotope scattering. This
+  is stated in the abstract, introduction, P42, P46, Fig 4/5 captions, Table 3,
+  the summary and the Computational Methods. The numbers stay red placeholders
+  until the runs in `RUNS_NEEDED.md` are done.
+* **Reference.** Legenstein et al., npj Comput. Mater. 2025, 11, 29, is new
+  ref 25. Old refs 25–27 become 26–28, and their citations in the outlook and
+  the Methods are renumbered.
+* **Comparison point.** P46 quotes phono3py-gpu: with the potential of ref 25,
+  κC is 32.6 % of κ at 300 K.
+* **Figures.** `system.csv` of Figs 4 and 5 now holds the pentacene name,
+  supercell and mesh, so the panel titles name it.
+
 ## Second pass: Mg4C60 and Mg2C60 removed
 
 Neither magnesium–fullerene system is used any more. The large-supercell
@@ -45,9 +62,9 @@ in `RUNS_NEEDED.md`.
 | Memory, as a scaling | pheasy needs 8·n·(pc + p) bytes; pheasy-gpu needs only the nonzeros of SM′ and NS | introduction, Fig 1c |
 | Drop-in use | inputs, scripts and the first three pheasy stages unchanged; GPU errors raise instead of falling back silently; every fit certified by a manifest | Fig 1a, text |
 | Method choice needs fast fits | MoS2: κ differs by up to 28 % between fits of equal force error | abstract, Fig 3, text |
-| Large supercell: memory, production speedup, κ | **pending**: see `RUNS_NEEDED.md` | abstract, Fig 4, Fig 5, Tables 2–3 |
+| Pentacene (576 atoms): memory, production speedup, κ | **pending**: see `RUNS_NEEDED.md` | abstract, Fig 4, Fig 5, Tables 2–3 |
 
-Main text about 2,700 words, Computational Methods 280, abstract 146 (limit 150).
+Main text about 2,800 words, Computational Methods 340, abstract 146 (limit 150).
 
 ## Corrections
 
@@ -82,7 +99,8 @@ error curve in Fig 3c.
 * An idle-node CPU baseline and the number of repeats.
 * Data-center GPU timings.
 * The force source for MnIn2Se4.
-* All large-supercell results (`RUNS_NEEDED.md`).
+* All pentacene results, and the structure, potential, supercells and κ of
+  Legenstein et al. that they depend on (`RUNS_NEEDED.md`).
 * Acknowledgments and Supporting Information contents.
 * License, release version and DOI.
 * The references marked with an asterisk.
