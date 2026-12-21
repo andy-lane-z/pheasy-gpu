@@ -1040,6 +1040,30 @@ the coefficients. `PHEASY_OLS_MAXITER`, `PHEASY_OLS_ATOL`, and
 Exact two-level column norms use bounded row products. The CPU fallback's block
 budget is `PHEASY_COL_NORM_BLOCK_BYTES` (64 MiB) and the GPU path's is adaptive
 (see "Host cost is part of the GPU path" below).
+
+The CPU loop (the definition, and the auto-mode fallback when neither the
+resident nor the streamed GPU pass fits) runs its row blocks on
+`PHEASY_COL_NORM_THREADS` threads (default: the job's cores, at most 32) and
+sums them in block order, so the result does not depend on the thread count.
+Dense-ish block products are accumulated densely instead of being sorted by
+`sum_duplicates`. On a naphthalene-sized synthetic operator (259k x 95k, 8938
+blocks) this took the loop from 19.6 min to 8.7 min on one thread and 2.3 min
+on four, with bit-identical norms. The loop prints its size, its real cost
+(`sum_j nnz(SM_prime[:, j]) * nnz(NS[j, :])`, which a few dense sum-rule rows
+of NS can dominate), progress every `PHEASY_COL_NORM_PROGRESS_S` seconds
+(default 300; 0 disables) and its total time. In auto mode the fallback line
+names both the resident and the streamed-pass failure. The streamed pass
+densifies NS, so it only fits a narrow NS; it now checks that before building
+the dense copy.
+
+`PHEASY_COL_NORMS_FILE=<path>.npy` makes the norms a reusable artifact: when
+the file is missing, the norms are written there (with a `<path>.npy.json`
+signature: exact sparsity hash of both factors plus a value sample) by
+whichever path computed them; when it exists and the signature matches, the
+pass is skipped. The value check has a tolerance so the float32 and float64
+builds of the same factors share one file; another dataset, cutoff or
+displacement set is refused with the reason and the file is not overwritten.
+A file without a sidecar is still accepted on its length alone, as before.
 `PHEASY_OLS_JACOBI=1` uses these norms to scale columns before LSMR and
 returns coefficients in the original units. This can help when column scales
 differ substantially. It preserves the least-squares objective (and the

@@ -243,10 +243,7 @@ def col_norms_streaming(A, device_id=None, block_bytes=None):
     prime, ns = base.SM_prime, base.NS
     if not sp.issparse(prime):
         raise TypeError("col_norms_streaming requires a scipy sparse SM_prime")
-    if sp.issparse(ns):
-        ns = ns.toarray()
-    ns = np.ascontiguousarray(ns, dtype=np.float64)
-    if ns.ndim != 2:
+    if len(getattr(ns, "shape", ())) != 2:
         raise ValueError("NS must be two-dimensional")
     k, n_cols = int(ns.shape[0]), int(ns.shape[1])
     if k != int(prime.shape[1]):
@@ -261,16 +258,23 @@ def col_norms_streaming(A, device_id=None, block_bytes=None):
     else:
         dev = device_id if isinstance(device_id, torch.device) else torch.device(device_id)
 
-    # NS is replicated whole on the device (the resident layout does the same).
-    # Refuse rather than half-run when it alone would not fit.
+    # NS is replicated whole AND DENSE on the device for this pass.  Refuse
+    # rather than half-run when it alone would not fit.  [FIX COLNORM-STREAM-NS]
+    # The check now runs BEFORE NS is densified: a third-order NS is k x n with
+    # only a few nonzeros per row, and toarray() of e.g. 110k x 95k builds an
+    # 84 GB host array just to find out it cannot go to a 24 GB card.
     ns_bytes = 8 * k * n_cols
     _dev_index = getattr(dev, "index", None)
     free = _device_free_bytes(_dev_index if _dev_index is not None else dev)
     if free is not None and ns_bytes > 0.85 * float(free):
         raise RuntimeError(
-            "streaming column norms: NS alone needs %.1f GB but only %.1f GB is "
-            "free on %s; the two-level factors cannot be streamed there either"
-            % (ns_bytes / 1e9, float(free) / 1e9, dev))
+            "streaming column norms: NS (%d x %d%s) is densified for this pass and "
+            "then needs %.1f GB, but only %.1f GB is free on %s"
+            % (k, n_cols, (", %d nonzeros" % int(ns.nnz)) if sp.issparse(ns) else "",
+               ns_bytes / 1e9, float(free) / 1e9, dev))
+    if sp.issparse(ns):
+        ns = ns.toarray()
+    ns = np.ascontiguousarray(ns, dtype=np.float64)
 
     if block_bytes is not None:
         budget = int(block_bytes)

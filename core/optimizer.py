@@ -428,8 +428,15 @@ def _colnorm_cpu_fallback(gb, exc, A):
               % (exc,), flush=True)
         return np.asarray(_streamed, dtype=np.float64)
     if not required:
-        print("[optimizer] GPU column norms unavailable (%s); using the bounded "
-              "CPU column-norm loop instead (auto mode)" % exc, flush=True)
+        # [FIX COLNORM-LOG] say why the streamed pass failed too: without it the
+        # log only showed the resident reason, and a run that then spent hours in
+        # the CPU loop gave no hint that streaming had been tried at all.
+        print("[optimizer] GPU column norms unavailable (resident: %s; streamed: %s); "
+              "using the bounded CPU column-norm loop instead (auto mode; "
+              "PHEASY_COL_NORM_THREADS sets its threads, PHEASY_COL_NORMS_FILE "
+              "saves the result for the next run)"
+              % (exc, ("%s: %s" % (type(_stream_exc).__name__, _stream_exc))
+                 if _stream_exc is not None else "not attempted"), flush=True)
         return None
     try:
         work = _colnorm_cpu_work(A, gb)
@@ -449,6 +456,145 @@ def _colnorm_cpu_fallback(gb, exc, A):
            ("%s: %s" % (type(_stream_exc).__name__, _stream_exc))
            if _stream_exc is not None else "not attempted")
     ) from exc
+
+
+_COLNORM_FILE_FORMAT = "pheasy-colnorms-1"
+
+
+def _colnorm_factor_signature(A):
+    """What a saved column-norm vector has to match to be reused for A.
+
+    [FIX COLNORM-FILE] Structure is hashed exactly (shapes, nnz, every row pointer,
+    a strided sample of the column indices); values are kept as a small sample
+    and compared with a tolerance on load.  The tolerance is deliberate: the
+    same factors built as float32 and as float64 must match (the norms are a
+    preconditioner / standardization scale, and a float64 run's norms are a
+    valid answer for the float32 run), while any other dataset, cutoff or
+    displacement set changes the structure or the sampled values.
+    """
+    import hashlib
+    h = hashlib.blake2b(digest_size=16)
+    samples = {}
+    for tag, M in (("SM_prime", A.SM_prime), ("NS", A.NS)):
+        if sp.issparse(M):
+            if M.format not in ("csr", "csc"):
+                M = M.tocsr()
+            h.update(("%s|%s|%d|%d|%d" % (tag, M.format, M.shape[0], M.shape[1],
+                                          int(M.nnz))).encode())
+            h.update(np.ascontiguousarray(M.indptr, dtype=np.int64).tobytes())
+            idx = M.indices
+            step = max(1, int(idx.size) >> 20)
+            h.update(np.ascontiguousarray(idx[::step], dtype=np.int64).tobytes())
+            data = M.data
+        else:
+            arr = np.asarray(M)
+            h.update(("%s|dense|%s" % (tag, arr.shape)).encode())
+            data = arr.reshape(-1)
+        if data.size:
+            pos = np.unique(np.linspace(0, data.size - 1, 256).astype(np.int64))
+            samples[tag] = [float(x) for x in np.asarray(data[pos], dtype=np.float64)]
+        else:
+            samples[tag] = []
+    return {"format": _COLNORM_FILE_FORMAT, "structure": h.hexdigest(),
+            "shape": [int(A.shape[0]), int(A.shape[1])], "samples": samples}
+
+
+def _colnorm_signature_matches(saved, now):
+    """True when a sidecar written for `saved` describes the factors `now`."""
+    if not isinstance(saved, dict):
+        return False, "sidecar is not a JSON object"
+    if saved.get("format") != now["format"]:
+        return False, "sidecar format %r" % (saved.get("format"),)
+    if list(saved.get("shape", [])) != now["shape"]:
+        return False, "operator shape %s, saved for %s" % (now["shape"], saved.get("shape"))
+    if saved.get("structure") != now["structure"]:
+        return False, "sparsity structure differs (other dataset, cutoff or basis)"
+    for tag, cur in now["samples"].items():
+        old = np.asarray(saved.get("samples", {}).get(tag, []), dtype=np.float64)
+        cur = np.asarray(cur, dtype=np.float64)
+        if old.shape != cur.shape:
+            return False, "%s value sample size differs" % tag
+        if cur.size:
+            scale = float(np.max(np.abs(cur))) or 1.0
+            if not np.allclose(cur, old, rtol=1e-5, atol=1e-6 * scale):
+                return False, "%s values differ (other forces/displacements)" % tag
+    return True, "structure and values match"
+
+
+def _colnorm_file_load(path, A):
+    """Norms from PHEASY_COL_NORMS_FILE, or None (with the reason printed)."""
+    import json
+    try:
+        pre = np.load(path)
+    except Exception as e:
+        print("[optimizer] could not load PHEASY_COL_NORMS_FILE %s: %s" % (path, e),
+              flush=True)
+        return None
+    if not (pre.shape == (A.shape[1],) and np.all(np.isfinite(pre)) and np.all(pre > 0)):
+        print("[optimizer] %s has shape %s, expected (%d,) finite positive values; "
+              "ignoring" % (path, pre.shape, A.shape[1]), flush=True)
+        return None
+    side = path + ".json"
+    if os.path.isfile(side):
+        try:
+            with open(side) as fh:
+                saved = json.load(fh)
+            ok, why = _colnorm_signature_matches(saved, _colnorm_factor_signature(A))
+        except Exception as e:
+            ok, why = False, "sidecar unreadable (%s)" % e
+        if not ok:
+            print("[optimizer] %s was written for other factors (%s); ignoring it and "
+                  "computing the norms" % (path, why), flush=True)
+            return None
+        print("[optimizer] column norms loaded from %s (%d values; %s, written by %s)"
+              % (path, pre.size, why, saved.get("source", "?")), flush=True)
+    else:
+        print("[optimizer] column norms loaded from %s (%d values; no %s sidecar, so "
+              "only the length was checked)" % (path, pre.size, os.path.basename(side)),
+              flush=True)
+    return np.asarray(pre, dtype=np.float64)
+
+
+def _colnorm_file_save(path, A, norms, source, seconds=None):
+    """Write the norms (and their factor signature) where PHEASY_COL_NORMS_FILE
+    points, atomically, never over an existing file.  Failure only warns."""
+    import json
+    import time as _time
+    if os.path.exists(path):
+        return
+    side = path + ".json"
+    tmp = "%s.tmp%d" % (path, os.getpid())
+    try:
+        meta = _colnorm_factor_signature(A)
+        meta.update(source=source, seconds=None if seconds is None else round(float(seconds), 1),
+                    sm_dtype=str(getattr(A.SM_prime, "dtype", "")),
+                    written=_time.strftime("%Y-%m-%dT%H:%M:%S"))
+        with open(tmp, "wb") as fh:
+            np.save(fh, np.asarray(norms, dtype=np.float64))
+        with open(side + ".tmp%d" % os.getpid(), "w") as fh:
+            json.dump(meta, fh)
+        os.replace(side + ".tmp%d" % os.getpid(), side)
+        os.replace(tmp, path)
+        print("[optimizer] column norms saved to %s (+ .json signature); set the same "
+              "PHEASY_COL_NORMS_FILE on the next run to skip this pass" % path, flush=True)
+    except Exception as e:
+        for p in (tmp, side + ".tmp%d" % os.getpid()):
+            try:
+                os.remove(p)
+            except OSError:
+                pass
+        print("[optimizer] could not save column norms to %s: %s" % (path, e), flush=True)
+
+
+def _colnorm_threads(n_blocks):
+    """Threads for the CPU column-norm loop: PHEASY_COL_NORM_THREADS, else the
+    job's cores (capped at 32 -- the loop is memory-bound well before that)."""
+    raw = os.environ.get("PHEASY_COL_NORM_THREADS", "").strip()
+    try:
+        want = int(raw) if raw else min(32, _avail_cores())
+    except ValueError:
+        want = min(32, _avail_cores())
+    return max(1, min(int(want), int(n_blocks)))
 
 
 def _col_norms(A):
@@ -3413,9 +3559,14 @@ class TwoLevelSM(LinearOperator):
         plus the sliced input block. NS is shared when already float64.
 
         The resident CUDA operator is used when it is available (see
-        _col_norms_on_gpu); the CPU loop below stays as the fallback and as the
-        definition of the result.
+        _col_norms_on_gpu); the CPU loop (_col_norms_cpu) stays as the fallback
+        and as the definition of the result.
+
+        [FIX COLNORM-FILE] With PHEASY_COL_NORMS_FILE set, an existing file is
+        reused when its .json signature matches these factors, and a missing
+        one is written once the norms are known (whichever path computed them).
         """
+        import time as _time
         cached = getattr(self, "_col_norms_cache", None)
         if cached is not None and gpu_op is None:
             return cached.copy()
@@ -3426,26 +3577,45 @@ class TwoLevelSM(LinearOperator):
         # c3=4.5, more than an RTX3090 has).  Off unless the variable is set, so
         # every existing path is untouched.
         _cnf = os.environ.get("PHEASY_COL_NORMS_FILE", "").strip()
-        if _cnf:
-            try:
-                _pre = np.load(_cnf)
-                if _pre.shape == (self.shape[1],) and np.all(np.isfinite(_pre))                         and np.all(_pre > 0):
-                    print("[optimizer] column norms loaded from %s (%d values)"
-                          % (_cnf, _pre.size), flush=True)
-                    self._col_norms_cache = np.asarray(_pre, dtype=np.float64)
-                    return self._col_norms_cache.copy()
-                print("[optimizer] %s has shape %s, expected (%d,); ignoring"
-                      % (_cnf, _pre.shape, self.shape[1]), flush=True)
-            except Exception as _e:
-                print("[optimizer] could not load PHEASY_COL_NORMS_FILE %s: %s"
-                      % (_cnf, _e), flush=True)
+        if _cnf and os.path.isfile(_cnf):
+            _pre = _colnorm_file_load(_cnf, self)
+            if _pre is not None:
+                self._col_norms_cache = _pre
+                return self._col_norms_cache.copy()
+        elif _cnf:
+            print("[optimizer] PHEASY_COL_NORMS_FILE %s does not exist yet; the norms "
+                  "computed now will be written there" % _cnf, flush=True)
+        _t0 = _time.time()
         norms = self._col_norms_on_gpu(gpu_op)
         if norms is not None and norms.shape == (self.shape[1],):
             try:
                 self._col_norms_cache = norms
             except Exception:
                 pass
+            if _cnf:
+                _colnorm_file_save(_cnf, self, norms, "gpu", _time.time() - _t0)
             return norms.copy()
+        norms = self._col_norms_cpu(block_rows)
+        if _cnf and norms.shape == (self.shape[1],) and np.all(norms > 0):
+            _colnorm_file_save(_cnf, self, norms, "cpu", _time.time() - _t0)
+        return norms
+
+    def _col_norms_cpu(self, block_rows=None):
+        """The CPU definition: bounded row blocks of SM_prime @ NS, in float64.
+
+        [FIX COLNORM-CPU] Three changes, none of them to the quantity itself:
+          * a dense-ish block product is accumulated densely (toarray + einsum)
+            instead of sum_duplicates + bincount -- sum_duplicates sorts every
+            row of the product and was ~60 % of the loop on a naphthalene-sized
+            operator; toarray sums any duplicates, so the result is the same;
+          * row blocks run on PHEASY_COL_NORM_THREADS threads (scipy's sparse
+            product releases the GIL; 2.7x on 4 cores measured) and are summed
+            in block order, so the result does not depend on the thread count;
+          * the loop logs its size, then progress every
+            PHEASY_COL_NORM_PROGRESS_S seconds (default 300) and its total time:
+            it used to run for hours with no line in the log at all.
+        """
+        import time as _time
         n_rows, n_cols = self.shape
         squares = np.zeros(n_cols, dtype=np.float64)
         if not n_rows or not n_cols:
@@ -3456,6 +3626,7 @@ class TwoLevelSM(LinearOperator):
             max_rows = min(max_rows, max(1, int(block_rows)))
         ns64 = self.NS.astype(np.float64, copy=False)
         prime = self.SM_prime
+        blocks = []
         i0 = 0
         while i0 < n_rows:
             i1 = min(n_rows, i0 + max_rows)
@@ -3467,18 +3638,93 @@ class TwoLevelSM(LinearOperator):
                     if 24 * ((i1 - i0) * n_cols + input_nnz) <= budget:
                         break
                     i1 = i0 + max(1, (i1 - i0) // 2)
-            product = prime[i0:i1].astype(np.float64, copy=False) @ ns64
+            blocks.append((i0, i1))
+            i0 = i1
+
+        def _block(b):
+            product = prime[b[0]:b[1]].astype(np.float64, copy=False) @ ns64
             if sp.issparse(product):
+                rows = int(product.shape[0])
+                if 4 * int(product.nnz) >= rows * n_cols:
+                    dense = product.toarray()
+                    del product
+                    return np.einsum("ij,ij->j", dense, dense)
                 product = product.tocsr()
                 product.sum_duplicates()
-                squares += np.bincount(product.indices,
-                                       weights=np.square(product.data),
-                                       minlength=n_cols)
-            else:
-                product = np.asarray(product, dtype=np.float64)
-                squares += np.einsum("ij,ij->j", product, product)
-            del product
-            i0 = i1
+                return np.bincount(product.indices,
+                                   weights=np.square(product.data),
+                                   minlength=n_cols)
+            product = np.asarray(product, dtype=np.float64)
+            return np.einsum("ij,ij->j", product, product)
+
+        threads = _colnorm_threads(len(blocks))
+        try:
+            every = float(os.environ.get("PHEASY_COL_NORM_PROGRESS_S", "300"))
+        except ValueError:
+            every = 300.0
+        loud = len(blocks) > 16
+        t0 = last = _time.time()
+        if loud:
+            # The cost is sum_j nnz(SM_prime[:, j]) * nnz(NS[j, :]), not the
+            # operator size: a few dense NS rows (sum-rule pivots) that many
+            # force rows touch can dominate it.  Print both so a slow loop can
+            # be read off the log instead of guessed at.
+            try:
+                work = "%.2e sparse products" % _colnorm_cpu_work(self)
+            except Exception:
+                work = "work unknown"
+            try:
+                _ns = self.NS
+                ns_max = (int(np.max(np.diff(_ns.tocsr().indptr))) if sp.issparse(_ns)
+                          else int(_ns.shape[1]))
+            except Exception:
+                ns_max = -1
+            print("[colnorm] CPU column norms: %d x %d operator, %d row blocks of <= %d "
+                  "rows, %d thread(s), %s, densest NS row %d nonzeros"
+                  % (n_rows, n_cols, len(blocks), max_rows, threads, work, ns_max),
+                  flush=True)
+        done = rows_done = 0
+        if threads <= 1:
+            results = ((b, _block(b)) for b in blocks)
+            pool = None
+        else:
+            from collections import deque
+            from concurrent.futures import ThreadPoolExecutor
+            pool = ThreadPoolExecutor(max_workers=threads)
+
+            def _ordered():
+                # A bounded window keeps memory at ~threads blocks while the
+                # sum below still adds the blocks in their natural order.
+                pending, nxt = deque(), 0
+                while nxt < len(blocks) or pending:
+                    while nxt < len(blocks) and len(pending) < 2 * threads:
+                        pending.append((blocks[nxt], pool.submit(_block, blocks[nxt])))
+                        nxt += 1
+                    b, fut = pending.popleft()
+                    yield b, fut.result()
+            results = _ordered()
+        try:
+            for b, sq in results:
+                squares += sq
+                done += 1
+                rows_done += b[1] - b[0]
+                now = _time.time()
+                if every > 0 and now - last >= every:
+                    last = now
+                    frac = rows_done / float(n_rows)
+                    eta = (now - t0) * (1.0 - frac) / frac if frac > 0 else float("nan")
+                    print("[colnorm] %d/%d blocks (%.1f %% of rows), %.0f s elapsed, "
+                          "about %.0f s to go" % (done, len(blocks), 100.0 * frac,
+                                                  now - t0, eta), flush=True)
+        finally:
+            if pool is not None:
+                try:
+                    pool.shutdown(wait=True, cancel_futures=True)
+                except TypeError:              # Python < 3.9
+                    pool.shutdown(wait=True)
+        if loud:
+            print("[colnorm] CPU column norms done in %.1f s (%d thread(s))"
+                  % (_time.time() - t0, threads), flush=True)
         return np.sqrt(squares)
 
     def row_slice(self, rows):
