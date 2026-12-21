@@ -3626,11 +3626,36 @@ class TwoLevelSM(LinearOperator):
             max_rows = min(max_rows, max(1, int(block_rows)))
         ns64 = self.NS.astype(np.float64, copy=False)
         prime = self.SM_prime
+        _csr = sp.issparse(prime) and prime.format == "csr"
+        # [FIX COLNORM-MIXED-INDEX] core.sparse_io.load_csr gives SM_prime int64
+        # indptr and int32 indices (to save memory).  scipy's C routines need ONE
+        # index type, so every prime[i0:i1] cast ALL nnz indices to int64 first:
+        # an 11 GB copy per 29-row block on naphthalene 2x3x2 (1.38e9 nnz), i.e.
+        # ~2.5 s per block serially and ~400 GiB with 48 threads.  Blocks are now
+        # views with one index type (the indices' own), and NS is cast to that
+        # type once, so the per-block cost is the block's own nnz again.
+        if _csr:
+            _ip = np.asarray(prime.indptr)
+            _ix, _dx = prime.indices, prime.data
+            _itype = _ix.dtype
+        if sp.issparse(ns64):
+            if ns64.format != "csr":
+                ns64 = ns64.tocsr()
+            _nt = _itype if _csr else np.int64
+            if (np.dtype(_nt) == np.dtype(np.int32)
+                    and (ns64.nnz >= 2**31 or max(ns64.shape) >= 2**31)):
+                _nt = np.int64
+            if ns64.indptr.dtype != _nt or ns64.indices.dtype != _nt:
+                _ns = sp.csr_matrix(ns64.shape, dtype=ns64.dtype)
+                _ns.indptr = ns64.indptr.astype(_nt)
+                _ns.indices = ns64.indices.astype(_nt)
+                _ns.data = ns64.data
+                ns64 = _ns
         blocks = []
         i0 = 0
         while i0 < n_rows:
             i1 = min(n_rows, i0 + max_rows)
-            if sp.isspmatrix_csr(prime):
+            if _csr:
                 # A very wide SM_prime may dominate the sliced input memory.
                 # Account for both its original and float64 working copy.
                 while i1 > i0 + 1:
@@ -3641,8 +3666,20 @@ class TwoLevelSM(LinearOperator):
             blocks.append((i0, i1))
             i0 = i1
 
+        def _rows(i0, i1):
+            if not _csr:
+                return prime[i0:i1]
+            s0, s1 = int(_ip[i0]), int(_ip[i1])
+            blk = sp.csr_matrix((i1 - i0, prime.shape[1]), dtype=_dx.dtype)
+            # Direct assignment, as in sparse_io: the (data, indices, indptr)
+            # constructor would pick its own index type and copy.
+            blk.indptr = (_ip[i0:i1 + 1] - s0).astype(_itype)
+            blk.indices = _ix[s0:s1]
+            blk.data = _dx[s0:s1]
+            return blk
+
         def _block(b):
-            product = prime[b[0]:b[1]].astype(np.float64, copy=False) @ ns64
+            product = _rows(b[0], b[1]).astype(np.float64, copy=False) @ ns64
             if sp.issparse(product):
                 rows = int(product.shape[0])
                 if 4 * int(product.nnz) >= rows * n_cols:

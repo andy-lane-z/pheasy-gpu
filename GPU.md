@@ -1048,7 +1048,12 @@ sums them in block order, so the result does not depend on the thread count.
 Dense-ish block products are accumulated densely instead of being sorted by
 `sum_duplicates`. On a naphthalene-sized synthetic operator (259k x 95k, 8938
 blocks) this took the loop from 19.6 min to 8.7 min on one thread and 2.3 min
-on four, with bit-identical norms. The loop prints its size, its real cost
+on four, with bit-identical norms. The row blocks are built as views of
+SM_prime with one index type: `core.sparse_io.load_csr` gives SM_prime int64
+`indptr` and int32 `indices`, and scipy slicing of that mixed layout casts all
+indices on every call (an 11 GB copy per 29-row block on a 1.38e9-nnz
+naphthalene 2x3x2 operator: ~2.5 s per block serially, ~400 GiB RSS with 48
+threads, measured). The loop prints its size, its real cost
 (`sum_j nnz(SM_prime[:, j]) * nnz(NS[j, :])`, which a few dense sum-rule rows
 of NS can dominate), progress every `PHEASY_COL_NORM_PROGRESS_S` seconds
 (default 300; 0 disables) and its total time. In auto mode the fallback line

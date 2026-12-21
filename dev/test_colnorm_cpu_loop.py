@@ -133,6 +133,50 @@ class CpuLoopTests(unittest.TestCase):
             A.col_norms()
         self.assertNotIn("[colnorm]", buf.getvalue())
 
+    def test_sparse_io_layout_is_not_sliced_through_scipy(self):
+        # [FIX COLNORM-MIXED-INDEX] core.sparse_io.load_csr: int64 indptr, int32
+        # indices.  scipy slicing of that layout casts ALL indices per call (an
+        # 11 GB copy per block at naphthalene size), so the loop must build its
+        # blocks as views and never call prime[i0:i1].
+        A0, exact = _op(n_rows=500, seed=8)
+        src = A0.SM_prime
+
+        class _NoSlice(sp.csr_matrix):
+            def __getitem__(self, key):
+                raise AssertionError("scipy slicing of the full SM_prime")
+
+        prime = _NoSlice(src.shape, dtype=src.dtype)
+        prime.indptr = src.indptr.astype(np.int64)
+        prime.indices = src.indices.astype(np.int32)
+        prime.data = src.data
+        for ns in (A0.NS, A0.NS.tocsc()):
+            mixed = sp.csr_matrix(ns.shape, dtype=ns.dtype)
+            n = ns.tocsr()
+            mixed.indptr, mixed.indices, mixed.data = (n.indptr.astype(np.int64),
+                                                       n.indices.astype(np.int32), n.data)
+            for nsx in (ns, mixed):
+                A = O.TwoLevelSM(prime, nsx)
+                for t in (1, 3):
+                    with _no_gpu(), _env(PHEASY_COL_NORM_THREADS=t), \
+                            contextlib.redirect_stdout(io.StringIO()):
+                        got = A.col_norms(block_rows=13)
+                    np.testing.assert_allclose(got, exact, rtol=1e-12, atol=0.0)
+        self.assertEqual(prime.indptr.dtype, np.int64)       # factors untouched
+        self.assertEqual(prime.indices.dtype, np.int32)
+
+    def test_float32_sparse_io_layout(self):
+        A0, exact = _op(n_rows=300, seed=9, dtype=np.float32)
+        src = A0.SM_prime
+        prime = sp.csr_matrix(src.shape, dtype=np.float32)
+        prime.indptr = src.indptr.astype(np.int64)
+        prime.indices = src.indices.astype(np.int32)
+        prime.data = src.data
+        A = O.TwoLevelSM(prime, A0.NS)
+        with _no_gpu(), _env(PHEASY_COL_NORM_THREADS=2), \
+                contextlib.redirect_stdout(io.StringIO()):
+            got = A.col_norms(block_rows=7)
+        np.testing.assert_allclose(got, exact, rtol=1e-6)
+
     def test_thread_count_is_clamped(self):
         with _env(PHEASY_COL_NORM_THREADS=64):
             self.assertEqual(O._colnorm_threads(5), 5)
