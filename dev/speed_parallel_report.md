@@ -3,8 +3,8 @@
 > **Do not quote the CPU times or the speedups below.** The host was 44/56 to 56/56 busy with
 > other jobs, so the CPU times are inflated and the ratios are upper bounds, not lower bounds as
 > finding 1 says. For scale: NumPy `lstsq` on a synthetic 4536 x 3678 FP64 matrix takes 7-8 s on
-> 4 cores of another machine, against 967.6 s here. The GPU times stand. An idle-node rerun is R11 in
-> `article/RUNS_NEEDED.md`.
+> 4 cores of another machine, against 967.6 s here. The GPU times stand. The idle-node rerun is R11 in
+> `article/RUNS_NEEDED.md`; use `dev/idle_baseline.py`, not `dev/speed_parallel.py`.
 
 Reproducer: `dev/speed_parallel.py` (fit-only wall time, SM loaded once,
 GPU warmed up with one OLS).

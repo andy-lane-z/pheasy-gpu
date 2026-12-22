@@ -294,7 +294,7 @@ def _resident_rfe_check(Optimizer, matrix, forces):
     return dict(metadata=meta, relative_prediction_error=_relative(got.predict(matrix), ref.predict(matrix)))
 
 
-def benchmark_ridge_rfe(Optimizer, torch, repeats=3, rows=1200, columns=96, input_kind="dense", ns_kind="identity", TwoLevelSM=None):
+def benchmark_ridge_rfe(Optimizer, torch, repeats=3, rows=1200, columns=96, input_kind="dense", ns_kind="identity", TwoLevelSM=None, cpu_threads=2):
     """Matched warm end-to-end fits; data creation and CUDA warmup excluded."""
     from threadpoolctl import threadpool_limits
     rng = np.random.default_rng(2026)
@@ -320,7 +320,7 @@ def benchmark_ridge_rfe(Optimizer, torch, repeats=3, rows=1200, columns=96, inpu
     truth = np.zeros(columns)
     truth[:12] = rng.normal(size=12)
     y = A @ truth + rng.normal(scale=.01, size=rows)
-    report = {"input_kind": input_kind, "shape": list(A.shape), "repeats": repeats, "cpu_threads": 2,
+    report = {"input_kind": input_kind, "shape": list(A.shape), "repeats": repeats, "cpu_threads": cpu_threads,
               "device": torch.cuda.get_device_name(torch.cuda.current_device()), "torch": torch.__version__,
               "timing": "Optimizer construction + fit including transfer and metrics; warmup excluded", "runs": []}
     report["fixture"] = {"density": 1.0 if input_kind == "dense" else .1,
@@ -334,7 +334,7 @@ def benchmark_ridge_rfe(Optimizer, torch, repeats=3, rows=1200, columns=96, inpu
     report["seeds"] = {"data": 2026, "cv": 17}
     report["cv_folds"] = 3
     report["ridge_alphas"] = np.logspace(-6, -2, 5).tolist()
-    with threadpool_limits(limits=2), _environment(**benchmark_env):
+    with threadpool_limits(limits=cpu_threads), _environment(**benchmark_env):
         for method in (("RIDGE", "RFE") if input_kind == "dense" else ("RFE",)):
             reference = None
             for gpu, ranking, resident in ((False, 0, 0), (True, 0, 0), (True, 1, 0), (True, 0, 1), (True, 1, 1)):
@@ -373,6 +373,7 @@ def main():
     parser.add_argument("--json", default="gpu_backend_validation.json")
     parser.add_argument("--methods", nargs="+",
                         default=["OLS", "RIDGE", "LASSO", "ALASSO", "RFE", "RFE-OLS-TSQR"])
+    parser.add_argument("--benchmark-cpu-threads", type=int, default=2, help="BLAS threads of the CPU rows (default 2)")
     parser.add_argument("--benchmark-ridge-rfe", action="store_true", help="matched repeated local end-to-end timing instead of acceptance suite")
     parser.add_argument("--benchmark-rows", type=int, default=1200)
     parser.add_argument("--benchmark-columns", type=int, default=96)
@@ -400,7 +401,7 @@ def main():
     if args.benchmark_ridge_rfe:
         with _environment(PHEASY_GPU_DEVICE=devices[0]):
             torch.cuda.set_device(devices[0])
-            report = benchmark_ridge_rfe(Optimizer, torch, args.benchmark_repeats, args.benchmark_rows, args.benchmark_columns, args.benchmark_input, args.benchmark_ns, TwoLevelSM)
+            report = benchmark_ridge_rfe(Optimizer, torch, args.benchmark_repeats, args.benchmark_rows, args.benchmark_columns, args.benchmark_input, args.benchmark_ns, TwoLevelSM, args.benchmark_cpu_threads)
         Path(args.json).write_text(json.dumps(report, indent=2), encoding="utf-8")
         print(json.dumps(report, indent=2))
         return

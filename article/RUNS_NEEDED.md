@@ -89,10 +89,13 @@ Run everything on the clusters, never on a workstation. Keep the pheasy-gpu sett
 | R8 (optional) | A fit large enough to need two cards, for example a larger FC3 cutoff. Record per-card memory with balanced and with even splits, matrix–vector time on one and on four shards, and the bandwidth one card achieves | memory per card, timings | Table 1, P25, P28, P43, P53 |
 | R9 (optional) | RIDGE cross-validation in float32 on the GPU and in float64 on the CPU, same grid | selected penalty, fold-error path | P38 |
 | R10 (optional) | The R2 production fits on an A100 or A800 | wall times | P53 |
-| R11 | CPU baseline for the MnIn2Se4 fits of Figs 2a and 2b (inputs and settings: `dev/speed_parallel_report.md` and `GPU.md`). Idle node (check the load before and after), pinned cores. Try a few thread counts and keep the fastest. Median of three runs. Time the same fit stage again on the GPU with the same code version, and time one plain NumPy `lstsq` on the same matrix as a sanity check of the OLS row | wall times, cores, threads, BLAS, load | `fig2…/data/dense_timings.csv`, `fig2…/data/iterative_timings.csv`, `fig1…/data/key_numbers.csv`, `toc_graphic/data/toc_numbers.csv`, Table 2, abstract, introduction, summary |
+| R11 | CPU baseline for the MnIn2Se4 fits of Figs 2a and 2b with `dev/idle_baseline.py`, on a node allocated exclusively. The script pins cores, tries several process × thread layouts, takes the median of three runs, refuses a busy host and also times a plain NumPy `lstsq`. Run it with the same code version on the GPU. Repeat the 6000 × 256 fixture with `dev/validate_gpu_backends.py --benchmark-ridge-rfe --benchmark-cpu-threads 8`: its 0.532 s CPU time used only 2 threads | `cpu.json`, `gpu.json` | `fig2…/data/dense_timings.csv`, `fig2…/data/iterative_timings.csv`, `fig1…/data/key_numbers.csv`, `toc_graphic/data/toc_numbers.csv`, Tables 1 and 2, abstract, introduction, summary |
 
-R11 decides whether the paper can claim a speedup on small dense problems at all; a small gain,
-or none, is possible for OLS and RIDGE. It is short and does not depend on pentacene.
+R11 decides whether the paper can claim a speedup on small dense problems at all, and it may well
+not. On synthetic data of the same size (4,536 × 3,678, float64), the CPU path of pheasy-gpu takes
+7.2 s for OLS and 19 s for RFE-OLS on 4 idle cores; the GPU times of Fig 2a are 23.1 s and 172 s.
+With those 4 cores already busy, the same OLS takes 59 s. If R11 confirms this, Fig 2a should show
+where the GPU starts to win, not a speedup at this size.
 
 **Dataset for the MTP systems.** Unpaired random displacements of 0.03 Å are not usable for a
 joint FC2 + FC3 fit of a molecular crystal. The fourth-order force (about 5 meV/Å) has the same

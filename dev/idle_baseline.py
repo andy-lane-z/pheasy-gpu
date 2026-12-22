@@ -1,0 +1,250 @@
+"""CPU / GPU wall times for Figures 2a and 2b, measured so that they can be quoted.
+
+dev/speed_parallel.py ran 56 BLAS threads on a host that was already busy, which inflated the
+CPU times by one to two orders of magnitude.  This script
+
+* refuses to run while other processes use more than --busy-limit cores (checked before AND after
+  every run; a run that saw a busy host is marked and left out of the median);
+* pins each run to one hardware thread per physical core and sets the BLAS threads to match;
+* tries several process x thread layouts (--layouts 1x4,1x16,5x1, ...) and reports the fastest;
+* runs every timing in its own process: one warm-up fit, then --repeats fits, stopped at --cap;
+* records CPU model, cores, BLAS, load, backend, nonzeros and RMSE next to every time.
+
+1) prepare (any machine; writes A.npy, F.npy and the shared penalty grid, about 0.2 GB in all)
+     python dev/idle_baseline.py prepare --data-dir DIR --out bench
+2) CPU, on an exclusive node (needs only the bench folder)
+     python dev/idle_baseline.py run --bench bench --device cpu --out cpu.json
+3) GPU, same code version
+     python dev/idle_baseline.py run --bench bench --device gpu --out gpu.json
+"""
+import argparse
+import json
+import os
+import platform
+import subprocess
+import sys
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+GROUP = 567                                   # force components per MnIn2Se4 configuration
+CASES = {"dense": (8, "float64", ["LSTSQ", "OLS", "RIDGE", "LASSO", "ALASSO", "RFE-OLS"]),
+         "iterative": (9, "float32", ["LASSO", "ALASSO"])}
+CV_METHODS = ("LASSO", "ALASSO", "RFE-OLS")   # only these can use worker processes
+
+
+def optimizer_module():
+    try:
+        from pheasy_gpu.core import optimizer
+    except ImportError:
+        sys.path.insert(0, os.path.dirname(HERE))
+        from core import optimizer
+    return optimizer
+
+
+# ------------------------------------------------------------------ machine
+def physical_cores():
+    """One allowed hardware thread per physical core, grouped by socket."""
+    seen, out = set(), []
+    for c in sorted(os.sched_getaffinity(0)):
+        top = "/sys/devices/system/cpu/cpu%d/topology/" % c
+        try:
+            key = (int(open(top + "physical_package_id").read()), int(open(top + "core_id").read()))
+        except (OSError, ValueError):
+            key = (0, c)
+        if key not in seen:
+            seen.add(key)
+            out.append((key[0], c))
+    return [c for _, c in sorted(out)]
+
+
+def busy_cores(seconds=3.0):
+    """Cores in use on the whole machine right now (our own process sleeps)."""
+    def snap():
+        v = [int(x) for x in open("/proc/stat").readline().split()[1:9]]
+        return sum(v), v[3] + v[4]
+    t0, i0 = snap()
+    time.sleep(seconds)
+    t1, i1 = snap()
+    return os.cpu_count() * (1.0 - (i1 - i0) / max(t1 - t0, 1))
+
+
+def machine():
+    model = platform.processor()
+    try:
+        model = next(ln.split(":", 1)[1].strip() for ln in open("/proc/cpuinfo")
+                     if ln.startswith("model name"))
+    except (OSError, StopIteration):
+        pass
+    return {"cpu": model, "physical_cores_available": len(physical_cores()),
+            "logical_cpus_on_host": os.cpu_count()}
+
+
+# ------------------------------------------------------------------ prepare
+def cmd_prepare(a):
+    import numpy as np
+    from scipy import sparse as sp
+    O = optimizer_module()
+    sm = sp.load_npz(os.path.join(a.data_dir, "sm_prime.npz")).tocsr()
+    ns = sp.block_diag([sp.load_npz(os.path.join(a.data_dir, f)) for f in
+                        ("ns_harm.npz", "ns_anharm3.npz")], format="csr")
+    fm = np.load(os.path.join(a.data_dir, "fm1d.npz"))
+    F = np.asarray(fm[[k for k in fm if not k.startswith("_")][0]], dtype=np.float64).ravel()
+    for case, (n, dtype, _) in CASES.items():
+        d = os.path.join(a.out, case)
+        os.makedirs(d, exist_ok=True)
+        A = np.asarray((sm[:n * GROUP].astype(np.float64) @ ns).toarray(), dtype=dtype)
+        y = F[:n * GROUP].astype(dtype)
+        if a.alphas and case == "iterative":
+            lo, hi, m = a.alphas.split(",")
+            grid = np.logspace(float(lo), float(hi), int(m))
+        else:
+            grid = O.derive_alpha_grid(A, y, nalpha=20, decades=4.0, standardize=True)
+        for name, arr in (("A", A), ("F", y), ("alphas", np.asarray(grid))):
+            np.save(os.path.join(d, name + ".npy"), arr)
+        print("%-9s A %s %s, penalties %.3e .. %.3e (%d)"
+              % (case, A.shape, A.dtype, np.min(grid), np.max(grid), len(grid)))
+
+
+# ------------------------------------------------------------------ one layout, own process
+def cmd_child(a):
+    import contextlib
+    import io
+    import numpy as np
+    d = os.path.join(a.bench, a.case)
+    A, y = np.load(os.path.join(d, "A.npy")), np.load(os.path.join(d, "F.npy"))
+    grid, X = np.load(os.path.join(d, "alphas.npy")), A
+    gpu = a.device == "gpu"
+    if gpu and a.case == "iterative":          # the resident FISTA path takes sparse input
+        from scipy import sparse as sp
+        X = sp.csr_matrix(A)
+    O = None if a.method == "LSTSQ" else optimizer_module()
+
+    def fit(method):
+        t = time.perf_counter()
+        if method == "LSTSQ":
+            coef, backend = np.linalg.lstsq(A, y, rcond=None)[0], "numpy.linalg.lstsq"
+        else:
+            kw = dict(nalpha=20, cv=5, tol=1e-6, max_iter=20000, alpha_auto=True, decades=4.0,
+                      rand_seed=0, standardize=True)
+            if method == "LASSO" or (method == "ALASSO" and a.case == "iterative"):
+                kw["alpha"] = grid
+            o = O.Optimizer(method, use_gpu=gpu, **kw)
+            with contextlib.redirect_stdout(io.StringIO()):
+                o.fit(X, y)
+            coef, backend = o.results["coef"], str(o.results.get("execution_backend"))
+        dt = time.perf_counter() - t
+        coef = np.asarray(coef, dtype=np.float64).ravel()
+        r = y - A @ coef
+        return {"seconds": round(dt, 3), "backend": backend, "nnz": int(np.count_nonzero(coef)),
+                "rmse": float(np.sqrt(np.mean(r * r)))}
+
+    if gpu and a.method != "LSTSQ":
+        fit("OLS")                             # CUDA start-up
+    for k in range(a.repeats + 1):             # k = 0 is the warm-up
+        rec = fit(a.method)
+        print("REC " + json.dumps(dict(rec, warmup=k == 0)), flush=True)
+
+
+# ------------------------------------------------------------------ run
+def cmd_run(a):
+    import statistics
+    cores = physical_cores()
+    layouts = [tuple(int(v) for v in s.split("x")) for s in a.layouts.split(",")]
+    report = {"device": a.device, "machine": machine(), "repeats": a.repeats, "cap_s": a.cap,
+              "busy_limit_cores": a.busy_limit, "runs": []}
+    print(json.dumps(report["machine"]), flush=True)
+    for case, (_, _, methods) in CASES.items():
+        if case not in a.cases.split(","):
+            continue
+        for method in methods:
+            if a.methods and method not in a.methods.split(","):
+                continue
+            for w, t in layouts if a.device == "cpu" else [(1, a.gpu_host_threads)]:
+                if w > 1 and method not in CV_METHODS:
+                    continue
+                if w * t > len(cores):
+                    print("skip %dx%d: only %d physical cores" % (w, t, len(cores)), flush=True)
+                    continue
+                before = busy_cores()
+                if before > a.busy_limit and not a.allow_busy:
+                    sys.exit("STOPPED: other processes use %.1f cores (limit %.1f). Nothing after this "
+                             "point was measured." % (before, a.busy_limit))
+                env = dict(os.environ, PHEASY_N_JOBS=str(w), PHEASY_RFE_N_JOBS=str(w),
+                           PHEASY_RFE_STEP="0.3", PHEASY_RFE_MIN_FEATURES="100",
+                           PHEASY_CV_GROUP_SIZE=str(GROUP),
+                           PHEASY_USE_GPU="1" if a.device == "gpu" else "0")
+                for k in ("OMP", "OPENBLAS", "MKL"):
+                    env[k + "_NUM_THREADS"] = str(t)
+                if a.device == "gpu":
+                    env.update(PHEASY_GPU_MODE="required", PHEASY_GPU_LASSO_RESIDENT="1")
+                pin = set(cores[:w * t])
+                cmd = [sys.executable, os.path.abspath(__file__), "child", "--bench", a.bench, "--case",
+                       case, "--method", method, "--device", a.device, "--repeats", str(a.repeats)]
+                p = subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                     preexec_fn=lambda: (os.sched_setaffinity(0, pin), os.setsid()))
+                try:
+                    out, err = p.communicate(timeout=a.cap)
+                    stopped = False
+                except subprocess.TimeoutExpired:
+                    os.killpg(p.pid, 9)
+                    out, err = p.communicate()
+                    stopped = True
+                recs = [json.loads(ln[4:]) for ln in out.splitlines() if ln.startswith("REC ")]
+                after = busy_cores()
+                times = [r["seconds"] for r in recs if not r["warmup"]]
+                row = {"case": case, "method": method, "workers": w, "threads": t, "times_s": times,
+                       "median_s": round(statistics.median(times), 3) if times else None,
+                       "warmup_s": recs[0]["seconds"] if recs else None, "stopped_at_cap": stopped,
+                       "busy_before": round(before, 1), "busy_after": round(after, 1),
+                       "clean": max(before, after) <= a.busy_limit,
+                       "backend": recs[-1]["backend"] if recs else None,
+                       "nnz": recs[-1]["nnz"] if recs else None, "rmse": recs[-1]["rmse"] if recs else None}
+                if p.returncode and not stopped:
+                    row["error"] = err.strip().splitlines()[-1] if err.strip() else "exit %s" % p.returncode
+                report["runs"].append(row)
+                print("%-9s %-8s %3dx%-3d median %-9s times %s nnz %s backend %s%s%s" % (
+                    case, method, w, t, row["median_s"], times, row["nnz"], row["backend"],
+                    "" if row["clean"] else "  [HOST BUSY]", "  ERROR " + row["error"] if "error" in row else
+                    ("  [STOPPED AT CAP]" if stopped else "")), flush=True)
+                json.dump(report, open(a.out, "w"), indent=1)
+    print("\nfastest clean layout per method")
+    for case in CASES:
+        for method in CASES[case][2]:
+            ok = [r for r in report["runs"] if r["case"] == case and r["method"] == method and r["clean"]
+                  and len(r["times_s"]) == a.repeats]
+            if ok:
+                b = min(ok, key=lambda r: r["median_s"])
+                print("%-9s %-8s %10.2f s  (%d process x %d threads, spread %.0f %%)" % (
+                    case, method, b["median_s"], b["workers"], b["threads"],
+                    100 * (max(b["times_s"]) - min(b["times_s"])) / b["median_s"]))
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    s = sub.add_parser("prepare")
+    s.add_argument("--data-dir", required=True, help="folder with sm_prime, ns_harm, ns_anharm3, fm1d (.npz)")
+    s.add_argument("--out", default="bench")
+    s.add_argument("--alphas", default="", help="Fig 2b grid as log10min,log10max,count; default: derived from the data")
+    s = sub.add_parser("run")
+    s.add_argument("--bench", default="bench")
+    s.add_argument("--device", choices=("cpu", "gpu"), required=True)
+    s.add_argument("--cases", default="dense,iterative")
+    s.add_argument("--methods", default="", help="comma list; default all")
+    s.add_argument("--layouts", default="1x4,1x16,1x32,1x64,5x4,20x1", help="CPU processes x BLAS threads")
+    s.add_argument("--gpu-host-threads", type=int, default=8)
+    s.add_argument("--repeats", type=int, default=3)
+    s.add_argument("--cap", type=float, default=1800, help="seconds for warm-up + repeats of one layout")
+    s.add_argument("--busy-limit", type=float, default=2.0)
+    s.add_argument("--allow-busy", action="store_true", help="measure anyway; such runs are marked HOST BUSY")
+    s.add_argument("--out", required=True)
+    s = sub.add_parser("child")
+    for k in ("--bench", "--case", "--method", "--device"):
+        s.add_argument(k, required=True)
+    s.add_argument("--repeats", type=int, default=3)
+    a = ap.parse_args()
+    {"prepare": cmd_prepare, "run": cmd_run, "child": cmd_child}[a.cmd](a)
+
+
+if __name__ == "__main__":
+    main()
