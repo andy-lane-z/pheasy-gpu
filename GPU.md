@@ -1523,6 +1523,49 @@ The recheck's raw (debias-off) LASSO 3.5e-4 at ~92% nnz is a tol=1e-6 artifact,
 not a conditioning floor. To force the identical sklearn solver for a bit-exact
 LASSO diff, add `PHEASY_GPU_LASSO=0` to both runs.
 
+## Large host Gram matrices: threaded SYRK is not trustworthy
+
+OpenBLAS' multi-threaded `dsyrk` (also reached through `B.T @ B` in numpy and
+through the Cholesky `dpotrf`) returns silently wrong numbers above a size that
+depends on the CPU kernel and the thread count. With the OpenBLAS 0.3.30 of the
+scipy 1.17.1 wheel and 703-row blocks:
+
+| kernel | threads | n | sampled entries wrong |
+| --- | --- | --- | --- |
+| SkylakeX | 1 | 24000 | 0 |
+| SkylakeX | 4 | 24000 | 1.5 %, up to 0.2 of the diagonal |
+| Haswell | 4 | 28000 | 0 |
+| Haswell | 4 | 34000 | 9 %, as large as the diagonal |
+| Haswell | 8 | 40000 | 15 % |
+
+No error is raised. An exact OLS fit with 47702 coefficients on 8 threads came
+back with R^2 = 0.326 and `converged: true`, where the iterative solver on the
+same data gives 0.99998. In a 24000-column test with a known answer the old code
+declared a well-conditioned Gram "numerically singular"; the fixed code recovers
+the coefficients to 8e-15.
+
+* `core/safe_blas.py` holds the replacements. Above 8192 columns the Gram is
+  accumulated in GEMM column panels and the Cholesky is blocked (small `dpotrf`,
+  TRSM, GEMM); below that the LAPACK routine is called as before. The Gram costs
+  the same as `dsyrk`, the Cholesky about 1.5x the threaded `dpotrf`.
+* Every exact solve now checks its result against the operator: if the relative
+  normal-equation residual exceeds `max(1e-6, 10 sqrt(p eps))` it prints
+  `REJECTED` and the iterative solver takes over. The value is reported as
+  `normal_residual` in `solver_info`.
+* The eigendecomposition fallback uses `dsyevr` when numpy is linked to a
+  32-bit-integer LAPACK and n > 32766, where the `dsyevd` workspace size
+  overflows.
+* The exact path also reads its row blocks as single-index-type views now (see
+  the column-norm note above); before, each block copied every index of SM_prime.
+
+**Results produced by an exact path (`cpu_gram_exact`, `cpu_rfe_gram_exact`,
+host-Gram ARDR / fast RVM) with more than about 14000 columns before this change
+should be recomputed** or checked against the operator residual. Fits that went
+through CGLS/LSMR or the GPU Gram are not affected.
+
+`PHEASY_TEST_BIG_BLAS=1 python -m unittest dev.test_safe_blas` runs the
+24000-column check on your machine (5 GB, about a minute).
+
 ## Limitations
 
 * Legacy `PHEASY_GPU_SM=1` accelerates sparse matvecs while the solver iteration and NS multiplication remain on the CPU. The separate resident OLS/Ridge/LASSO/ALASSO flags keep their supported solver vectors and factors on CUDA.

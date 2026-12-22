@@ -17,6 +17,8 @@ alpha_i = infinity (delete) otherwise, with
 """
 import numpy as np
 
+from . import safe_blas as _sb
+
 _TINY = float(np.finfo(np.float64).tiny)
 
 
@@ -24,9 +26,10 @@ def _chol(A):
     """R with R R^T = A (Cholesky, eigen fallback)."""
     A = 0.5 * (A + A.T)
     try:
-        return np.linalg.cholesky(A)
+        return (np.linalg.cholesky(A) if A.shape[0] <= _sb.SAFE_N
+                else _sb.cholesky_lower(A))
     except np.linalg.LinAlgError:
-        evals, evecs = np.linalg.eigh(A)
+        evals, evecs = _sb.eigh(A)
         return evecs * np.sqrt(np.maximum(evals, 0.0))
 
 
@@ -264,7 +267,8 @@ def _evidence_beta(G, run, n, rss):
     A = run["beta"] * np.asarray(G[np.ix_(S, S)], dtype=np.float64)
     A[np.diag_indices(S.size)] += a
     try:
-        L = np.linalg.cholesky(A)
+        L = (np.linalg.cholesky(A) if S.size <= _sb.SAFE_N
+             else _sb.cholesky_lower(A))
         Linv = np.linalg.solve(L, np.eye(S.size))
         sig_diag = np.einsum("ij,ij->j", Linv, Linv)
     except np.linalg.LinAlgError:

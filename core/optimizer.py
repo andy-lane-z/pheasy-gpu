@@ -26,6 +26,7 @@ import scipy.sparse as sp
 from scipy import linalg as spla
 from scipy.sparse.linalg import LinearOperator, lsmr as _lsmr
 
+from . import safe_blas as _sb
 from sklearn.linear_model import LassoCV, Ridge, RidgeCV
 from sklearn.metrics import (
     mean_absolute_error,
@@ -866,7 +867,7 @@ class _FreeBlockReduction(object):
         Gff = G[np.ix_(self.F, self.F)]
         Gfp = G[np.ix_(self.F, self.P)]
         try:
-            cf = spla.cho_factor(Gff, check_finite=False)
+            cf = _sb.cho_factor(Gff, check_finite=False)
             self.C = spla.cho_solve(cf, Gfp, check_finite=False)
             self.beta = spla.cho_solve(cf, b[self.F], check_finite=False)
         except (np.linalg.LinAlgError, ValueError):
@@ -905,7 +906,7 @@ def _free_block_x0(G, b, free):
     Gff = np.asarray(G[np.ix_(fidx, fidx)], dtype=np.float64)
     bf = np.asarray(b, dtype=np.float64)[fidx]
     try:
-        c, lower = spla.cho_factor(Gff, check_finite=False)
+        c, lower = _sb.cho_factor(Gff, check_finite=False)
         x0[fidx] = spla.cho_solve((c, lower), bf, check_finite=False)
     except (np.linalg.LinAlgError, ValueError):
         x0[fidx] = np.linalg.lstsq(Gff, bf, rcond=None)[0]
@@ -1350,14 +1351,14 @@ def _gram_ols(G, b):
     G = np.asarray(G, dtype=np.float64)
     b = np.asarray(b, dtype=np.float64).ravel()
     try:
-        cf = spla.cho_factor(G, check_finite=False)
+        cf = _sb.cho_factor(G, check_finite=False)
         x = spla.cho_solve(cf, b, check_finite=False)
         if np.isfinite(x).all():
             return x
     except (np.linalg.LinAlgError, ValueError):
         pass
     # rank deficient (e.g. an underdetermined training fold): min-norm solution
-    w, V = np.linalg.eigh(0.5 * (G + G.T))
+    w, V = _sb.eigh(0.5 * (G + G.T))
     cut = max(float(w.max(initial=0.0)), 0.0) * G.shape[0] * np.finfo(float).eps
     winv = np.where(w > cut, 1.0 / np.where(w > cut, w, 1.0), 0.0)
     return V @ (winv * (V.T @ b))
@@ -2210,25 +2211,18 @@ def _gram_smprime(SM_prime, block_rows=None):
     if block_rows is None:
         block_rows = int(os.environ.get("PHEASY_GRAM_SMPRIME_BLOCK_ROWS", "2000"))
     n, mid = SM_prime.shape
-    P = np.zeros((mid, mid), dtype=np.float64)
+    P = np.zeros((mid, mid), dtype=np.float64, order="F")
     _nblk = (n + block_rows - 1) // block_rows
     _t0 = _t.time()
     _tlast = _t0
-    _used_syrk = False
-    try:
-        from scipy.linalg import blas as _blas
-    except Exception:
-        _blas = None
     for _b, i0 in enumerate(range(0, n, block_rows)):
         B = np.asarray(SM_prime[i0:i0 + block_rows].toarray(), dtype=np.float64)
-        if _blas is not None and hasattr(_blas, "dsyrk"):
-            # P += B^T B in place.  The naive form materializes a second
-            # mid x mid array (65 GB at mid=90108) on top of P, i.e. ~130 GB
-            # peak, which segfaulted the 2+3 build; dsyrk accumulates into P.
-            P = _blas.dsyrk(1.0, B, beta=1.0, c=P, trans=1, lower=0, overwrite_c=1)
-            _used_syrk = True
-        else:
-            P += B.T @ B
+        # P += B^T B in place.  The naive form materializes a second
+        # mid x mid array (65 GB at mid=90108) on top of P, i.e. ~130 GB
+        # peak, which segfaulted the 2+3 build; the panel form accumulates
+        # into P.  [FIX SYRK-OVERFLOW] threaded dsyrk is silently wrong at
+        # these orders, see core/safe_blas.py.
+        P = _sb.syrk_upper(B, P)
         _now = _t.time()
         if _b % 20 == 0 or _now - _tlast > 60.0 or _b == _nblk - 1:
             print("[gram] P = SM_prime^T SM_prime: block %d/%d (%.1f%%) "
@@ -2236,14 +2230,11 @@ def _gram_smprime(SM_prime, block_rows=None):
                   % (_b + 1, _nblk, 100.0 * (_b + 1) / _nblk, _now - _t0,
                      _now - _tlast), flush=True)
             _tlast = _now
-    if _used_syrk:
-        # SYRK fills ONE triangle only (upper with lower=0); the other stays
-        # zero, so P was silently triangular and G = NS^T P NS indefinite.
-        # alpha*G + diag(lambda) then failed Cholesky and fell back to the
-        # ~100x slower pinvh (and the ARD trajectory was wrong).  Mirror the
-        # strict upper triangle into the lower to make P symmetric.
-        P += np.triu(P, 1).T
-    return P
+    # Only the upper triangle is filled; left like that P was silently
+    # triangular and G = NS^T P NS indefinite.  alpha*G + diag(lambda) then
+    # failed Cholesky and fell back to the ~100x slower pinvh (and the ARD
+    # trajectory was wrong).  Mirror it to make P symmetric.
+    return _mirror_upper(P)
 
 
 def _gram_budget_ok(A, max_gb=None):
@@ -2271,6 +2262,14 @@ def _rmatvec_f64(A, u):
         t = np.asarray(A.SM_prime.T @ u, dtype=np.float64).ravel()
         return np.asarray(A.NS.T @ t, dtype=np.float64).ravel()
     return np.asarray(A.T @ u, dtype=np.float64).ravel()
+
+
+def _rmatvec_f64_any(A, u):
+    """_rmatvec_f64, also for the column-scaled two-level wrapper."""
+    base = getattr(A, "_twolevel_base", None)
+    if base is not None and hasattr(A, "_twolevel_scale"):
+        return _rmatvec_f64(base, u) / np.asarray(A._twolevel_scale, dtype=np.float64).ravel()
+    return _rmatvec_f64(A, u)
 
 
 def _rmatvec_f64_residual(A, x, y):
@@ -2349,7 +2348,7 @@ def _compute_gram(A, y):
             G[:, j0:j1] = np.asarray(A.T @ A_blk, dtype=np.float64)
     else:
         A64 = np.asarray(A, dtype=np.float64)
-        G = A64.T @ A64
+        G = _sb.gram(A64)
     return G, b, P
 
 
@@ -3180,14 +3179,14 @@ def _ridge_normal_f64(A, y64, alpha, block_rows=20000):
         i1 = min(i0 + block_rows, m)
         B = A[i0:i1]
         B = np.asarray(B.toarray() if sp.issparse(B) else B, dtype=np.float64)
-        G += B.T @ B
+        G = _sb.gram(B, G)
         b += B.T @ y64[i0:i1]
     if not (np.isfinite(G).all() and np.isfinite(b).all()):
         raise ValueError("ridge solve: the sensing matrix or the forces contain "
                          "infs or NaNs")
     G.flat[:: n + 1] += float(alpha)
     try:
-        return spla.cho_solve(spla.cho_factor(G, check_finite=False), b,
+        return spla.cho_solve(_sb.cho_factor(G, check_finite=False), b,
                               check_finite=False)
     except np.linalg.LinAlgError:
         return spla.lstsq(G, b, cond=None, lapack_driver="gelsd")[0]
@@ -3627,30 +3626,11 @@ class TwoLevelSM(LinearOperator):
         ns64 = self.NS.astype(np.float64, copy=False)
         prime = self.SM_prime
         _csr = sp.issparse(prime) and prime.format == "csr"
-        # [FIX COLNORM-MIXED-INDEX] core.sparse_io.load_csr gives SM_prime int64
-        # indptr and int32 indices (to save memory).  scipy's C routines need ONE
-        # index type, so every prime[i0:i1] cast ALL nnz indices to int64 first:
-        # an 11 GB copy per 29-row block on naphthalene 2x3x2 (1.38e9 nnz), i.e.
-        # ~2.5 s per block serially and ~400 GiB with 48 threads.  Blocks are now
-        # views with one index type (the indices' own), and NS is cast to that
-        # type once, so the per-block cost is the block's own nnz again.
-        if _csr:
-            _ip = np.asarray(prime.indptr)
-            _ix, _dx = prime.indices, prime.data
-            _itype = _ix.dtype
+        # [FIX COLNORM-MIXED-INDEX] row blocks are views with one index type
+        # (_csr_row_view) and NS is cast to that type once, so a block costs its
+        # own nnz instead of a copy of every index of SM_prime.
         if sp.issparse(ns64):
-            if ns64.format != "csr":
-                ns64 = ns64.tocsr()
-            _nt = _itype if _csr else np.int64
-            if (np.dtype(_nt) == np.dtype(np.int32)
-                    and (ns64.nnz >= 2**31 or max(ns64.shape) >= 2**31)):
-                _nt = np.int64
-            if ns64.indptr.dtype != _nt or ns64.indices.dtype != _nt:
-                _ns = sp.csr_matrix(ns64.shape, dtype=ns64.dtype)
-                _ns.indptr = ns64.indptr.astype(_nt)
-                _ns.indices = ns64.indices.astype(_nt)
-                _ns.data = ns64.data
-                ns64 = _ns
+            ns64 = _csr_with_index_type(ns64, prime.indices.dtype if _csr else np.int64)
         blocks = []
         i0 = 0
         while i0 < n_rows:
@@ -3666,20 +3646,9 @@ class TwoLevelSM(LinearOperator):
             blocks.append((i0, i1))
             i0 = i1
 
-        def _rows(i0, i1):
-            if not _csr:
-                return prime[i0:i1]
-            s0, s1 = int(_ip[i0]), int(_ip[i1])
-            blk = sp.csr_matrix((i1 - i0, prime.shape[1]), dtype=_dx.dtype)
-            # Direct assignment, as in sparse_io: the (data, indices, indptr)
-            # constructor would pick its own index type and copy.
-            blk.indptr = (_ip[i0:i1 + 1] - s0).astype(_itype)
-            blk.indices = _ix[s0:s1]
-            blk.data = _dx[s0:s1]
-            return blk
-
         def _block(b):
-            product = _rows(b[0], b[1]).astype(np.float64, copy=False) @ ns64
+            rows_b = _csr_row_view(prime, *b) if _csr else prime[b[0]:b[1]]
+            product = rows_b.astype(np.float64, copy=False) @ ns64
             if sp.issparse(product):
                 rows = int(product.shape[0])
                 if 4 * int(product.nnz) >= rows * n_cols:
@@ -5139,11 +5108,11 @@ def _ardr_evidence_gram(G, b, yty, n_samples, y_var, threshold_lambda=1e4,
         """
         if not _force_pinvh:
             try:
-                c, lower = spla.cho_factor(A, check_finite=False)
+                c, lower = _sb.cho_factor(A, check_finite=False)
                 sigma_bk = spla.cho_solve((c, lower), bk, check_finite=False)
-                Ainv, info = spla.lapack.dpotri(c, lower=lower, overwrite_c=1)
-                if info == 0:
-                    return np.diag(Ainv), sigma_bk
+                _dinv = _sb.inverse_diagonal(c, lower)
+                if _dinv is not None:
+                    return _dinv, sigma_bk
             except (spla.LinAlgError, ValueError):
                 pass
         sigma = spla.pinvh(A, check_finite=False)
@@ -5753,6 +5722,40 @@ class _RowBlockProduct:
         return self.prime[sl] @ self.ns
 
 
+def _csr_row_view(M, i0, i1):
+    """M[i0:i1] of a CSR matrix as a view with one index type.
+
+    [FIX COLNORM-MIXED-INDEX] core.sparse_io.load_csr keeps an int64 indptr next
+    to int32 indices.  scipy's C routines need ONE index type, so M[i0:i1] first
+    casts ALL nnz indices to int64: an 11 GB copy per block on naphthalene 2x3x2
+    (1.38e9 nnz), whatever the block size.
+    """
+    ip, ix, dx = M.indptr, M.indices, M.data
+    s0, s1 = int(ip[i0]), int(ip[i1])
+    blk = sp.csr_matrix((i1 - i0, M.shape[1]), dtype=dx.dtype)
+    # Direct assignment, as in sparse_io: the (data, indices, indptr)
+    # constructor would pick its own index type and copy.
+    blk.indptr = (np.asarray(ip[i0:i1 + 1]) - s0).astype(ix.dtype)
+    blk.indices = ix[s0:s1]
+    blk.data = dx[s0:s1]
+    return blk
+
+
+def _csr_with_index_type(M, itype):
+    """CSR copy-on-demand of M whose index arrays are `itype` (int64 if it must)."""
+    if M.format != "csr":
+        M = M.tocsr()
+    if np.dtype(itype) == np.dtype(np.int32) and (M.nnz >= 2**31 or max(M.shape) >= 2**31):
+        itype = np.int64
+    if M.indptr.dtype != itype or M.indices.dtype != itype:
+        out = sp.csr_matrix(M.shape, dtype=M.dtype)
+        out.indptr = M.indptr.astype(itype)
+        out.indices = M.indices.astype(itype)
+        out.data = M.data
+        return out
+    return M
+
+
 def _rfe_row_source(A, cols):
     """[FIX RFE-GRAM] Row blocks of A[:, cols] as dense float64, or None.
 
@@ -5787,9 +5790,11 @@ def _rfe_row_source(A, cols):
         NSs = A.NS[:, cols]
         NSs = (NSs if sp.issparse(NSs) else sp.csr_matrix(NSs)).astype(np.float64)
         prime = A.SM_prime
+        _csr = sp.issparse(prime) and prime.format == "csr"
+        NSs = _csr_with_index_type(NSs, prime.indices.dtype if _csr else np.int64)
 
         def rows(i0, i1):
-            B = prime[i0:i1]
+            B = _csr_row_view(prime, i0, i1) if _csr else prime[i0:i1]
             B = (B.astype(np.float64) if sp.issparse(B)
                  else np.asarray(B, dtype=np.float64)) @ NSs
             return np.asarray(B.toarray() if sp.issparse(B) else B, dtype=np.float64)
@@ -5839,7 +5844,7 @@ def _gram_solve(build, rhs):
     M, inv = _scaled()
     c = None
     try:
-        c = spla.cho_factor(M, lower=False, overwrite_a=True, check_finite=False)
+        c = _sb.cho_factor(M, lower=False, overwrite_a=True, check_finite=False)
         z = spla.cho_solve(c, rhs * inv, check_finite=False)
         if np.all(np.isfinite(z)):
             return z * inv, "cholesky"
@@ -5849,7 +5854,7 @@ def _gram_solve(build, rhs):
     # references it before the fallback rebuilds a fresh one
     del M, c
     M, inv = _scaled()
-    w, V = np.linalg.eigh(M)
+    w, V = _sb.eigh(M)
     del M
     keep = w > (w.max() if w.size else 0.0) * max(1, w.size) * np.finfo(np.float64).eps
     z = V[:, keep] @ ((V[:, keep].T @ (rhs * inv)) / w[keep])
@@ -5890,7 +5895,6 @@ def _accumulate_fold_grams(A, y, cols, splits, block_rows=None):
     the rows of A[:, cols] in the k-th validation set.  The splits must
     partition the rows (K-fold).
     """
-    from scipy.linalg import blas as _blas
     y = np.asarray(y, dtype=np.float64).ravel()
     n = int(A.shape[0])
     K = len(splits)
@@ -5922,10 +5926,8 @@ def _accumulate_fold_grams(A, y, cols, splits, block_rows=None):
                 Bk, yk = B, yb
             else:
                 Bk, yk = np.ascontiguousarray(B[m]), yb[m]
-            # Bk.T is Fortran-contiguous: dsyrk accumulates Bk^T Bk into the
-            # upper triangle of G[k] in place
-            G[k] = _blas.dsyrk(1.0, Bk.T, beta=1.0, c=G[k], trans=0, lower=0,
-                               overwrite_c=1)
+            # accumulate Bk^T Bk into the upper triangle of G[k] in place
+            G[k] = _sb.syrk_upper(Bk, G[k])
             b[k] += Bk.T @ yk
             yy[k] += float(yk @ yk)
             nk[k] += int(yk.size)
@@ -5992,6 +5994,29 @@ _EXACT_CHOL_FACTOR = 1.1   # peak / Gram bytes of the in-place Cholesky solve
 _EXACT_EIGH_FACTOR = 4.0   # peak / Gram bytes of the min-norm eigh fallback
 
 
+def _exact_solution_check(A, y, x, cols, ridge, diag, rhs):
+    """[FIX EXACT-LS-CHECK] does x solve the normal equations of A itself?
+
+    Returns (||A x - y||, rel, ok) with rel = ||D^-1 (A^T (A x - y) + ridge x)||
+    / ||D^-1 A^T y|| and D the column norms, both products taken from the
+    operator in float64.  The Gram the solver saw cannot vouch for itself: a
+    wrong one (threaded SYRK, core/safe_blas.py) gave ||Ax-y|| = 366 against 2.08
+    from the iterative solver and was still reported as converged.
+    The minimum-norm fallback drops eigenvalues below p eps w_max, which leaves
+    up to ~sqrt(p eps) in rel, so the limit is ten times that.
+    """
+    x_full = np.zeros(int(A.shape[1]), dtype=np.float64)
+    x_full[cols] = x
+    res = _rmatvec_f64_residual(A, x_full, y)
+    g = _rmatvec_f64_any(A, res)[cols] + ridge * np.asarray(x, dtype=np.float64)
+    d = np.sqrt(np.clip(np.asarray(diag, dtype=np.float64) + ridge, 0.0, None))
+    d[~(d > 0)] = 1.0
+    ref = float(np.linalg.norm(rhs / d))
+    rel = float(np.linalg.norm(g / d)) / ref if ref > 0 else 0.0
+    limit = max(1e-6, 10.0 * float(np.sqrt(max(1, len(cols)) * np.finfo(np.float64).eps)))
+    return float(np.linalg.norm(res)), rel, bool(np.isfinite(rel) and rel <= limit)
+
+
 def _exact_normal_solve(A, y, cols=None, ridge=0.0, label="exact"):
     """[FIX EXACT-LS] min ||A[:, cols] x - y||^2 + ridge ||x||^2, exactly.
 
@@ -6040,6 +6065,7 @@ def _exact_normal_solve(A, y, cols=None, ridge=0.0, label="exact"):
     # The first build hands over the accumulated Gram itself (no copy); a second
     # build happens only for the eigh fallback and re-streams the Gram.
     _store = {"G": G[0]}
+    diag = np.array(G[0].diagonal())            # the factorization overwrites it
     del G
 
     def _build():
@@ -6063,20 +6089,24 @@ def _exact_normal_solve(A, y, cols=None, ridge=0.0, label="exact"):
     _store.clear()
     # The Gram no longer exists (factored in place), so the residual is taken
     # from the operator directly, in float64: one matvec.
-    x_full = np.zeros(p_all, dtype=np.float64)
-    x_full[cols] = x
-    normr = float(np.linalg.norm(_rmatvec_f64_residual(A, x_full, y)))
+    normr, grad, ok = _exact_solution_check(A, y, x, cols, r, diag, b)
+    if not ok:
+        print("[%s] exact float64 normal equations REJECTED: the %s solution leaves a "
+              "relative normal-equation residual of %.2e (||Ax-y||=%.6e), so the host "
+              "BLAS/LAPACK returned a wrong Gram or factor; iterative solver"
+              % (label, how, grad, normr), flush=True)
+        return None
     info = {"solver": "Gram-Cholesky (exact float64)" if how == "cholesky"
             else "Gram-eigh min-norm (exact float64)",
             "backend": "cpu_gram_exact", "converged": True,
             "stop_reason": "normal_equations", "n_features": s, "n_samples": n,
             "ridge": r, "gram_seconds": t_gram,
             "solve_seconds": _time.time() - t0 - t_gram,
-            "normr": normr, "gram_bytes": int(gram_bytes)}
+            "normr": normr, "normal_residual": grad, "gram_bytes": int(gram_bytes)}
     print("[%s] exact float64 normal equations: %d features, Gram %.2f GB in %.1fs, "
-          "%s solve in %.1fs, ||Ax-y||=%.6e"
+          "%s solve in %.1fs, ||Ax-y||=%.6e, normal-equation residual %.1e"
           % (label, s, 8.0 * s * s / 1e9, t_gram, how, info["solve_seconds"],
-             info["normr"]), flush=True)
+             info["normr"], grad), flush=True)
     return x, info
 
 
@@ -6114,7 +6144,7 @@ def _exact_ridge_cv(A, y, alphas, splits):
     alphas = np.asarray(alphas, dtype=np.float64).ravel()
     mse = np.zeros((alphas.size, K), dtype=np.float64)
     for k in range(K):
-        w, V = np.linalg.eigh(Gt - G[k])
+        w, V = _sb.eigh(Gt - G[k])
         w = np.clip(w, 0.0, None)
         z = V.T @ (bt - b[k])
         for j, a in enumerate(alphas):
@@ -6128,7 +6158,7 @@ def _exact_ridge_cv(A, y, alphas, splits):
     coef, how = _gram_solve(lambda: _RFEGramCV._system(Gt.copy(), best_alpha), bt)
     lcurve = None
     if os.environ.get("PHEASY_RIDGE_LCURVE", "1").lower() not in ("0", "false", "no", "off"):
-        w, V = np.linalg.eigh(Gt)
+        w, V = _sb.eigh(Gt)
         w = np.clip(w, 0.0, None)
         z = V.T @ bt
         yyt = float(yy.sum())
@@ -6521,7 +6551,7 @@ def _spd_solve_inplace(M, rhs, ridge, rebuild):
     inv = _scaled()
     anorm = _sym_one_norm(M)
     try:
-        c, _low = spla.cho_factor(M, lower=False, overwrite_a=True, check_finite=False)
+        c, _low = _sb.cho_factor(M, lower=False, overwrite_a=True, check_finite=False)
         z = spla.cho_solve((c, False), rhs * inv, check_finite=False)
         if np.all(np.isfinite(z)):
             rcond, _info = _lapack.dpocon(c, anorm, uplo="U")
@@ -6538,7 +6568,7 @@ def _spd_solve_inplace(M, rhs, ridge, rebuild):
             "available" % (s, s, _need / 1e9, _avail / 1e9))
     rebuild()
     inv = _scaled()
-    w, V = np.linalg.eigh(M)
+    w, V = _sb.eigh(M)
     keep = w > (w.max() if w.size else 0.0) * max(1, w.size) * np.finfo(np.float64).eps
     z = V[:, keep] @ ((V[:, keep].T @ (rhs * inv)) / w[keep])
     del V
@@ -6705,7 +6735,6 @@ class _RFEStreamGramCV(object):
     # -- accumulation -----------------------------------------------------
     def _accumulate(self, take, y, splits, plan, gacc):
         import time as _time
-        from scipy.linalg import blas as _blas
         K, p = self.K, self.p
         direct = plan["store"] == "ram" and self.dtype == np.float64
         acc = None if direct else np.empty((p, p), dtype=np.float64, order="F")
@@ -6728,8 +6757,7 @@ class _RFEStreamGramCV(object):
                     if gacc is not None:
                         gacc.add(B)
                     else:
-                        G = _blas.dsyrk(1.0, B.T, beta=1.0, c=G, trans=0, lower=0,
-                                        overwrite_c=1)
+                        G = _sb.syrk_upper(B, G)
                     if wave == 0:
                         yb = y[idx]
                         self.b[k] += B.T @ yb
@@ -7177,11 +7205,6 @@ def _rfe_final_refit_exact(A, y, best_idx, *, block_rows=None, diag_floor=1e-12,
     else:
         print("[RFE] final exact refit: Gram normal equations (%d x %d), blocks of %d"
               % (m, n, blk), flush=True)
-        try:
-            from scipy.linalg import blas as _blas_rfe
-        except Exception:                          # pragma: no cover
-            _blas_rfe = None
-        _syrk = _blas_rfe is not None and hasattr(_blas_rfe, "dsyrk")
         G = None
         try:
             G = np.zeros((n, n), dtype=np.float64, order="F")
@@ -7190,21 +7213,14 @@ def _rfe_final_refit_exact(A, y, best_idx, *, block_rows=None, diag_floor=1e-12,
                 i1 = min(i0 + blk, m)
                 B = _rows(i0, i1)
                 Bd = np.asarray(B.toarray() if sp.issparse(B) else B, dtype=np.float64)
-                if _syrk:
-                    # [FIX RFE-MEM] G += Bd^T Bd IN PLACE (upper triangle, half
-                    # the flops).  "G += Bd.T @ Bd" materialised a second n x n
-                    # array per block: +7.2 GB of peak host memory at 30k
-                    # features, on top of G and the dense block.
-                    # Bd.T is Fortran-contiguous: no f2py copy of the block
-                    G = _blas_rfe.dsyrk(1.0, Bd.T, beta=1.0, c=G, trans=0, lower=0,
-                                        overwrite_c=1)
-                else:
-                    G += Bd.T @ Bd
+                # [FIX RFE-MEM] G += Bd^T Bd IN PLACE (upper triangle, half
+                # the flops).  "G += Bd.T @ Bd" materialised a second n x n
+                # array per block: +7.2 GB of peak host memory at 30k
+                # features, on top of G and the dense block.
+                G = _sb.syrk_upper(Bd, G)
                 rhs += Bd.T @ y64[i0:i1]
                 del Bd, B
-            if _syrk:
-                # dsyrk filled the upper triangle only
-                _mirror_upper(G)
+            _mirror_upper(G)                       # only the upper half is filled
         except MemoryError:
             del G
             print("[RFE] final exact refit: Gram accumulation out of memory "
@@ -7223,7 +7239,7 @@ def _rfe_final_refit_exact(A, y, best_idx, *, block_rows=None, diag_floor=1e-12,
         rhs_s = rhs * inv
         del rhs
         try:
-            L = spla.cholesky(G, lower=True, overwrite_a=True, check_finite=False)
+            L = _sb.cholesky_lower(G, overwrite_a=True)
         except np.linalg.LinAlgError:
             del G
             if not _fits("tsqr"):
