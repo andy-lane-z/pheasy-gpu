@@ -77,7 +77,7 @@ Run everything on the clusters, never on a workstation. Keep the pheasy-gpu sett
 
 | Run | What | Output | Goes into |
 |---|---|---|---|
-| R0 | Build the 2 × 2 × 2 supercell. Draw random-displacement configurations (pheasy RANDOM mode) for N_conf = 50, 100, 200, 300 and, if affordable, 400. Compute forces with the MTP of ref 25 | `dataset_disps.npy`, `dataset_forces.npy`, amplitude, MTP version | P57 |
+| R0 | Build the 2 × 2 × 2 supercell. Draw random-displacement configurations of 0.01 Å in mirrored pairs (u and −u; see the note below the table) for N_conf = 50, 100, 200, 300 and, if affordable, 400. Compute forces with the MTP of ref 25 | `dataset_disps.npy`, `dataset_forces.npy`, amplitude, MTP version | P57 |
 | R1 | Run `pheasy -s -c -d` once at the production size and cutoffs. From the log, record n (rows), pc (columns of SM′), p (free parameters) and the nonzeros of SM′ and NS | the four sizes | `fig4…/data/system.csv`; `memory.csv` rows of kind `upstream` (8·n·pc, 8·n·p) and `dense` (4·n·p, 8·p²) |
 | R2 | Fit with all eight methods at every N_conf on one RTX 3090, with `PHEASY_GPU_MODE=required`. At production size, do one warm-up and three timed runs. Sample device memory every 200 ms with `nvidia-smi` | `fit_manifest.json` per fit, wall times, peak device memory | `fit_times.csv` (device = gpu), `memory.csv` (kind = gpu), Table 2 |
 | R3 | CPU baseline at production size: same methods and settings, on an idle node with pinned cores. Record the core count and thread settings and take the median of three runs. Stop a run after a fixed cap (for example 24 h) and record it as completed = 0 | wall times | `fit_times.csv` (device = cpu), Table 2, Fig 4b |
@@ -88,6 +88,17 @@ Run everything on the clusters, never on a workstation. Keep the pheasy-gpu sett
 | R8 (optional) | A fit large enough to need two cards, for example a larger FC3 cutoff. Record per-card memory with balanced and with even splits, matrix–vector time on one and on four shards, and the bandwidth one card achieves | memory per card, timings | Table 1, P25, P28, P43, P53 |
 | R9 (optional) | RIDGE cross-validation in float32 on the GPU and in float64 on the CPU, same grid | selected penalty, fold-error path | P38 |
 | R10 (optional) | The R2 production fits on an A100 or A800 | wall times | P53 |
+
+**Dataset for the MTP systems.** Unpaired random displacements of 0.03 Å are not usable for a
+joint FC2 + FC3 fit of a molecular crystal. The fourth-order force (about 5 meV/Å) has the same
+parity as FC2 and is fitted as noise into FC3: the force R² stays at 0.99998 while the FC3
+components along low-frequency modes are wrong by about 100 %. In mirrored pairs the
+fourth-order force cancels in FC3. The FC3 cutoff must also exceed the MTP radius (5.0 Å);
+5.2 Å leaves 0.15 % of the third-order force out, 4.5 Å leaves 1.2 %. Checked on naphthalene
+with the MTP of ref 25. κ converges slowly with the number of pairs (OLS, 5.2 Å, 3 × 5 × 3
+mesh, 300 K, κP / κC in W/m·K: 100 pairs 0.181 / 0.104, 200 pairs 0.213 / 0.098, 400 pairs
+0.233 / 0.096; finite-difference FC3 from the published forces 0.297 / 0.087), so report κ
+against N_conf and check it on a coarse mesh before any production mesh.
 
 ## Running it with AutoZT
 
