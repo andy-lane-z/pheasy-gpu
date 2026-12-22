@@ -1,11 +1,12 @@
 # TOC graphic. Two headline advantages; sources in this repository.
 # time: LASSO wall time, MnIn2Se4 c7 (4536 x 3678, FP64): dev/speed_parallel_report.md
-#   (CPU: one process, 56 threads; GPU: one RTX 3090).
+#   (GPU: one RTX 3090). The CPU value is EMPTY until run R11 of article/RUNS_NEEDED.md; it is then drawn
+#   as a bar with the speedup. An empty value is drawn as DATA PENDING.
 # methods: fitting methods selectable from the command line. pheasy 0.0.2 (PyPI sdist,
 #   pheasy/basic_io.py, option -l/--model: choices OLS, LASSO) against pheasy-gpu
 #   (README.md, method list). in_pheasy = 1: also on the pheasy 0.0.2 command line.
 panel,item,label,value,unit
-time,cpu,"CPU, 56 threads",1844.7,s
+time,cpu,"CPU, idle node",,s
 time,gpu,"pheasy-gpu, 1 GPU",26.7,s
 methods,OLS,OLS,1,in_pheasy
 methods,LASSO,LASSO,1,in_pheasy

@@ -36,7 +36,8 @@ The application has to show the three contributions of the paper, in this order:
    (inversion), and its 576-atom supercell gives n = 1,728 rows per configuration. Both
    should push the dense arrays far past any ordinary node, while pheasy-gpu fits the problem
    on one 24 GiB card.
-2. **Speed at production size.** Mg4C60 had no CPU timing for its production fits, so no
+2. **Speed at production size.** The earlier small-problem speedups are withdrawn (R11), so this
+   comparison carries the speed claim. Mg4C60 had no CPU timing for its production fits, so no
    speedup could be claimed. Pentacene needs a CPU time for every method, measured on an
    idle node.
 3. **Methods.** All eight methods run at production size and are carried through to κ. Six
@@ -88,6 +89,10 @@ Run everything on the clusters, never on a workstation. Keep the pheasy-gpu sett
 | R8 (optional) | A fit large enough to need two cards, for example a larger FC3 cutoff. Record per-card memory with balanced and with even splits, matrix–vector time on one and on four shards, and the bandwidth one card achieves | memory per card, timings | Table 1, P25, P28, P43, P53 |
 | R9 (optional) | RIDGE cross-validation in float32 on the GPU and in float64 on the CPU, same grid | selected penalty, fold-error path | P38 |
 | R10 (optional) | The R2 production fits on an A100 or A800 | wall times | P53 |
+| R11 | CPU baseline for the MnIn2Se4 fits of Figs 2a and 2b (inputs and settings: `dev/speed_parallel_report.md` and `GPU.md`). Idle node (check the load before and after), pinned cores. Try a few thread counts and keep the fastest. Median of three runs. Time the same fit stage again on the GPU with the same code version, and time one plain NumPy `lstsq` on the same matrix as a sanity check of the OLS row | wall times, cores, threads, BLAS, load | `fig2…/data/dense_timings.csv`, `fig2…/data/iterative_timings.csv`, `fig1…/data/key_numbers.csv`, `toc_graphic/data/toc_numbers.csv`, Table 2, abstract, introduction, summary |
+
+R11 decides whether the paper can claim a speedup on small dense problems at all; a small gain,
+or none, is possible for OLS and RIDGE. It is short and does not depend on pentacene.
 
 **Dataset for the MTP systems.** Unpaired random displacements of 0.03 Å are not usable for a
 joint FC2 + FC3 fit of a molecular crystal. The fourth-order force (about 5 meV/Å) has the same
@@ -120,7 +125,7 @@ against N_conf and check it on a coarse mesh before any production mesh.
 
 ## After the runs
 
-1. Fill the CSVs and rerun `python article/figures/build_all.py fig4 fig5`.
+1. Fill the CSVs and rerun `python article/figures/build_all.py fig4 fig5` (after R11: `fig1 fig2 toc`).
 2. Replace the red placeholders in the draft with the numbers; each placeholder names what it
    needs. The abstract, P18, P42, P54, Table 1 and Table 2 quote the same memory and speedup
    values, so keep them identical.

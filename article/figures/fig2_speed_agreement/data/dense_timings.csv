@@ -1,13 +1,14 @@
 # Figure 2a. Fit wall time, dense regime: MnIn2Se4 (c3 = 7.0 A), 8 configurations,
 # sensing matrix 4,536 x 3,678 float64, fit stage only (matrix loaded, one warm-up OLS).
-# Source: dev/speed_parallel_report.md (reproducer dev/speed_parallel.py).
-# GPU: 1 x RTX 3090. CPU: 2 x Xeon E5-2680 v4 (56 cores), OpenBLAS 0.3.28, shared host (load 44 -> 56 of 56),
-#   so CPU times are upper bounds. cpu_1proc = one process, 56 OpenBLAS threads;
-#   cpu_16workers = PHEASY_N_JOBS=16 loky workers (only methods with a CV grid to fan out).
-# cpu_1proc_stopped = 1 means the CPU run was killed at that time (lower bound on its wall time).
+# GPU: 1 x RTX 3090. Source: dev/speed_parallel_report.md (reproducer dev/speed_parallel.py).
+# CPU columns are EMPTY: the earlier CPU times came from a host that other jobs kept 44-56 of 56 cores
+#   busy and are withdrawn (see article/CHANGES.md). Run R11 of article/RUNS_NEEDED.md fills them:
+#   idle node, pinned cores, median of three runs. An empty cell is drawn as DATA PENDING.
+# cpu_1proc = one process with BLAS threads; cpu_16workers = PHEASY_N_JOBS=16 (methods with a CV grid only);
+# cpu_1proc_stopped = 1 means the CPU run was stopped at that time (lower bound on its wall time).
 method,gpu_s,cpu_1proc_s,cpu_1proc_stopped,cpu_16workers_s
-OLS,23.1,967.6,0,
-RIDGE,23.3,1338.3,0,
-LASSO,26.7,1844.7,0,1178.9
-ALASSO,32.6,1623.4,0,1048.3
-RFE-OLS,172.2,9720,1,
+OLS,23.1,,,
+RIDGE,23.3,,,
+LASSO,26.7,,,
+ALASSO,32.6,,,
+RFE-OLS,172.2,,,

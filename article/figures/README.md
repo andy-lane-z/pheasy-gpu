@@ -40,12 +40,12 @@ and caption can be read now; fill the rows and rerun the script.
 
 | Folder | Panels | Source of the data |
 |---|---|---|
-| `fig1_architecture` | (a) drop-in workflow; (b) resident dense solves; (c) matrix-free SM′·NS operator with row-view folds; (d) nonzero-balanced shards and the shared fold queue. The callouts give the measured speed-up of (b) and the memory scaling of (c) and (d); (a) marks the six methods that pheasy 0.0.2 does not offer on its command line | `data/key_numbers.csv`: each row names its source (`dev/speed_parallel_report.md`) |
-| `fig2_speed_agreement` | (a) dense regime, MnIn2Se4 (4536 × 3678): GPU vs one 56-thread CPU process, and vs 16 CPU worker processes; (b) iterative regime: LASSO and ALASSO on the shared 5103-row grid (resident FISTA vs scikit-learn coordinate descent); (c) GPU–CPU agreement of every path; (d) fixed-α LASSO, FISTA vs coordinate descent against support density | `dev/speed_parallel_report.md`, `GPU.md` |
+| `fig1_architecture` | (a) drop-in workflow; (b) resident dense solves; (c) matrix-free SM′·NS operator with row-view folds; (d) nonzero-balanced shards and the shared fold queue. The callouts give the speed-up of (b) (**pending**, run R11) and the memory scaling of (c) and (d); (a) marks the six methods that pheasy 0.0.2 does not offer on its command line | `data/key_numbers.csv`: each row names its source (`dev/speed_parallel_report.md`) |
+| `fig2_speed_agreement` | (a) dense regime, MnIn2Se4 (4536 × 3678): GPU times, **CPU times pending**; (b) iterative regime: LASSO and ALASSO on the shared 5103-row grid (resident FISTA), **CPU times pending**; (c) GPU–CPU agreement of every path; (d) fixed-α LASSO, FISTA vs coordinate descent against support density | `dev/speed_parallel_report.md`, `GPU.md` |
 | `fig3_mos2_screening` | (a) κ2D of monolayer MoS2 vs FC3 cutoff for all eight methods; (b) κ2D at each method's selected cutoff, with the LASSO debias correction; (c) spread across methods of κ and of the fit error, by cutoff | AutoZT-benchmark, `MoS2/pheasy-gpu_8methods` (see `prepare_data.py`) |
 | `fig4_large_production` | **pentacene, template, data pending.** (a) GPU wall time of each method vs number of configurations; (b) GPU vs CPU at production size; (c) grouped-holdout force error per method; (d) memory: what pheasy 0.0.2 would form, dense A and AᵀA, vs what pheasy-gpu keeps resident, against one card | runs R1–R5 of `article/RUNS_NEEDED.md` |
 | `fig5_large_wigner` | **pentacene, template, data pending.** (a) κP + κC for every method against a reference; (b) κ vs number of training configurations; (c) cumulative κP and κC vs frequency | runs R6–R7 of `article/RUNS_NEEDED.md` |
-| `toc_graphic` | LASSO time (69×) and the fitting methods on the command line, pheasy 0.0.2 (2) vs pheasy-gpu (8) | `dev/speed_parallel_report.md`; pheasy 0.0.2 `basic_io.py` (`-l/--model` choices) |
+| `toc_graphic` | LASSO time (CPU value **pending**) and the fitting methods on the command line, pheasy 0.0.2 (2) vs pheasy-gpu (8) | `dev/speed_parallel_report.md`; pheasy 0.0.2 `basic_io.py` (`-l/--model` choices) |
 
 Numbers that the scripts derive rather than read (speed-up ratios, the share
 of κP carried below the 80 % frequency in Fig 5c, the method spread in Fig 3c) are printed to the terminal when the script
@@ -67,7 +67,7 @@ runs, so the text of the article can be checked against them.
 * One y-axis per panel. No dual axes.
 * Values are written on the bars where the reader needs them. A CPU run that
   was stopped before it finished is hatched and marked as a lower bound.
-* Upper bounds are marked as such: the dense-regime CPU times come from a
-  loaded host.
+* CPU times are plotted only if they come from an idle node with pinned cores. An
+  empty CPU cell is drawn as DATA PENDING, not estimated.
 * Placeholders are red (`pgstyle.PENDING`, the same red as the placeholders in
   the manuscript) and say which data file they wait for. Nothing is simulated.

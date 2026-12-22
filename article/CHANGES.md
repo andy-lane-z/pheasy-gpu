@@ -1,8 +1,26 @@
-# Revision of the JPCL draft (2026-12-19)
+# Revision of the JPCL draft (2026-12-22)
 
 `pheasy-gpu_JPCL_draft.docx` is the revised draft. The first two pages are notes
 for the authors, to be deleted before submission. All figures are rebuilt from
 `figures/` (see `figures/README.md`).
+
+## Fourth pass: the CPU speedups are withdrawn
+
+* **Withdrawn numbers.** 42–69× (dense regime), 44× / 32× (against 16 workers), 55×, > 56×,
+  "4.6 min against more than 4.3 h", and 68× / 3.7× (iterative regime), with the CPU times behind them.
+* **Why.** The dense CPU runs shared a host that other jobs kept 44 to 56 of 56 cores busy.
+  A check on 4 cores of another machine shows how far off they are: NumPy `lstsq` (SVD) on a
+  synthetic 4,536 × 3,678 float64 matrix takes 7–8 s, for a random matrix and for one with
+  condition number 10⁸. The withdrawn CPU time for the OLS fit stage was 967.6 s, and the GPU
+  time is 23.1 s. The fit stage may do more than one solve, so this check is not a replacement
+  baseline. The host load during the iterative CPU runs was not recorded.
+* **Kept.** All GPU times, all GPU–CPU agreement checks, and the residency timings
+  (0.162 / 0.338 / 0.532 s). Those were taken with idle cards, but the CPU load behind the 0.532 s
+  was not recorded; repeat it with R11.
+* **Where.** Abstract, introduction, results text, Table 2, summary, Computational Methods and
+  notes page; captions of Figs 1 and 2; Figs 1b, 2a, 2b and the TOC graphic. Each place now holds
+  a red placeholder. The CPU cells of the figure CSVs are empty; the scripts draw the comparison
+  again once they are filled (run R11 of `RUNS_NEEDED.md`).
 
 ## Third pass: pentacene is the large supercell
 
@@ -55,9 +73,8 @@ in `RUNS_NEEDED.md`.
 
 | Advantage | Number | Where in the draft |
 |---|---|---|
-| Speed on the dense path | 42–69× over 56 CPU threads, and still 44× / 32× (LASSO / ALASSO) against 16 CPU worker processes | Table 2, Fig 2a, text |
-| Whole method set | five methods in 4.6 min on the GPU against more than 4.3 h on the CPU (MnIn2Se4) | text |
-| Iterative path | LASSO 68× (4.4 s vs 298.9 s) with the same penalty, support and RMSE; ALASSO 3.7× | Table 2, Fig 2b |
+| Speed | **pending**: GPU times are measured (five methods in 4.6 min on MnIn2Se4); the CPU baseline is run R11 | abstract, Table 2, Figs 1b, 2a, 2b, TOC, text |
+| Same answer as the CPU | exact solves agree to 10⁻¹⁵; LASSO selects the same penalty, support and RMSE | Fig 2c, 2d, text |
 | More methods | 8 against the 2 (OLS, LASSO) of the pheasy 0.0.2 command line | abstract, introduction, Fig 1a, TOC |
 | Memory, as a scaling | pheasy needs 8·n·(pc + p) bytes; pheasy-gpu needs only the nonzeros of SM′ and NS | introduction, Fig 1c |
 | Drop-in use | inputs, scripts and the first three pheasy stages unchanged; GPU errors raise instead of falling back silently; every fit certified by a manifest | Fig 1a, text |
@@ -96,7 +113,7 @@ error curve in Fig 3c.
 
 * Authors, affiliations and e-mail.
 * The literature check on GPU regression in other codes.
-* An idle-node CPU baseline and the number of repeats.
+* The idle-node CPU baseline (run R11) and every speedup that depends on it.
 * Data-center GPU timings.
 * The force source for MnIn2Se4.
 * All pentacene results, and the structure, potential, supercells and κ of

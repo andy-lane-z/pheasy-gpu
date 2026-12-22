@@ -68,11 +68,11 @@ def header(x, y, letter, title, sub=None):
              va="baseline")
 
 
-def callout(x0, x1, y0, y1, big, small):
+def callout(x0, x1, y0, y1, big, small, pending=False):
     """Headline number on the left, its context on the right (widths measured)."""
     box(x0, y0, x1, y1, S.SOFT_BLUE, "none", r=0.05)
-    t = text(x0 + 0.10, (y0 + y1) / 2, big, size=11, weight="bold", color=S.GPU_DARK,
-             ha="left")
+    t = text(x0 + 0.10, (y0 + y1) / 2, big, size=11, weight="bold",
+             color=S.PENDING if pending else S.GPU_DARK, ha="left")
     bb = t.get_window_extent(renderer=fig.canvas.get_renderer())
     xr = ax.transData.inverted().transform((bb.x1, bb.y0))[0]
     t2 = text(xr + 0.08, (y0 + y1) / 2, small, size=S.SMALL - 0.5, color=S.TEXT, ha="left",
@@ -152,9 +152,12 @@ for i, s in enumerate(["QR / SVD", "FISTA", "RFE subsets"]):
 text(x0 + 1.14 + (x1 - 0.12 - x0 - 1.14) / 2, 0.84,
      "uploaded once; reused by\nevery fold, \u03b1 and subset", size=S.SMALL - 1.5,
      color=S.TEXT2, linespacing=1.05)
-callout(x0, x1, yc0, yc1, f"{K['dense_speedup_min']}\u2013{K['dense_speedup_max']}\u00d7",
-        f"vs {K['cpu_threads']} CPU threads\nMnIn$_2$Se$_4$, {int(K['dense_rows']):,} \u00d7 "
-        f"{int(K['dense_cols']):,}")
+have = all(K[k] for k in ("dense_speedup_min", "dense_speedup_max", "cpu_threads"))
+callout(x0, x1, yc0, yc1,
+        f"{K['dense_speedup_min']}\u2013{K['dense_speedup_max']}\u00d7" if have else "[S\u00d7]",
+        (f"vs {K['cpu_threads']} CPU threads" if have else "pending: idle CPU node")
+        + f"\nMnIn$_2$Se$_4$, {int(K['dense_rows']):,} \u00d7 {int(K['dense_cols']):,}",
+        pending=not have)
 
 # ---------------------------------------------------------------- (c)
 x0, x1 = cols[1]
