@@ -8621,6 +8621,7 @@ class Optimizer(object):
         else:
             _want_resident = _res_env.lower() in ("1", "true", "yes", "on")
         if _want_resident and (hasattr(X, "SM_prime") or hasattr(X, "_twolevel_base")):
+            _released_gpu_mv = None
             try:
                 from . import gpu_backend as _gb
                 jacobi = _use_jacobi
@@ -8647,11 +8648,24 @@ class Optimizer(object):
                     # MgC slice size and ~206 s at full size for nothing.
                     gpu_op = getattr(base, "_gpu_ridge_op", None)
                     _owns_op = gpu_op is None
+                    # [FIX DOUBLE-RESIDENT] PHEASY_GPU_SM=1 has already put SM_prime
+                    # on the cards for the products; the resident operator is a
+                    # second copy.  Give the first one back, or the fit needs twice
+                    # the memory (measured: 22 GB per card instead of 11).
+                    if _owns_op and getattr(base, "_gpu_mv", None) is not None:
+                        print("[OLS] releasing the PHEASY_GPU_SM copy of the sensing "
+                              "matrix; the resident operator replaces it", flush=True)
+                        base._disable_gpu()
+                        _released_gpu_mv = base
+                        _gb._torch().cuda.empty_cache()
+                    _gb.reset_peak_memory(_dev_ids)
+                    _clock = [time.time()]
                     if _owns_op:
                         gpu_op = _gb.GpuTwoLevelOperator(
                             base, device_ids=_dev_ids,
                             host_factors=_gb.twolevel_host_factors(base))
                     _coln = None
+                    _clock.append(time.time())
                     try:
                         if jacobi:
                             # Hand the already-built resident operator over so the
@@ -8665,7 +8679,9 @@ class Optimizer(object):
                                 raise ValueError("Jacobi column norms must be finite, positive and complete")
                             gpu_op.scale = gpu_op.torch.as_tensor(
                                 _coln, dtype=gpu_op._value_dtype, device=gpu_op.device)
+                        _clock.append(time.time())
                         coef, info = _gb.iterative_lstsq(gpu_op, y, atol=atol, btol=btol, maxiter=maxiter)
+                        _clock.append(time.time())
                     finally:
                         if _owns_op:
                             gpu_op.close()
@@ -8680,13 +8696,37 @@ class Optimizer(object):
                     if _coln is not None:
                         coef = np.asarray(coef, dtype=np.float64).ravel() / _coln
                     if isinstance(info, dict):
-                        info = dict(info, jacobi_applied=bool(jacobi))
+                        # torch's own peak per card; nvidia-smi adds the CUDA context
+                        _alloc, _reserved = _gb.peak_memory(_dev_ids)
+                        info = dict(
+                            info, jacobi_applied=bool(jacobi), devices=list(_dev_ids),
+                            upload_seconds=_clock[1] - _clock[0],
+                            column_norm_seconds=_clock[2] - _clock[1],
+                            solve_seconds=_clock[3] - _clock[2],
+                            peak_allocated_bytes=_alloc, peak_reserved_bytes=_reserved)
+                        print("[OLS GPU] %d card(s), %s; upload %.1f s, column norms %.1f s, "
+                              "solve %.1f s (%d iterations, %.3f s each); peak GB per card "
+                              "(allocated/reserved): %s"
+                              % (len(_dev_ids), info.get("tolerance_floor_dtype", ""),
+                                 info["upload_seconds"], info["column_norm_seconds"],
+                                 info["solve_seconds"], info.get("itn") or 0,
+                                 info["solve_seconds"] / max(1, info.get("itn") or 0),
+                                 ", ".join("%.2f/%.2f" % (a / 1e9, r / 1e9)
+                                           for a, r in zip(_alloc or [], _reserved or []))),
+                              flush=True)
                     self._ols_lsmr_info = info
                     return coef
             except Exception as exc:
                 self._ols_gpu_fallback_reason = "%s: %s" % (type(exc).__name__, exc)
                 if _gpu_required():
                     raise RuntimeError("GPU OLS solve failed with fallback disabled: %s" % exc) from exc
+                if _released_gpu_mv is not None:
+                    # the LSMR below keeps the GPU products it had before
+                    try:
+                        _released_gpu_mv._gpu_mv = _gb.GpuSparseMV(_released_gpu_mv.SM_prime)
+                    except Exception as _mv_exc:
+                        print("[OLS] GPU products not restored (%s); LSMR runs on the CPU"
+                              % _mv_exc, flush=True)
         """OLS via LSMR (iterative; sparse and LinearOperator safe).
 
         [P2] PHEASY_OLS_JACOBI=1 applies a Jacobi (column-scaling)

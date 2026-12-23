@@ -1076,6 +1076,27 @@ def _device_free_bytes(dev):
         return None
 
 
+def reset_peak_memory(device_ids):
+    """Start a new peak-memory measurement; statistics never fail a fit."""
+    try:
+        cuda = _torch().cuda
+        cuda.init()                 # the counters do not exist before CUDA starts
+        for d in device_ids:
+            cuda.reset_peak_memory_stats(d)
+    except Exception:
+        pass
+
+
+def peak_memory(device_ids):
+    """([allocated], [reserved]) peak bytes per card since reset_peak_memory, or (None, None)."""
+    try:
+        cuda = _torch().cuda
+        return ([int(cuda.max_memory_allocated(d)) for d in device_ids],
+                [int(cuda.max_memory_reserved(d)) for d in device_ids])
+    except Exception:
+        return None, None
+
+
 def _device_own_bytes(dev):
     """Device bytes this process currently holds as live tensors (None if unknown)."""
     t = _torch()
@@ -3828,7 +3849,17 @@ def _iterative_lstsq_tensor(A, y, atol=1e-8, btol=1e-8, maxiter=5000, x0=None):
         else:
             stalls += 1
         return rel, improved
+    # One line after a minute, then every PHEASY_PROGRESS_SECS (as the CPU LSMR
+    # prints, see _MatvecProgress); the many short solves of a CV stay silent.
+    report_every = float(os.environ.get("PHEASY_PROGRESS_SECS", "600"))
+    t_start = time.time()
+    next_report = t_start + min(60.0, report_every) if report_every > 0 else float("inf")
     for it in range(int(maxiter)):
+        if n_iter and time.time() >= next_report:
+            next_report = time.time() + report_every
+            _spent = time.time() - t_start
+            print("[GPU CGLS] iteration %d (limit %d), %.3f s/iteration, %.1f min elapsed"
+                  % (n_iter, int(maxiter), _spent / n_iter, _spent / 60), flush=True)
         if not honest_only and not converged and it >= next_probe:
             # Periodic honest probe: the cheap recurrence test has not fired, so
             # nothing else in this loop measures the TRUE residual.  This is what

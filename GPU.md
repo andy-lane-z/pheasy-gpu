@@ -130,6 +130,16 @@ extrapolate any of these figures to larger problems in either direction -- re-me
 workload. Prediction agreement with CPU stayed at 1e-15 (dense/CSR) and ~4e-10 (CGLS paths).
 `PHEASY_GPU_OLS_RESIDENT=1` enables CUDA-resident CGLS for `TwoLevelSM` OLS.
 
+**Memory per card.** Each card stores a row block and a column block of SM', so N cards need about
+`2 * nnz * (value bytes + 4) / N * 1.1` each, plus about 0.7 GB: 2.7e9 nonzeros in float64 take 18.4 GB
+on each of four cards and do not fit on three 24 GB cards. `PHEASY_GPU_SM=1` stores the same two blocks
+for its own products. An OLS fit used to keep both copies (22 GB instead of 11 GB per card in one run);
+it now releases the first one before it uploads the second, but `PHEASY_GPU_SM=0` avoids uploading twice.
+`results["solver_info"]` and one `[OLS GPU]` log line give the cards, the upload, column-norm and solve
+times and torch's peak memory per card (nvidia-smi also counts the CUDA context). A solve of more than a
+minute prints `[GPU CGLS] iteration ...`, then every `PHEASY_PROGRESS_SECS`.
+Test: `python -m unittest dev.test_ols_sharded`.
+
 CGLS stopping tests use `normar <= atol * norma * normr` or
 `normr <= btol * normb + atol * norma * normx`. `norma` is a deterministic
 10-step matrix-free spectral estimate of the effective operator, not SciPy's
