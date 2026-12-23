@@ -89,21 +89,27 @@ Run everything on the clusters, never on a workstation. Keep the pheasy-gpu sett
 | R8 (optional) | A fit large enough to need two cards, for example a larger FC3 cutoff. Record per-card memory with balanced and with even splits, matrix–vector time on one and on four shards, and the bandwidth one card achieves | memory per card, timings | Table 1, P25, P28, P43, P53 |
 | R9 (optional) | RIDGE cross-validation in float32 on the GPU and in float64 on the CPU, same grid | selected penalty, fold-error path | P38 |
 | R10 (optional) | The R2 production fits on an A100 or A800 | wall times | P53 |
-| R11 | CPU baseline for the MnIn2Se4 fits of Figs 2a and 2b with `dev/idle_baseline.py`, on a node allocated exclusively. The script pins cores, tries several process × thread layouts, takes the median of three runs, refuses a busy host and also times a plain NumPy `lstsq`. Run it with the same code version on the GPU. Repeat the 6000 × 256 fixture with `dev/validate_gpu_backends.py --benchmark-ridge-rfe`, `--benchmark-rfe-engine gram` and `subset`, `--benchmark-cpu-threads` 2 and 8: the 0.532 s CPU time used only 2 threads, and the 0.162 / 0.338 s compare a path that RFE no longer takes by default | `cpu.json`, `gpu.json` | `fig2…/data/dense_timings.csv`, `fig2…/data/iterative_timings.csv`, `fig1…/data/key_numbers.csv`, `toc_graphic/data/toc_numbers.csv`, Tables 1 and 2, abstract, introduction, summary |
+| R11 | CPU baseline for the MnIn2Se4 fits of Figs 2a and 2b with `dev/idle_baseline.py`, on a node allocated exclusively. The script pins cores, tries several process × thread layouts, takes the median of three runs, refuses a busy host and also times a plain NumPy `lstsq`. Run it with the same code version on the GPU | `cpu.json`, `gpu.json` | `fig2…/data/dense_timings.csv`, `fig2…/data/iterative_timings.csv`, `fig1…/data/key_numbers.csv`, `toc_graphic/data/toc_numbers.csv`, Tables 1 and 2, abstract, introduction, summary |
 
-R11 decides whether the paper can claim a speedup on small dense problems at all, and it may well
-not. On synthetic data of the same size (4,536 × 3,678, float64), the CPU path of pheasy-gpu takes
-1.1 s for OLS, 16 s for RIDGE and 19 s for RFE-OLS on 4 idle cores (OLS 6 to 7 s and RIDGE 64 s with
-the SVD). With those 4 cores already busy, the SVD-based OLS took 59 s. If R11 confirms this, Fig 2a should show
-where the GPU starts to win, not a speedup at this size.
+**What Fig 2a can say.** First clean CPU data (dual EPYC 9755, 256 cores, exclusive node, best thread
+count) against one RTX 3090: OLS 0.78 s / 0.46 s, RIDGE 6.3 s / 5.4 s. One consumer card is about as
+fast as a 256-core node on this small matrix; it is not many times faster. Two comparisons are fair and
+both belong in the figure:
 
-**Repeat the GPU part.** OLS and RIDGE no longer use the SVD on either device (`GPU.md`, "Dense OLS
-and RIDGE do not use the SVD"), and the debias refit of LASSO and ALASSO changed with them. Measured
-before that change (RTX 3090, median of three, spread below 4 %): OLS 23.1 s, RIDGE 135.2 s (six SVDs:
-five folds and the refit), RFE-OLS 18.5 s (172 s before the per-fold Gram engine). To show the effect
-of the new solver, run OLS and RIDGE once more with `PHEASY_DENSE_LSTSQ=svd`. CPU and GPU rows must
-come from the same commit; the LSTSQ row stays NumPy's SVD as an outside reference. Also repeat the
-agreement checks behind Fig 2c, which were made with the SVD. Compare a CPU and a GPU row only if penalty, nonzeros and RMSE agree.
+* *against the algorithm of the original pheasy*: OLS there is scikit-learn `LinearRegression`, that is
+  LAPACK `gelsd` (row LSTSQ), LASSO is scikit-learn coordinate descent in one process (row LASSO, 1 × N);
+* *against the same algorithm on the CPU*: rows OLS, RIDGE, RFE-OLS, LASSO-FISTA, ALASSO-FISTA.
+
+**Rules.** `idle_baseline.py compare` picks the fastest layout with a spread of at most 10 % and prints a
+speedup only if penalty, nonzeros and RMSE agree; a layout that is slower anyway need not be repeated. A
+CPU fit that does not finish within `--cap` is a lower bound. GPU rows need an idle card, not an idle
+host. Result files of short jobs can be combined. The dropped 6000 × 256 test measured a path that RFE
+no longer takes.
+
+GPU times from before the QR / eigendecomposition solvers (OLS 23.1 s, RIDGE 135.2 s) can be quoted as
+the gain of the new solvers, not as a baseline. RFE-OLS GPU times from before `PHEASY_RFE_GRAM_DEVICE`
+existed (18.5 s, 43 to 91 s on a busy host) are host timings and must not be used. The agreement values
+of Fig 2c were made with the SVD; `idle_baseline.py agree` replaces them.
 
 **Dataset for the MTP systems.** Unpaired random displacements of 0.03 Å are not usable for a
 joint FC2 + FC3 fit of a molecular crystal. The fourth-order force (about 5 meV/Å) has the same

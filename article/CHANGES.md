@@ -8,6 +8,8 @@ for the authors, to be deleted before submission. All figures are rebuilt from
 
 * OLS and RIDGE use QR and one eigendecomposition per fold instead of SVDs, on the CPU and on the GPU.
   The sentence on the dense solvers in the "Table 1 maps…" paragraph now describes this.
+* The rounds of RFE-OLS now run on the GPU; the 172 s in Table 2 and Fig 2a were mostly host time.
+* Removed: the 6000 × 256 residency timings (0.162 / 0.338 / 0.532 s), a path RFE no longer takes.
 * Outdated until R11 is repeated: the GPU times of OLS, RIDGE, LASSO, ALASSO and RFE-OLS in the text,
   Table 2 and Fig 2a, and the 10⁻¹⁵ agreement values of Fig 2c.
 
@@ -22,8 +24,7 @@ for the authors, to be deleted before submission. All figures are rebuilt from
   time is 23.1 s. The fit stage may do more than one solve, so this check is not a replacement
   baseline. The host load during the iterative CPU runs was not recorded.
 * **Kept.** All GPU times, all GPU–CPU agreement checks, and the residency timings
-  (0.162 / 0.338 / 0.532 s). Those were taken with idle cards, but the CPU load behind the 0.532 s
-  was not recorded; repeat it with R11.
+  (0.162 / 0.338 / 0.532 s; removed in the fifth pass).
 * **Where.** Abstract, introduction, results text, Table 2, summary, Computational Methods and
   notes page; captions of Figs 1 and 2; Figs 1b, 2a, 2b and the TOC graphic. Each place now holds
   a red placeholder. The CPU cells of the figure CSVs are empty; the scripts draw the comparison

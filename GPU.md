@@ -481,7 +481,7 @@ into both variables. No new remote deployment is implied by these examples.
 | RIDGE | grouped K-fold CV, one eigendecomposition per fold / operator LSMR | the same on the GPU; opt-in TwoLevel/operator augmented CGLS |
 | LASSO | `sklearn.LassoCV` (coordinate descent) | Gram-based FISTA (GPU by default) |
 | ALASSO | ridge pilot + `LassoCV` on scaled cols | ridge pilot + FISTA with per-column weights |
-| RFE | `scipy.linalg.lstsq` per subset | dense: per-fold Gram engine, else QR per subset with SVD fallback; outer CV/orchestration remains CPU |
+| RFE | `scipy.linalg.lstsq` per subset | dense: per-fold Gram engine on the GPU, else QR per subset with SVD fallback; outer CV/orchestration remains CPU |
 | SM loading | `sm_prime @ NS` (sparse) on CPU | `torch.sparse.mm` on GPU (**holdout_eval only**) |
 | TwoLevelSM | two sparse matvecs on CPU | `PHEASY_GPU_SM=1`: matvec split across GPUs; opt-in resident OLS/Ridge/LASSO/ALASSO use CUDA CGLS/FISTA without densifying |
 
@@ -523,7 +523,18 @@ CPU, 4 cores, synthetic 4536 x 3678 float64: OLS 6.3 s -> 1.1 s, RIDGE (20
 penalties, 5 folds) 63.9 s -> 16.4 s; the OLS coefficients agree to 2e-13. The GPU
 has not been timed yet. Tests: `dev/test_dense_ls.py`.
 
-**Dense RFE uses QR for the per-subset solves**, not the SVD. QR is
+**Dense RFE rounds run on the GPU** (`_RFEGramCVGpu`): one Gram matrix per fold, then
+one Cholesky solve per fold and round, with the minimum-norm eigendecomposition for
+rank-deficient folds. Until this change the rounds of a "GPU" fit were solved on the
+host although the backend was reported as `gpu_rfe_subsets`; the backend now says
+where the rounds ran (`gpu_rfe_gram_exact` or `cpu_rfe_gram_exact`). GPU timings of
+RFE-OLS taken before are mostly host timings. Both engines also stop accepting a
+Cholesky factor whose smallest pivot is rounding noise: with two identical columns
+the coefficients, and so the ranking, were arbitrary. `PHEASY_RFE_GRAM_DEVICE=cpu`
+restores the host engine.
+
+Without the Gram engine (`PHEASY_RFE_GRAM_GB=0`) **dense RFE uses QR for the
+per-subset solves**, not the SVD. QR is
 backward-stable for the full-rank subsets; a historical 3090 measurement reported
 ~50x faster than the FP64 SVD, but this is not a current benchmark. `qr_solve` is the solver above: R only, no Q, SVD for rank-deficient or wide
 subsets. It does not call cuSOLVER `gels`, which silently returns NaN/inf on

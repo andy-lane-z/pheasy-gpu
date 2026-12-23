@@ -16,6 +16,14 @@ CPU times by one to two orders of magnitude.  This script
      python dev/idle_baseline.py run --bench bench --device cpu --out cpu.json
 3) GPU, same code version
      python dev/idle_baseline.py run --bench bench --device gpu --out gpu.json
+4) table for the paper, from any number of result files (runs can be split over short jobs)
+     python dev/idle_baseline.py compare cpu1.json cpu2.json gpu.json
+
+5) agreement values of Figure 2c (GPU machine, not a timing)
+     python dev/idle_baseline.py agree --bench bench --out agree.json
+
+LSTSQ is the solver of the original pheasy for OLS (LAPACK gelsd), LASSO on the CPU its solver for LASSO
+(scikit-learn coordinate descent).  LASSO-FISTA / ALASSO-FISTA run the algorithm of the GPU on the CPU.
 """
 import argparse
 import json
@@ -27,9 +35,11 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 GROUP = 567                                   # force components per MnIn2Se4 configuration
-CASES = {"dense": (8, "float64", ["LSTSQ", "OLS", "RIDGE", "LASSO", "ALASSO", "RFE-OLS"]),
+CASES = {"dense": (8, "float64", ["LSTSQ", "OLS", "RIDGE", "LASSO", "LASSO-FISTA", "ALASSO", "ALASSO-FISTA",
+                                  "RFE-OLS"]),
          "iterative": (9, "float32", ["LASSO", "ALASSO"])}
 CV_METHODS = ("LASSO", "ALASSO", "RFE-OLS")   # only these can use worker processes
+MAX_SPREAD = 0.10                             # (max - min) / median of a row that may be quoted
 
 
 def optimizer_module():
@@ -66,6 +76,22 @@ def busy_cores(seconds=3.0):
     time.sleep(seconds)
     t1, i1 = snap()
     return os.cpu_count() * (1.0 - (i1 - i0) / max(t1 - t0, 1))
+
+
+def busy_gpu():
+    """Highest utilization in percent of the visible cards right now, None if unknown."""
+    cmd = ["nvidia-smi", "--query-gpu=utilization.gpu", "--format=csv,noheader,nounits"]
+    if os.environ.get("CUDA_VISIBLE_DEVICES"):
+        cmd += ["-i", os.environ["CUDA_VISIBLE_DEVICES"]]
+    try:
+        seen = []
+        for _ in range(3):
+            seen += [float(v) for v in subprocess.run(cmd, capture_output=True, text=True, timeout=20,
+                                                      check=True).stdout.split()]
+            time.sleep(0.5)
+        return max(seen)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
 
 
 def machine():
@@ -129,9 +155,11 @@ def cmd_child(a):
         else:
             kw = dict(nalpha=20, cv=5, tol=1e-6, max_iter=20000, alpha_auto=True, decades=4.0,
                       rand_seed=0, standardize=True)
-            if method == "LASSO" or (method == "ALASSO" and a.case == "iterative"):
+            if method in ("LASSO", "LASSO-FISTA") or (method == "ALASSO" and a.case == "iterative"):
                 kw["alpha"] = grid
-            o = O.Optimizer(method, use_gpu=gpu, **kw)
+            if method.endswith("-FISTA"):
+                os.environ["PHEASY_LASSO_CPU_SOLVER"] = "fista"
+            o = O.Optimizer(method.replace("-FISTA", ""), use_gpu=gpu, **kw)
             with contextlib.redirect_stdout(io.StringIO()):
                 o.fit(X, y)
             coef, backend = o.results["coef"], str(o.results.get("execution_backend"))
@@ -150,7 +178,11 @@ def cmd_child(a):
         torch.linalg.svd(torch.ones(64, 32, device="cuda", dtype=torch.float64))
     for k in range(a.repeats + 1):             # k = 0 is the warm-up
         rec = fit(a.method)
-        print("REC " + json.dumps(dict(rec, warmup=k == 0)), flush=True)
+        # start-up costs do not matter for a fit of minutes: it counts at once, without repeats
+        long = k == 0 and rec["seconds"] > a.long
+        print("REC " + json.dumps(dict(rec, warmup=k == 0 and not long)), flush=True)
+        if long:
+            break
 
 
 # ------------------------------------------------------------------ run
@@ -167,6 +199,8 @@ def cmd_run(a):
         for method in methods:
             if a.methods and method not in a.methods.split(","):
                 continue
+            if a.device == "gpu" and method.endswith("-FISTA"):
+                continue                       # LASSO on the GPU is this algorithm already
             for w, t in layouts if a.device == "cpu" else [(1, a.gpu_host_threads)]:
                 if w > 1 and method not in CV_METHODS:
                     continue
@@ -174,7 +208,8 @@ def cmd_run(a):
                     print("skip %dx%d: only %d physical cores" % (w, t, len(cores)), flush=True)
                     continue
                 before = busy_cores()
-                if before > a.busy_limit and not a.allow_busy:
+                gpu_before = busy_gpu() if a.device == "gpu" else 0.0
+                if before > a.busy_limit and a.device == "cpu" and not a.allow_busy:
                     sys.exit("STOPPED: other processes use %.1f cores (limit %.1f). Nothing after this "
                              "point was measured." % (before, a.busy_limit))
                 env = dict(os.environ, PHEASY_N_JOBS=str(w), PHEASY_RFE_N_JOBS=str(w),
@@ -189,7 +224,8 @@ def cmd_run(a):
                     env.pop("PHEASY_GPU_LASSO_RESIDENT", None)
                 pin = set(cores[:w * t])
                 cmd = [sys.executable, os.path.abspath(__file__), "child", "--bench", a.bench, "--case",
-                       case, "--method", method, "--device", a.device, "--repeats", str(a.repeats)]
+                       case, "--method", method, "--device", a.device, "--repeats", str(a.repeats),
+                       "--long", str(a.long)]
                 p = subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                                      preexec_fn=lambda: (os.sched_setaffinity(0, pin), os.setsid()))
                 try:
@@ -201,12 +237,16 @@ def cmd_run(a):
                     stopped = True
                 recs = [json.loads(ln[4:]) for ln in out.splitlines() if ln.startswith("REC ")]
                 after = busy_cores()
+                gpu_after = busy_gpu() if a.device == "gpu" else 0.0
                 times = [r["seconds"] for r in recs if not r["warmup"]]
                 row = {"case": case, "method": method, "workers": w, "threads": t, "times_s": times,
                        "median_s": round(statistics.median(times), 3) if times else None,
                        "warmup_s": recs[0]["seconds"] if recs else None, "stopped_at_cap": stopped,
                        "busy_before": round(before, 1), "busy_after": round(after, 1),
-                       "clean": max(before, after) <= a.busy_limit,
+                       # a GPU row is spoiled by another job on the card; host load shows in the spread
+                       "clean": (max(before, after) <= a.busy_limit if a.device == "cpu" else
+                                 None not in (gpu_before, gpu_after) and max(gpu_before, gpu_after) <= 5),
+                       "gpu_util_before": gpu_before, "gpu_util_after": gpu_after,
                        "backend": recs[-1]["backend"] if recs else None,
                        "alpha": recs[-1]["alpha"] if recs else None,
                        "dense_factorizations": recs[-1]["dense_factorizations"] if recs else None,
@@ -217,19 +257,110 @@ def cmd_run(a):
                 print("%-9s %-8s %3dx%-3d median %-9s times %s alpha %s nnz %s rmse %s backend %s %s%s%s" % (
                     case, method, w, t, row["median_s"], times, row["alpha"], row["nnz"], row["rmse"], row["backend"],
                     " ".join("%s=%d" % kv for kv in (row["dense_factorizations"] or {}).items() if kv[1]),
-                    "" if row["clean"] else "  [HOST BUSY]", "  ERROR " + row["error"] if "error" in row else
+                    "" if row["clean"] else "  [HOST BUSY]" if a.device == "cpu" else "  [GPU BUSY OR UNKNOWN]", "  ERROR " + row["error"] if "error" in row else
                     ("  [STOPPED AT CAP]" if stopped else "")), flush=True)
                 json.dump(report, open(a.out, "w"), indent=1)
-    print("\nfastest clean layout per method")
+    print()
+    table([report])
+
+
+# ------------------------------------------------------------------ compare
+def table(reports):
+    """Fastest quotable layout per case, method and device; speedups where the fits agree."""
+    best = {}
+    for rep in reports:
+        for r in rep["runs"]:
+            t, key = r["times_s"], (r["case"], r["method"], rep["device"])
+            if not r["clean"] or "error" in r:
+                continue
+            old = best.get(key)
+            if t:
+                spread = (max(t) - min(t)) / r["median_s"]
+                new = dict(r, spread=spread, ok=spread <= MAX_SPREAD, bound=False, cpu=rep["machine"]["cpu"])
+            elif r["stopped_at_cap"]:          # not one fit finished: a lower bound
+                new = dict(r, spread=0.0, ok=True, bound=r["warmup_s"] is None, cpu=rep["machine"]["cpu"],
+                           median_s=r["warmup_s"] or rep["cap_s"])
+            else:
+                continue
+            rank = lambda x: (not x["ok"], x["bound"], x["median_s"])
+            # several unfinished layouts: the longest wait is the strongest bound
+            if old is None or (old["bound"] and new["bound"] and new["median_s"] > old["median_s"]) or (
+                    not (old["bound"] and new["bound"]) and rank(new) < rank(old)):
+                best[key] = new
+    rows = []
     for case in CASES:
         for method in CASES[case][2]:
-            ok = [r for r in report["runs"] if r["case"] == case and r["method"] == method and r["clean"]
-                  and len(r["times_s"]) == a.repeats]
-            if ok:
-                b = min(ok, key=lambda r: r["median_s"])
-                print("%-9s %-8s %10.2f s  (%d process x %d threads, spread %.0f %%)" % (
-                    case, method, b["median_s"], b["workers"], b["threads"],
-                    100 * (max(b["times_s"]) - min(b["times_s"])) / b["median_s"]))
+            for dev in ("cpu", "gpu"):
+                b = best.get((case, method, dev))
+                if b is None:
+                    continue
+                note = "" if b["ok"] else "  SPREAD > %d %%, repeat" % (100 * MAX_SPREAD)
+                gname = {"LSTSQ": "OLS"}.get(method, method.replace("-FISTA", ""))
+                g = best.get((case, gname, "gpu"))
+                if dev == "cpu" and g:
+                    same = b["bound"] or (b["nnz"] == g["nnz"] and abs(b["rmse"] - g["rmse"]) <= 1e-6 * g["rmse"]
+                                          and (method == "LSTSQ" or b["alpha"] == g["alpha"] or None not in (
+                                              b["alpha"], g["alpha"]) and abs(b["alpha"] - g["alpha"]) <= 1e-6 * abs(g["alpha"])))
+                    note += ("  speedup of the GPU %s%.1fx" % ("> " if b["bound"] else "", b["median_s"] / g["median_s"]) if same
+                             else "  DIFFERENT FIT from the GPU: alpha %s / %s, nnz %s / %s, rmse %.8g / %.8g" % (
+                                 b["alpha"], g["alpha"], b["nnz"], g["nnz"], b["rmse"], g["rmse"]))
+                rows.append((case, method, dev, b))
+                print("%-9s %-12s %s %s%9.3f s  %2dx%-3d spread %4.1f %%%s" % (
+                    case, method, dev, ">" if b["bound"] else " ", b["median_s"], b["workers"], b["threads"],
+                    100 * b["spread"], note))
+    return rows
+
+
+def cmd_compare(a):
+    reports = [json.load(open(f)) for f in a.files]
+    for f, r in zip(a.files, reports):
+        print("%s: %s, %s, %d physical cores" % (os.path.basename(f), r["device"], r["machine"]["cpu"],
+                                                r["machine"]["physical_cores_available"]))
+    table(reports)
+
+
+# ------------------------------------------------------------------ agree
+def cmd_agree(a):
+    """Figure 2c: relative differences GPU against CPU on the benchmark matrix (no timing, any load)."""
+    import contextlib
+    import io
+    import numpy as np
+    os.environ.update(PHEASY_CV_GROUP_SIZE=str(GROUP), PHEASY_RFE_STEP="0.3", PHEASY_RFE_MIN_FEATURES="100",
+                      PHEASY_N_JOBS="1", PHEASY_RFE_N_JOBS="1")
+    d = os.path.join(a.bench, "dense")
+    A, y = np.load(os.path.join(d, "A.npy")), np.load(os.path.join(d, "F.npy"))
+    O = optimizer_module()
+
+    def fit(method, gpu, how="qr"):
+        os.environ.update(PHEASY_GPU_MODE="required" if gpu else "cpu", PHEASY_USE_GPU=str(int(gpu)),
+                          PHEASY_DENSE_LSTSQ=how)
+        o = O.Optimizer(method, use_gpu=gpu, nalpha=20, cv=5, tol=1e-6, max_iter=20000, alpha_auto=True,
+                        decades=4.0, rand_seed=0, standardize=True)
+        with contextlib.redirect_stdout(io.StringIO()):
+            o.fit(A, y)
+        return o.results
+
+    def rel(x, ref):
+        x, ref = np.asarray(x, dtype=np.float64), np.asarray(ref, dtype=np.float64)
+        return float(np.linalg.norm(x - ref) / np.linalg.norm(ref))
+
+    sv = np.linalg.svd(A, compute_uv=False)
+    out = {"condition_number": float(sv[0] / sv[-1])}
+    ols, ref = fit("OLS", True), np.linalg.lstsq(A, y, rcond=None)[0]
+    out["OLS coefficients, GPU QR vs NumPy lstsq"] = rel(ols["coef"], ref)
+    out["OLS forces, GPU QR vs NumPy lstsq"] = rel(A @ ols["coef"], A @ ref)
+    g, c = fit("RIDGE", True), fit("RIDGE", False, "svd")
+    # the GPU stores the path in ascending, the CPU in descending order of the penalty
+    path = np.asarray(g["mse_path"])
+    out["RIDGE CV errors, GPU vs CPU SVD"] = min(rel(path, c["mse_path"]), rel(path[::-1], c["mse_path"]))
+    out["RIDGE same penalty"] = bool(abs(g["alpha"] - c["alpha"]) <= 1e-12 * c["alpha"])
+    out["RIDGE coefficients, GPU vs CPU SVD"] = rel(g["coef"], c["coef"])
+    g, c = fit("RFE-OLS", True), fit("RFE-OLS", False)
+    out["RFE-OLS same support"] = bool(np.array_equal(np.asarray(g["coef"]) != 0, np.asarray(c["coef"]) != 0))
+    out["RFE-OLS coefficients, GPU vs CPU"] = rel(g["coef"], c["coef"])
+    out["RFE-OLS backends"] = [g["execution_backend"], c["execution_backend"]]
+    print(json.dumps(out, indent=1))
+    json.dump(out, open(a.out, "w"), indent=1)
 
 
 def main():
@@ -248,6 +379,7 @@ def main():
     s.add_argument("--gpu-host-threads", type=int, default=8)
     s.add_argument("--repeats", type=int, default=3)
     s.add_argument("--cap", type=float, default=1800, help="seconds for warm-up + repeats of one layout")
+    s.add_argument("--long", type=float, default=240, help="a fit slower than this (s) is timed once")
     s.add_argument("--busy-limit", type=float, default=2.0)
     s.add_argument("--allow-busy", action="store_true", help="measure anyway; such runs are marked HOST BUSY")
     s.add_argument("--out", required=True)
@@ -255,8 +387,15 @@ def main():
     for k in ("--bench", "--case", "--method", "--device"):
         s.add_argument(k, required=True)
     s.add_argument("--repeats", type=int, default=3)
+    s.add_argument("--long", type=float, default=240)
+    s = sub.add_parser("compare")
+    s.add_argument("files", nargs="+")
+    s = sub.add_parser("agree")
+    s.add_argument("--bench", default="bench")
+    s.add_argument("--out", required=True)
     a = ap.parse_args()
-    {"prepare": cmd_prepare, "run": cmd_run, "child": cmd_child}[a.cmd](a)
+    {"prepare": cmd_prepare, "run": cmd_run, "child": cmd_child, "compare": cmd_compare,
+     "agree": cmd_agree}[a.cmd](a)
 
 
 if __name__ == "__main__":

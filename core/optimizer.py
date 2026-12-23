@@ -1939,7 +1939,12 @@ def _lasso_backend(A):
             print("[optimizer] %s; running the CPU LASSO instead" % msg, flush=True)
             return "dense"
         return "gpu"
-    return "dense"
+    # PHEASY_LASSO_CPU_SOLVER=fista: the Gram FISTA of the GPU path instead of
+    # sklearn's coordinate descent, for like-for-like CPU / GPU timings
+    how = os.environ.get("PHEASY_LASSO_CPU_SOLVER", "cd").strip().lower() or "cd"
+    if how not in ("cd", "fista"):
+        raise ValueError("PHEASY_LASSO_CPU_SOLVER must be cd or fista, got %r" % how)
+    return "iterative" if how == "fista" else "dense"
 
 
 def _solve_lstsq(A, y, driver="gelsd"):
@@ -5959,14 +5964,21 @@ def _mirror_upper(G):
     return G
 
 
-def _gram_solve(build, rhs):
+def _pivot_floor(n):
+    """Smallest squared Cholesky pivot of a unit-diagonal n x n matrix that is
+    more than rounding: the cutoff the eigendecomposition fallback uses."""
+    return max(1, n) * float(np.finfo(np.float64).eps)
+
+
+def _gram_solve(build, rhs, check_rank=False):
     """Solve the normal equations M x = rhs, M = build() symmetric PSD (float64).
 
     Jacobi-scaled Cholesky in place; if M is not numerically positive definite
     (rank-deficient support, empty column in a fold), rebuild it and return the
     minimum-norm solution in the scaled coordinates from an eigendecomposition,
     which is what the Jacobi-scaled LSMR/CGLS subset solve converges to.
-    Returns (x, method).
+    check_rank (RFE rounds) also takes that branch when Cholesky got through a
+    singular matrix.  Returns (x, method).
     """
     rhs = np.asarray(rhs, dtype=np.float64)
 
@@ -5982,9 +5994,12 @@ def _gram_solve(build, rhs):
     c = None
     try:
         c = _sb.cho_factor(M, lower=False, overwrite_a=True, check_finite=False)
-        z = spla.cho_solve(c, rhs * inv, check_finite=False)
-        if np.all(np.isfinite(z)):
-            return z * inv, "cholesky"
+        # [FIX RFE-GRAM-RANK] a singular M (two identical columns) can pass with a
+        # pivot of rounding size; the split between the columns is then arbitrary
+        if not check_rank or np.diag(c[0]).min(initial=1.0) ** 2 > _pivot_floor(M.shape[0]):
+            z = spla.cho_solve(c, rhs * inv, check_finite=False)
+            if np.all(np.isfinite(z)):
+                return z * inv, "cholesky"
     except (np.linalg.LinAlgError, ValueError):
         pass
     # release the (possibly overwritten) matrix AND the factor tuple that still
@@ -6332,6 +6347,8 @@ class _RFEGramCV(object):
     MSE = (||y_k||^2 - 2 x.b_k + x.G_k.x) / n_k, full-data fit from sum_j G_j.
     """
 
+    on_gpu = False
+
     def __init__(self, A, y, cols, splits, ridge_alpha=0.0, block_rows=None):
         import time as _time
         t0 = _time.time()
@@ -6387,7 +6404,7 @@ class _RFEGramCV(object):
         Gs = self.Gt[ix]
         bs = self.bt[loc]
         r_full = _rfe_final_ridge() if final else self.ridge
-        x, how = _gram_solve(lambda: self._system(Gs.copy(), r_full), bs)
+        x, how = _gram_solve(lambda: self._system(Gs.copy(), r_full), bs, check_rank=True)
         self.methods.add(how)
         rss = max(self.yyt - 2.0 * float(x @ bs) + float(x @ (Gs @ x)), 0.0)
         self.rounds += 1
@@ -6397,13 +6414,146 @@ class _RFEGramCV(object):
         for k in range(self.K):
             Gk = self.G[k][ix]
             bk = self.b[k][loc]
-            xk, how = _gram_solve(lambda Gs=Gs, Gk=Gk: self._system(Gs - Gk, self.ridge), bs - bk)
+            xk, how = _gram_solve(lambda Gs=Gs, Gk=Gk: self._system(Gs - Gk, self.ridge), bs - bk,
+                                  check_rank=True)
             self.methods.add(how)
             mse = (self.yy[k] - 2.0 * float(xk @ bk) + float(xk @ (Gk @ xk))) / max(int(self.nk[k]), 1)
             rm[k] = np.sqrt(max(mse, 0.0))
         se = float(rm.std(ddof=1) / np.sqrt(self.K)) if self.K > 1 else 0.0
         self.last_fold_rmse = rm
         return x, float(rm.mean()), se, rss
+
+
+class _RFEGramCVGpu(_RFEGramCV):
+    """_RFEGramCV with the fold Grams and every round's solves on the GPU.
+
+    Same algorithm and same fallbacks, so the results agree to rounding.  On the
+    host the rounds are 6 Cholesky factorizations each, which took most of a "GPU"
+    RFE fit and varied with whatever else ran on the node.
+    """
+
+    on_gpu = True
+
+    @staticmethod
+    def fits(gb, p, K):
+        """VRAM for K + 1 Grams, three round-sized matrices and a row block."""
+        avail = gb.available_memory_bytes()
+        frac = float(os.environ.get("PHEASY_GPU_MEM_FRACTION", "0.8"))
+        return avail is not None and 8.0 * (K + 5) * float(p) * float(p) + 1e9 <= frac * avail
+
+    def __init__(self, gb, A, y, cols, splits, ridge_alpha=0.0, block_rows=None):
+        import time as _time
+        import torch
+        t0 = _time.time()
+        self.K = K = len(splits)
+        self.cols = np.asarray(cols, dtype=np.int64)
+        p = int(self.cols.size)
+        self.ridge = float(ridge_alpha)
+        y = np.asarray(y, dtype=np.float64).ravel()
+        n = int(A.shape[0])
+        fold = np.full(n, -1, dtype=np.int64)
+        for k, (_tr, va) in enumerate(splits):
+            fold[np.asarray(va, dtype=np.int64)] = k
+        if (fold < 0).any():
+            raise ValueError("CV splits do not partition the rows")
+        rows = _rfe_row_source(A, self.cols)
+        if rows is None:
+            raise ValueError("no row source for %s" % type(A).__name__)
+        blk = int(block_rows) if block_rows else max(256, int(256 * 1024 ** 2 // (8 * max(p, 1))))
+        yt = gb._to_torch(y, torch.float64)
+        ft = torch.as_tensor(fold, device=yt.device)
+        self.G = [torch.zeros((p, p), dtype=torch.float64, device=yt.device) for _ in range(K)]
+        self.b = torch.zeros((K, p), dtype=torch.float64, device=yt.device)
+        for i0 in range(0, n, blk):
+            B = gb._to_torch(rows(i0, min(i0 + blk, n)), torch.float64)
+            for k in np.unique(fold[i0:i0 + blk]):
+                m = ft[i0:i0 + blk] == int(k)
+                Bk, yk = (B, yt[i0:i0 + blk]) if bool(m.all()) else (B[m], yt[i0:i0 + blk][m])
+                self.G[k].addmm_(Bk.T, Bk)
+                self.b[k] += Bk.T @ yk
+            del B, Bk
+        self.nk = np.bincount(fold, minlength=K)
+        self.yy = np.array([float(y[fold == k] @ y[fold == k]) for k in range(K)])
+        self.Gt = self.G[0].clone()
+        for Gk in self.G[1:]:
+            self.Gt += Gk
+        self.bt, self.yyt = self.b.sum(0), float(self.yy.sum())
+        self.nbytes = 8 * (K + 1) * p * p
+        float(self.Gt[0, 0])                 # wait for the device before stopping the clock
+        self.build_seconds = _time.time() - t0
+        self.rounds = 0
+        self.methods = set()
+
+    def _solve(self, M, rhs, ridge):
+        """_gram_solve on the device; M is overwritten."""
+        import torch
+        if ridge > 0:
+            M.diagonal().add_(ridge)
+        d = M.diagonal().clamp(min=0).sqrt()
+        inv = 1.0 / torch.where(d > 0, d, torch.ones_like(d))
+        M.mul_(inv[:, None]).mul_(inv[None, :])
+        z = rhs * inv
+        L, info = torch.linalg.cholesky_ex(M)
+        if int(info) == 0 and float(L.diagonal().min()) ** 2 > _pivot_floor(L.shape[0]):
+            x = torch.cholesky_solve(z[:, None], L)[:, 0]
+            if bool(torch.isfinite(x).all()):
+                self.methods.add("cholesky")
+                return x * inv
+        del L
+        w, V = torch.linalg.eigh(M)
+        keep = w > w.max() * max(1, w.numel()) * torch.finfo(torch.float64).eps
+        V = V[:, keep]
+        self.methods.add("eigh_min_norm")
+        return V @ ((V.T @ z) / w[keep]) * inv
+
+    def round(self, loc, want_cv=True, final=False):
+        import torch
+        ix = torch.as_tensor(np.asarray(loc, dtype=np.int64), device=self.Gt.device)
+        take = lambda M: M.index_select(0, ix).index_select(1, ix)
+        Gs, bs = take(self.Gt), self.bt[ix]
+        x = self._solve(Gs.clone(), bs, _rfe_final_ridge() if final else self.ridge)
+        rss = max(self.yyt - 2.0 * float(x @ bs) + float(x @ (Gs @ x)), 0.0)
+        self.rounds += 1
+        x = x.cpu().numpy()
+        if not want_cv:
+            return x, None, None, rss
+        rm = np.empty(self.K, dtype=np.float64)
+        for k in range(self.K):
+            Gk, bk = take(self.G[k]), self.b[k][ix]
+            xk = self._solve(Gs - Gk, bs - bk, self.ridge)
+            mse = (self.yy[k] - 2.0 * float(xk @ bk) + float(xk @ (Gk @ xk))) / max(int(self.nk[k]), 1)
+            rm[k] = np.sqrt(max(mse, 0.0))
+        se = float(rm.std(ddof=1) / np.sqrt(self.K)) if self.K > 1 else 0.0
+        self.last_fold_rmse = rm
+        return x, float(rm.mean()), se, rss
+
+
+def _rfe_gram_cv(A, y, cols, splits, ridge_alpha=0.0):
+    """The in-memory Gram engine for these columns: on the GPU or on the host.
+
+    PHEASY_RFE_GRAM_DEVICE = auto (default: dense input on the GPU when one is
+    enabled and the Grams fit its memory, everything else on the host), cpu, or
+    gpu (any input; an error if the GPU cannot take it).
+    """
+    where = os.environ.get("PHEASY_RFE_GRAM_DEVICE", "auto").strip().lower() or "auto"
+    if where not in ("auto", "cpu", "gpu"):
+        raise RuntimeError("PHEASY_RFE_GRAM_DEVICE must be auto, cpu or gpu, got %r" % where)
+    if where == "gpu" or (where == "auto" and isinstance(A, np.ndarray)):
+        gb, why = _gpu(), None
+        if gb is None:
+            why = "no GPU enabled"
+        elif not _RFEGramCVGpu.fits(gb, len(cols), len(splits)):
+            why = "the Grams of %d columns do not fit the free GPU memory" % len(cols)
+        else:
+            try:
+                return _RFEGramCVGpu(gb, A, y, cols, splits, ridge_alpha=ridge_alpha)
+            except RuntimeError as exc:      # CUDA out of memory is a RuntimeError
+                why = "%s: %s" % (type(exc).__name__, exc)
+        if where == "gpu":
+            raise RuntimeError("PHEASY_RFE_GRAM_DEVICE=gpu: " + why)
+        if gb is not None:
+            print("[RFE] the rounds are solved on the host (%s)" % why, flush=True)
+    return _RFEGramCV(A, y, cols, splits, ridge_alpha=ridge_alpha)
 
 
 # ---------------------------------------------------------------------------
@@ -7612,14 +7762,15 @@ class _RFECVBase:
             # that fails must leave the GPU path in place, not fall through to
             # the CPU iterative solver.
             try:
-                gram = _RFEGramCV(A, y, np.arange(n_features), splits,
-                                  ridge_alpha=self.ridge_alpha)
+                gram = _rfe_gram_cv(A, y, np.arange(n_features), splits,
+                                    ridge_alpha=self.ridge_alpha)
                 gram_from_round = 0
                 if _rfe_resident_on and self.verbose:
                     print("[RFE] all %d features fit the exact Gram budget (%.1f GB): "
-                          "the rounds are solved exactly on the host, the resident "
+                          "the rounds are solved exactly on the %s, the resident "
                           "iterative GPU operator is not needed"
-                          % (n_features, gram_budget / 1e9), flush=True)
+                          % (n_features, gram_budget / 1e9, "GPU" if gram.on_gpu else "host"),
+                          flush=True)
                 _rfe_resident_on = False
             except (MemoryError, ValueError, np.linalg.LinAlgError) as _gexc:
                 gram, gram_eligible = None, False
@@ -7928,7 +8079,7 @@ class _RFECVBase:
 
             if gram is None and gram_eligible and _RFEGramCV.fits(n_active, len(splits), gram_budget):
                 try:
-                    gram = _RFEGramCV(A, y, idx, splits, ridge_alpha=self.ridge_alpha)
+                    gram = _rfe_gram_cv(A, y, idx, splits, ridge_alpha=self.ridge_alpha)
                     gram_from_round = round_num
                 except (MemoryError, ValueError, np.linalg.LinAlgError) as _gexc:
                     gram_eligible = False
@@ -8230,7 +8381,7 @@ class _RFECVBase:
             _gram_engine = gram.describe()
             gram.release()
         elif gram is not None:
-            _gram_engine = {"mode": "in_ram", "dtype": "float64"}
+            _gram_engine = {"mode": "in_vram" if gram.on_gpu else "in_ram", "dtype": "float64"}
 
         self.coef_ = coef_full
         self.intercept_ = 0.0
@@ -8262,8 +8413,11 @@ class _RFECVBase:
             "ic_n_eff": (int(self._bic_n_eff(n_samples)[0])
                          if criterion in ("bic", "aic") else None),
             "subset_solver": "gpu_resident_iterative" if resident_operator else (
-                "gpu_dense" if gpu_subset_solves else (
-                    "cpu_gram_exact" if gram is not None else "cpu")),
+                # where the rounds were solved; the final solve of dense input is a
+                # separate QR (gpu_subset_solves, debias_backend)
+                "gpu_gram_exact" if getattr(gram, "on_gpu", False) else (
+                    "cpu_gram_exact" if gram is not None else (
+                        "gpu_dense" if gpu_subset_solves else "cpu"))),
             "gram_exact_rounds": int(gram.rounds) if gram is not None else 0,
             "gram_n_features": int(gram.cols.size) if gram is not None else None,
             "gram_bytes": int(gram.nbytes) if gram is not None else None,
@@ -9434,7 +9588,12 @@ class Optimizer(object):
             self._metrics["n_featrues"] = self._metrics["n_features"]  # [FIX P12] deprecated alias
             rfe_meta = getattr(self._model, "backend_metadata_", None)
             if rfe_meta is not None:
-                self._results["execution_backend"] = "gpu_rfe_resident_iterative" if rfe_meta.get("subset_solver") == "gpu_resident_iterative" else ("gpu_rfe_subsets" if rfe_meta.get("subset_solver") == "gpu_dense" else ("cpu_rfe_gram_exact" if rfe_meta.get("subset_solver") == "cpu_gram_exact" else "cpu_rfe"))
+                self._results["execution_backend"] = {
+                    "gpu_resident_iterative": "gpu_rfe_resident_iterative",
+                    "gpu_dense": "gpu_rfe_subsets",
+                    "gpu_gram_exact": "gpu_rfe_gram_exact",
+                    "cpu_gram_exact": "cpu_rfe_gram_exact",
+                }.get(rfe_meta.get("subset_solver"), "cpu_rfe")
                 # [FIX RFE-GRAM] how many rounds were scored exactly
                 self._results["rfe_gram_exact_rounds"] = int(rfe_meta.get("gram_exact_rounds", 0))
                 # [RFE-OLS] feature-count rule: cv (CV + 1-SE), aic or bic
