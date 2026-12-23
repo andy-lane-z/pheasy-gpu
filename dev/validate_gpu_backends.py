@@ -294,8 +294,13 @@ def _resident_rfe_check(Optimizer, matrix, forces):
     return dict(metadata=meta, relative_prediction_error=_relative(got.predict(matrix), ref.predict(matrix)))
 
 
-def benchmark_ridge_rfe(Optimizer, torch, repeats=3, rows=1200, columns=96, input_kind="dense", ns_kind="identity", TwoLevelSM=None, cpu_threads=2):
-    """Matched warm end-to-end fits; data creation and CUDA warmup excluded."""
+def benchmark_ridge_rfe(Optimizer, torch, repeats=3, rows=1200, columns=96, input_kind="dense", ns_kind="identity", TwoLevelSM=None, cpu_threads=2, rfe_engine="gram"):
+    """Matched warm end-to-end fits; data creation and CUDA warmup excluded.
+
+    rfe_engine: "gram" is what RFE runs by default (per-fold Grams, no resident
+    subset path); "subset" turns the Gram engine off to compare one solve per
+    subset on the CPU, on the GPU and with resident inputs.
+    """
     from threadpoolctl import threadpool_limits
     rng = np.random.default_rng(2026)
     if rows < 18 or rows % 6 or columns < 12 or repeats < 1:
@@ -330,6 +335,12 @@ def benchmark_ridge_rfe(Optimizer, torch, repeats=3, rows=1200, columns=96, inpu
     benchmark_env = dict(PHEASY_N_JOBS=1, PHEASY_RFE_N_JOBS=1, PHEASY_CV_GROUP_SIZE=6,
                          PHEASY_RFE_STEP=.5, PHEASY_RFE_MIN_FEATURES=6, PHEASY_RFE_PATIENCE=3,
                          PHEASY_RFE_RIDGE_ALPHA=0, PHEASY_RFE_JACOBI=0)
+    if rfe_engine == "subset":
+        benchmark_env["PHEASY_RFE_GRAM_GB"] = 0
+    paths = ((False, 0, 0), (True, 0, 0), (True, 1, 0), (True, 0, 1), (True, 1, 1))
+    if rfe_engine == "gram":
+        paths = paths[:2]
+    report["rfe_engine"] = rfe_engine
     report["fixed_environment"] = benchmark_env
     report["seeds"] = {"data": 2026, "cv": 17}
     report["cv_folds"] = 3
@@ -337,7 +348,7 @@ def benchmark_ridge_rfe(Optimizer, torch, repeats=3, rows=1200, columns=96, inpu
     with threadpool_limits(limits=cpu_threads), _environment(**benchmark_env):
         for method in (("RIDGE", "RFE") if input_kind == "dense" else ("RFE",)):
             reference = None
-            for gpu, ranking, resident in ((False, 0, 0), (True, 0, 0), (True, 1, 0), (True, 0, 1), (True, 1, 1)):
+            for gpu, ranking, resident in paths:
                 if method == "RIDGE" and (ranking or resident):
                     continue
                 times = []
@@ -374,6 +385,7 @@ def main():
     parser.add_argument("--methods", nargs="+",
                         default=["OLS", "RIDGE", "LASSO", "ALASSO", "RFE", "RFE-OLS-TSQR"])
     parser.add_argument("--benchmark-cpu-threads", type=int, default=2, help="BLAS threads of the CPU rows (default 2)")
+    parser.add_argument("--benchmark-rfe-engine", choices=("gram", "subset"), default="gram", help="gram: the default RFE path; subset: Gram engine off, compares the resident subset paths")
     parser.add_argument("--benchmark-ridge-rfe", action="store_true", help="matched repeated local end-to-end timing instead of acceptance suite")
     parser.add_argument("--benchmark-rows", type=int, default=1200)
     parser.add_argument("--benchmark-columns", type=int, default=96)
@@ -401,7 +413,7 @@ def main():
     if args.benchmark_ridge_rfe:
         with _environment(PHEASY_GPU_DEVICE=devices[0]):
             torch.cuda.set_device(devices[0])
-            report = benchmark_ridge_rfe(Optimizer, torch, args.benchmark_repeats, args.benchmark_rows, args.benchmark_columns, args.benchmark_input, args.benchmark_ns, TwoLevelSM, args.benchmark_cpu_threads)
+            report = benchmark_ridge_rfe(Optimizer, torch, args.benchmark_repeats, args.benchmark_rows, args.benchmark_columns, args.benchmark_input, args.benchmark_ns, TwoLevelSM, args.benchmark_cpu_threads, args.benchmark_rfe_engine)
         Path(args.json).write_text(json.dumps(report, indent=2), encoding="utf-8")
         print(json.dumps(report, indent=2))
         return

@@ -10,7 +10,7 @@ CPU times by one to two orders of magnitude.  This script
 * runs every timing in its own process: one warm-up fit, then --repeats fits, stopped at --cap;
 * records CPU model, cores, BLAS, load, backend, nonzeros and RMSE next to every time.
 
-1) prepare (any machine; writes A.npy, F.npy and the shared penalty grid, about 0.2 GB in all)
+1) prepare (any machine; writes A.npy, F.npy, the two sparse factors and the shared penalty grid)
      python dev/idle_baseline.py prepare --data-dir DIR --out bench
 2) CPU, on an exclusive node (needs only the bench folder)
      python dev/idle_baseline.py run --bench bench --device cpu --out cpu.json
@@ -101,6 +101,8 @@ def cmd_prepare(a):
             grid = O.derive_alpha_grid(A, y, nalpha=20, decades=4.0, standardize=True)
         for name, arr in (("A", A), ("F", y), ("alphas", np.asarray(grid))):
             np.save(os.path.join(d, name + ".npy"), arr)
+        sp.save_npz(os.path.join(d, "sm_prime.npz"), sm[:n * GROUP].astype(dtype))
+        sp.save_npz(os.path.join(d, "ns.npz"), ns)
         print("%-9s A %s %s, penalties %.3e .. %.3e (%d)"
               % (case, A.shape, A.dtype, np.min(grid), np.max(grid), len(grid)))
 
@@ -114,15 +116,15 @@ def cmd_child(a):
     A, y = np.load(os.path.join(d, "A.npy")), np.load(os.path.join(d, "F.npy"))
     grid, X = np.load(os.path.join(d, "alphas.npy")), A
     gpu = a.device == "gpu"
-    if gpu and a.case == "iterative":          # the resident FISTA path takes sparse input
-        from scipy import sparse as sp
-        X = sp.csr_matrix(A)
     O = None if a.method == "LSTSQ" else optimizer_module()
+    if gpu and a.case == "iterative":          # resident FISTA runs on the two factors, A = SM' NS
+        from scipy import sparse as sp
+        X = O.TwoLevelSM(*(sp.load_npz(os.path.join(d, f)).tocsr() for f in ("sm_prime.npz", "ns.npz")))
 
     def fit(method):
         t = time.perf_counter()
         if method == "LSTSQ":
-            coef, backend = np.linalg.lstsq(A, y, rcond=None)[0], "numpy.linalg.lstsq"
+            coef, backend, alpha = np.linalg.lstsq(A, y, rcond=None)[0], "numpy.linalg.lstsq", None
         else:
             kw = dict(nalpha=20, cv=5, tol=1e-6, max_iter=20000, alpha_auto=True, decades=4.0,
                       rand_seed=0, standardize=True)
@@ -132,14 +134,19 @@ def cmd_child(a):
             with contextlib.redirect_stdout(io.StringIO()):
                 o.fit(X, y)
             coef, backend = o.results["coef"], str(o.results.get("execution_backend"))
+            alpha = o.results.get("alpha")
+            if gpu and "cpu" in backend:
+                raise RuntimeError("asked for the GPU, ran on " + backend)
         dt = time.perf_counter() - t
         coef = np.asarray(coef, dtype=np.float64).ravel()
         r = y - A @ coef
-        return {"seconds": round(dt, 3), "backend": backend, "nnz": int(np.count_nonzero(coef)),
+        return {"seconds": round(dt, 3), "backend": backend,
+                "alpha": None if alpha is None else float(alpha), "nnz": int(np.count_nonzero(coef)),
                 "rmse": float(np.sqrt(np.mean(r * r)))}
 
     if gpu and a.method != "LSTSQ":
-        fit("OLS")                             # CUDA start-up
+        import torch                           # CUDA start-up
+        torch.linalg.svd(torch.ones(64, 32, device="cuda", dtype=torch.float64))
     for k in range(a.repeats + 1):             # k = 0 is the warm-up
         rec = fit(a.method)
         print("REC " + json.dumps(dict(rec, warmup=k == 0)), flush=True)
@@ -176,7 +183,9 @@ def cmd_run(a):
                 for k in ("OMP", "OPENBLAS", "MKL"):
                     env[k + "_NUM_THREADS"] = str(t)
                 if a.device == "gpu":
-                    env.update(PHEASY_GPU_MODE="required", PHEASY_GPU_LASSO_RESIDENT="1")
+                    # required mode picks the dense GPU solver for arrays, the resident one for factors
+                    env.update(PHEASY_GPU_MODE="required")
+                    env.pop("PHEASY_GPU_LASSO_RESIDENT", None)
                 pin = set(cores[:w * t])
                 cmd = [sys.executable, os.path.abspath(__file__), "child", "--bench", a.bench, "--case",
                        case, "--method", method, "--device", a.device, "--repeats", str(a.repeats)]
@@ -198,12 +207,13 @@ def cmd_run(a):
                        "busy_before": round(before, 1), "busy_after": round(after, 1),
                        "clean": max(before, after) <= a.busy_limit,
                        "backend": recs[-1]["backend"] if recs else None,
+                       "alpha": recs[-1]["alpha"] if recs else None,
                        "nnz": recs[-1]["nnz"] if recs else None, "rmse": recs[-1]["rmse"] if recs else None}
                 if p.returncode and not stopped:
                     row["error"] = err.strip().splitlines()[-1] if err.strip() else "exit %s" % p.returncode
                 report["runs"].append(row)
-                print("%-9s %-8s %3dx%-3d median %-9s times %s nnz %s backend %s%s%s" % (
-                    case, method, w, t, row["median_s"], times, row["nnz"], row["backend"],
+                print("%-9s %-8s %3dx%-3d median %-9s times %s alpha %s nnz %s rmse %s backend %s%s%s" % (
+                    case, method, w, t, row["median_s"], times, row["alpha"], row["nnz"], row["rmse"], row["backend"],
                     "" if row["clean"] else "  [HOST BUSY]", "  ERROR " + row["error"] if "error" in row else
                     ("  [STOPPED AT CAP]" if stopped else "")), flush=True)
                 json.dump(report, open(a.out, "w"), indent=1)

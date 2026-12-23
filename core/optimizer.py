@@ -19,6 +19,7 @@ References:
 """
 import contextlib
 import os
+import time
 import warnings
 
 import numpy as np
@@ -156,25 +157,151 @@ except Exception:                                   # pragma: no cover
     _mkl_dot = None
 
 
-def _sp_mv(M, v):
-    """Sparse matvec, MKL-multithreaded when sparse_dot_mkl is installed.
+# MKL's LP64 interface indexes with int32: a matrix with more nonzeros than this
+# cannot be passed to it at all.
+_MKL_NNZ_MAX = 2 ** 31 - 1
+_SPMV_MIN_NNZ = 5000000          # below this a thread hand-off costs more than it saves
+_SPMV_POOL = None                # (pid, threads, ThreadPoolExecutor), shared by every caller
+_SPMV_NOTED = set()              # fallback messages already printed
 
-    scipy's CSR matvec is single-threaded and holds the GIL -- the reason the
-    LSMR fit only showed ~1.9 cores. sparse_dot_mkl wraps mkl_sparse_?_mv
-    (multithreaded, GIL-releasing) over the same CSR layout; a 1-D right-hand
-    side is reshaped to a column and raveled back. Falls back to scipy's plain
-    matmul (and to the native matmul for non-sparse M) when unavailable.
+
+def _spmv_threads():
+    """Threads of the native sparse matvec: PHEASY_SPMV_THREADS, else the job's cores."""
+    raw = os.environ.get("PHEASY_SPMV_THREADS", "").strip()
+    return max(1, int(raw)) if raw else _avail_cores()
+
+
+def _spmv_pool(threads):
+    """One pool per process.  Sharing it bounds the thread count when several CV
+    folds call _sp_mv at once; a forked child must not reuse its parent's pool."""
+    global _SPMV_POOL
+    if _SPMV_POOL is None or _SPMV_POOL[:2] != (os.getpid(), threads):
+        from concurrent.futures import ThreadPoolExecutor
+        _SPMV_POOL = (os.getpid(), threads, ThreadPoolExecutor(max_workers=threads))
+    return _SPMV_POOL[2]
+
+
+def _threaded_mv(M, v):
+    """[FIX SPMV-THREADS] M @ v on several threads, without copying M.
+
+    scipy's compiled kernels release the GIL and work on any contiguous block of
+    rows (columns), so CSR rows are split between threads writing to
+    disjoint parts of the result (bit-identical to scipy), and CSC columns
+    between threads that each fill a private vector, summed in a fixed order
+    (rounding-level difference).  There is no limit on the number of nonzeros.
+    Every block gets its own pointers, counted from its first nonzero, in the
+    dtype of the indices: core.sparse_io.load_csr returns int64 indptr with int32
+    indices, and the kernels convert the whole index array of such a mixed pair
+    on every call (scipy's own M @ v does, too).
+    Returns None when M @ v should be left to scipy.
+    """
+    if not sp.issparse(M) or M.format not in ("csr", "csc") or M.nnz < _SPMV_MIN_NNZ:
+        return None
+    threads = _spmv_threads()
+    v = np.ascontiguousarray(v)
+    if threads < 2 or v.ndim != 1 or v.shape[0] != M.shape[1]:
+        return None
+    # A result wider than the data would make the kernel convert the whole data
+    # array in every thread.
+    if np.result_type(M.dtype, v.dtype) != M.dtype or M.dtype.kind != "f":
+        return None
+    v = v.astype(M.dtype, copy=False)
+    try:
+        from scipy.sparse._sparsetools import csr_matvec, csc_matvec
+    except ImportError:                             # pragma: no cover
+        return None
+    n_row, n_col = M.shape
+    ptr, idx, data = M.indptr, M.indices, M.data
+    csr = M.format == "csr"
+    # below 2**30 nonzeros a block, so that its pointers fit int32
+    blocks = max(4 * threads if csr else threads, int(M.nnz >> 29) + 1)
+    edges = np.searchsorted(ptr, np.linspace(0, int(ptr[-1]), blocks + 1))
+    edges[0], edges[-1] = 0, len(ptr) - 1
+    spans = [(int(a), int(b)) for a, b in zip(edges[:-1], edges[1:]) if b > a]
+
+    def block(a, b):
+        lo, hi = int(ptr[a]), int(ptr[b])
+        return (ptr[a:b + 1] - ptr[a]).astype(idx.dtype, copy=False), idx[lo:hi], data[lo:hi]
+    if csr:
+        out = np.zeros(n_row, dtype=M.dtype)
+
+        def rows(span):
+            a, b = span
+            csr_matvec(b - a, n_col, *block(a, b), v, out[a:b])
+        list(_spmv_pool(threads).map(rows, spans))
+        return out
+
+    def cols(span):
+        a, b = span
+        part = np.zeros(n_row, dtype=M.dtype)
+        csc_matvec(n_row, b - a, *block(a, b), v[a:b], part)
+        return part
+    out = np.zeros(n_row, dtype=M.dtype)
+    for part in _spmv_pool(threads).map(cols, spans):
+        out += part
+    return out
+
+
+def _sp_mv(M, v):
+    """Sparse matvec: MKL when sparse_dot_mkl can take M, else native threads.
+
+    sparse_dot_mkl wraps mkl_sparse_?_mv over the same CSR layout; a 1-D
+    right-hand side is reshaped to a column and raveled back.  Without it, and
+    for a matrix with more nonzeros than MKL's int32 indices can count, the
+    product runs on _threaded_mv.  That case used to drop to scipy's
+    single-threaded matmul: a 2.7e9-nonzero fit kept 1 of its 48 cores busy.
     """
     if _mkl_dot is not None and sp.issparse(M) and getattr(M, "_mkl_ok", True):
-        try:
-            out = _mkl_dot(M, np.ascontiguousarray(v).reshape(-1, 1), cast=False)
-            return np.asarray(out).ravel()
-        except Exception as e:
-            M._mkl_ok = False
-            print("[sp_mv] MKL unavailable for %s dtype=%s idx=%s (%s); "
-                  "falling back to scipy"
-                  % (M.shape, M.dtype, M.indices.dtype, e), flush=True)
-    return M @ v
+        reason = None
+        if M.nnz > _MKL_NNZ_MAX:
+            reason = "%d nonzeros exceed MKL's int32 index range" % M.nnz
+        else:
+            try:
+                out = _mkl_dot(M, np.ascontiguousarray(v).reshape(-1, 1), cast=False)
+                return np.asarray(out).ravel()
+            except Exception as e:
+                reason = str(e)
+        M._mkl_ok = False
+        # Noted per shape: M may be a fresh .T view on every call.
+        if (M.shape, M.format) not in _SPMV_NOTED:
+            _SPMV_NOTED.add((M.shape, M.format))
+            print("[sp_mv] MKL unavailable for %s dtype=%s idx=%s (%s); using %s"
+                  % (M.shape, M.dtype, M.indices.dtype, reason,
+                     "%d native threads" % _spmv_threads()
+                     if M.nnz >= _SPMV_MIN_NNZ and _spmv_threads() > 1 else "scipy"),
+                  flush=True)
+    out = _threaded_mv(M, v)
+    return M @ v if out is None else out
+
+
+class _MatvecProgress(LinearOperator):
+    """Pass-through operator that reports the pace of a Krylov solve.
+
+    scipy's LSMR prints nothing until it returns, so a fit that would outlive
+    its wall-time limit looked the same as one about to finish.  Prints after 20
+    iterations and then every PHEASY_PROGRESS_SECS seconds (default 600, 0 = off).
+    """
+
+    def __init__(self, op, label, maxiter):
+        super().__init__(np.dtype(np.float64), op.shape)
+        self._op, self._label, self._maxiter = op, label, maxiter
+        self._every = float(os.environ.get("PHEASY_PROGRESS_SECS", "600"))
+        self._n, self._t0, self._last = 0, time.time(), None
+
+    def _matvec(self, v):
+        return self._op.matvec(v)
+
+    def _rmatvec(self, u):
+        out = self._op.rmatvec(u)
+        self._n += 1
+        now = time.time()
+        if self._every > 0 and self._n >= 20 and (
+                self._last is None or now - self._last >= self._every):
+            self._last = now
+            print("[%s] iteration %d (limit %d), %.2f s/iteration, %.1f min elapsed"
+                  % (self._label, self._n, self._maxiter,
+                     (now - self._t0) / self._n, (now - self._t0) / 60), flush=True)
+        return out
 
 
 __all__ = ["Optimizer", "TwoLevelSM"]
@@ -3432,7 +3559,10 @@ class TwoLevelSM(LinearOperator):
 
     @property
     def SM_primeT(self):
-        if not self._cache_T:
+        # Past MKL's index range the products run on _threaded_mv, which is as
+        # fast on the view: do not double the matrix (42.9 GB in the case above).
+        if not self._cache_T or (getattr(self.SM_prime, "nnz", 0) > _MKL_NNZ_MAX
+                                 and _spmv_threads() > 1):
             return self.SM_prime.T
         if self._SMpT is None:
             self._SMpT = self.SM_prime.T.tocsr()
@@ -8438,8 +8568,8 @@ class Optimizer(object):
                 result = _lsmr(aug, y_aug, atol=atol, btol=btol,
                                maxiter=maxiter)
             else:
-                result = _lsmr(X_s, y_in, atol=atol, btol=btol,
-                               maxiter=maxiter)
+                result = _lsmr(_MatvecProgress(X_s, "OLS LSMR", maxiter), y_in,
+                               atol=atol, btol=btol, maxiter=maxiter)
             coef = np.asarray(result[0], dtype=np.float64) / cn
             self._ols_lsmr_info = _iterative_solver_info(result, "LSMR")
             return coef
