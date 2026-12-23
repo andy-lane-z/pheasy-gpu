@@ -40,6 +40,7 @@ CASES = {"dense": (8, "float64", ["LSTSQ", "OLS", "RIDGE", "LASSO", "LASSO-FISTA
          "iterative": (9, "float32", ["LASSO", "ALASSO"])}
 CV_METHODS = ("LASSO", "ALASSO", "RFE-OLS")   # only these can use worker processes
 MAX_SPREAD = 0.10                             # (max - min) / median of a row that may be quoted
+MAX_HOST_USE = 0.5                            # cores other processes may use of those driving the GPU
 
 
 def optimizer_module():
@@ -76,6 +77,32 @@ def busy_cores(seconds=3.0):
     time.sleep(seconds)
     t1, i1 = snap()
     return os.cpu_count() * (1.0 - (i1 - i0) / max(t1 - t0, 1))
+
+
+def core_use(seconds=3.0):
+    """{allowed hardware thread, one per physical core: use of that core by anybody, both threads}."""
+    def snap():
+        out = {}
+        for ln in open("/proc/stat"):
+            if ln.startswith("cpu") and ln[3].isdigit():
+                name, *v = ln.split()
+                v = [int(x) for x in v[:8]]
+                out[int(name[3:])] = (sum(v), v[3] + v[4])
+        return out
+    a = snap()
+    time.sleep(seconds)
+    b = snap()
+    use = {c: 1.0 - (b[c][1] - a[c][1]) / max(b[c][0] - a[c][0], 1) for c in b if c in a}
+    total = {}
+    for c in physical_cores():
+        try:
+            text = open("/sys/devices/system/cpu/cpu%d/topology/thread_siblings_list" % c).read()
+            sib = [n for part in text.strip().split(",") for lo, _, hi in [part.partition("-")]
+                   for n in range(int(lo), int(hi or lo) + 1)]
+        except (OSError, ValueError):
+            sib = [c]
+        total[c] = sum(use.get(s, 0.0) for s in sib)
+    return total
 
 
 def busy_gpu():
@@ -199,8 +226,8 @@ def cmd_run(a):
         for method in methods:
             if a.methods and method not in a.methods.split(","):
                 continue
-            if a.device == "gpu" and method.endswith("-FISTA"):
-                continue                       # LASSO on the GPU is this algorithm already
+            if a.device == "gpu" and (method.endswith("-FISTA") or method == "LSTSQ"):
+                continue                       # LASSO on the GPU is FISTA already; LSTSQ never leaves the host
             for w, t in layouts if a.device == "cpu" else [(1, a.gpu_host_threads)]:
                 if w > 1 and method not in CV_METHODS:
                     continue
@@ -209,6 +236,13 @@ def cmd_run(a):
                     continue
                 before = busy_cores()
                 gpu_before = busy_gpu() if a.device == "gpu" else 0.0
+                pin, host_before = set(cores[:w * t]), 0.0
+                if a.device == "gpu":
+                    # The process that drives the card waits for it thousands of times per
+                    # second; on a core it shares, the "GPU" time doubles or triples.
+                    use = core_use()
+                    pin = set(sorted(use, key=lambda c: (use[c], c))[:w * t])
+                    host_before = sum(use[c] for c in pin)
                 if before > a.busy_limit and a.device == "cpu" and not a.allow_busy:
                     sys.exit("STOPPED: other processes use %.1f cores (limit %.1f). Nothing after this "
                              "point was measured." % (before, a.busy_limit))
@@ -222,7 +256,6 @@ def cmd_run(a):
                     # required mode picks the dense GPU solver for arrays, the resident one for factors
                     env.update(PHEASY_GPU_MODE="required")
                     env.pop("PHEASY_GPU_LASSO_RESIDENT", None)
-                pin = set(cores[:w * t])
                 cmd = [sys.executable, os.path.abspath(__file__), "child", "--bench", a.bench, "--case",
                        case, "--method", method, "--device", a.device, "--repeats", str(a.repeats),
                        "--long", str(a.long)]
@@ -238,14 +271,21 @@ def cmd_run(a):
                 recs = [json.loads(ln[4:]) for ln in out.splitlines() if ln.startswith("REC ")]
                 after = busy_cores()
                 gpu_after = busy_gpu() if a.device == "gpu" else 0.0
+                host_after = 0.0
+                if a.device == "gpu":
+                    use = core_use()
+                    host_after = sum(use[c] for c in pin)
                 times = [r["seconds"] for r in recs if not r["warmup"]]
                 row = {"case": case, "method": method, "workers": w, "threads": t, "times_s": times,
                        "median_s": round(statistics.median(times), 3) if times else None,
                        "warmup_s": recs[0]["seconds"] if recs else None, "stopped_at_cap": stopped,
                        "busy_before": round(before, 1), "busy_after": round(after, 1),
-                       # a GPU row is spoiled by another job on the card; host load shows in the spread
+                       # a GPU row needs an idle card and idle cores under the process that drives it
                        "clean": (max(before, after) <= a.busy_limit if a.device == "cpu" else
-                                 None not in (gpu_before, gpu_after) and max(gpu_before, gpu_after) <= 5),
+                                 None not in (gpu_before, gpu_after) and max(gpu_before, gpu_after) <= 5
+                                 and max(host_before, host_after) <= MAX_HOST_USE),
+                       "pinned_to": sorted(pin), "pinned_use_before": round(host_before, 2),
+                       "pinned_use_after": round(host_after, 2),
                        "gpu_util_before": gpu_before, "gpu_util_after": gpu_after,
                        "backend": recs[-1]["backend"] if recs else None,
                        "alpha": recs[-1]["alpha"] if recs else None,
@@ -257,7 +297,8 @@ def cmd_run(a):
                 print("%-9s %-8s %3dx%-3d median %-9s times %s alpha %s nnz %s rmse %s backend %s %s%s%s" % (
                     case, method, w, t, row["median_s"], times, row["alpha"], row["nnz"], row["rmse"], row["backend"],
                     " ".join("%s=%d" % kv for kv in (row["dense_factorizations"] or {}).items() if kv[1]),
-                    "" if row["clean"] else "  [HOST BUSY]" if a.device == "cpu" else "  [GPU BUSY OR UNKNOWN]", "  ERROR " + row["error"] if "error" in row else
+                    "" if row["clean"] else "  [HOST BUSY]" if a.device == "cpu" or max(host_before, host_after) > MAX_HOST_USE else
+                    "  [GPU BUSY OR UNKNOWN]", "  ERROR " + row["error"] if "error" in row else
                     ("  [STOPPED AT CAP]" if stopped else "")), flush=True)
                 json.dump(report, open(a.out, "w"), indent=1)
     print()
@@ -296,10 +337,15 @@ def table(reports):
                 gname = {"LSTSQ": "OLS"}.get(method, method.replace("-FISTA", ""))
                 g = best.get((case, gname, "gpu"))
                 if dev == "cpu" and g:
-                    same = b["bound"] or (b["nnz"] == g["nnz"] and abs(b["rmse"] - g["rmse"]) <= 1e-6 * g["rmse"]
+                    # LASSO solvers stop at a tolerance: the same penalty can end one nonzero apart
+                    tol_nnz, tol_rmse = (0.01, 1e-3) if "LASSO" in method else (0.0, 1e-6)
+                    same = b["bound"] or (abs(b["nnz"] - g["nnz"]) <= tol_nnz * g["nnz"]
+                                          and abs(b["rmse"] - g["rmse"]) <= tol_rmse * g["rmse"]
                                           and (method == "LSTSQ" or b["alpha"] == g["alpha"] or None not in (
                                               b["alpha"], g["alpha"]) and abs(b["alpha"] - g["alpha"]) <= 1e-6 * abs(g["alpha"])))
-                    note += ("  speedup of the GPU %s%.1fx" % ("> " if b["bound"] else "", b["median_s"] / g["median_s"]) if same
+                    note += ("  speedup of the GPU %s%.1fx" % ("> " if b["bound"] else "", b["median_s"] / g["median_s"])
+                             + ("" if b["bound"] or tol_nnz == 0 else "  (nnz %s / %s, rmse differs by %.1e)" % (
+                                 b["nnz"], g["nnz"], abs(b["rmse"] / g["rmse"] - 1))) if same
                              else "  DIFFERENT FIT from the GPU: alpha %s / %s, nnz %s / %s, rmse %.8g / %.8g" % (
                                  b["alpha"], g["alpha"], b["nnz"], g["nnz"], b["rmse"], g["rmse"]))
                 rows.append((case, method, dev, b))

@@ -217,7 +217,7 @@ Other method fixes in the same change:
   (`PHEASY_RFE_RIDGE_ALPHA` only regularizes ranking and CV;
   `PHEASY_RFE_FINAL_RIDGE` opts in). Also: sparse input whose final solve would
   have been the float32 LSQR iterate gets the exact refit (the resident CSR path
-  keeps its GPU solve), sample weights are refused instead of ignored, an explicit
+  keeps its GPU solve, unregularized as well), sample weights are refused instead of ignored, an explicit
   `PHEASY_GPU_RFE_RESIDENT=1` with `PHEASY_N_JOBS>1` serializes instead of
   failing, and RFE-OLS-TSQR no longer materializes a dense SM larger than
   `PHEASY_MAX_DENSE_GB`.
@@ -259,7 +259,8 @@ Other method fixes in the same change:
   3.8 % / 55 % error): now float64 normal equations over row blocks, or the
   recorded damped LSQR. The dense RFE final refit honours the delivered-refit
   contract (unregularized unless `PHEASY_RFE_FINAL_RIDGE`); it used
-  `PHEASY_RFE_RIDGE_ALPHA`.
+  `PHEASY_RFE_RIDGE_ALPHA`, and the resident GPU refits did so until now, so a GPU and
+  a CPU fit with a large ranking ridge delivered different coefficients.
 * **ARDR / RVM with `--std` ([FIX ARD-YSTD], [FIX RVM-CYCLE]):** the pruning
   threshold lambda_t = 1e4 (hiphive / trainstation, Fransson et al. 2020) is
   defined with the columns AND the forces standardized; `--std` scaled only the

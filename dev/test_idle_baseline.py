@@ -59,6 +59,24 @@ class Compare(unittest.TestCase):
         ln = table(report("cpu", slow, unfinished(1), cap=1000), self.gpu)["LASSO", "cpu"]
         self.assertIn("speedup of the GPU 95.0x", ln)
 
+    def test_lasso_solvers_may_end_one_nonzero_apart(self):
+        gpu = report("gpu", dict(method="LASSO", times_s=[10.], nnz=1529, rmse=.5))
+        near = table(report("cpu", dict(method="LASSO", times_s=[50.], nnz=1528, rmse=.50015)), gpu)["LASSO", "cpu"]
+        self.assertIn("speedup of the GPU 5.0x", near)
+        self.assertIn("nnz 1528 / 1529", near)
+        far = table(report("cpu", dict(method="LASSO", times_s=[50.], nnz=1529, rmse=.501)), gpu)["LASSO", "cpu"]
+        self.assertIn("DIFFERENT FIT", far)
+
+    def test_direct_methods_must_agree(self):
+        gpu = report("gpu", dict(method="RIDGE", times_s=[10.]))
+        ln = table(report("cpu", dict(method="RIDGE", times_s=[50.], rmse=.50001)), gpu)["RIDGE", "cpu"]
+        self.assertIn("DIFFERENT FIT", ln)
+
+    def test_core_use(self):
+        use = ib.core_use(.2)
+        self.assertEqual(sorted(use), sorted(ib.physical_cores()))
+        self.assertTrue(all(0 <= v <= 2 for v in use.values()))
+
     def test_no_speedup_for_different_fits(self):
         ln = table(report("cpu", dict(method="LASSO", times_s=[50.], nnz=11)), self.gpu)["LASSO", "cpu"]
         self.assertIn("DIFFERENT FIT", ln)

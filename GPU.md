@@ -1087,7 +1087,12 @@ matrix. This case used to fall back to scipy's one-threaded product, which also
 converts all column indices of the int64 `indptr` / int32 `indices` layout of
 `load_csr` on every call. Measured on 1.94e8 nonzeros and 4 cores: 0.10 s
 instead of 0.80 s for A v, 0.11 s instead of 0.36 s for A^T u, with no extra
-memory; A v is bit-identical and A^T u agrees to 2e-15. LSMR prints its pace
+memory; A v is bit-identical and A^T u agrees to 2e-15. The transpose itself has
+to be a view as well: past 2^31 - 1 nonzeros scipy's `.T` converts all indices to
+int64 (21 GB per A^T u at 2.7e9 nonzeros, one core, about 70 s per iteration in one
+production fit); `SM_primeT` now shares the arrays. `python dev/probe_spmv.py
+DIR/sm_prime.npz` measures the seconds per iteration on a node in a few minutes,
+before a long fit is started. LSMR prints its pace
 after 20 iterations and then every `PHEASY_PROGRESS_SECS` (600; 0 = off).
 
 Exact two-level column norms use bounded row products. The CPU fallback's block

@@ -5,6 +5,7 @@
 """
 import contextlib
 import io
+import mmap
 import os
 from pathlib import Path
 import sys
@@ -94,6 +95,44 @@ class ThreadedProduct(unittest.TestCase):
             ok = np.array_equal(opt._threaded_mv(M, np.ones(M.shape[1])), M @ np.ones(M.shape[1]))
             os._exit(0 if ok else 1)
         self.assertEqual(os.waitpid(pid, 0)[1], 0)
+
+    def test_transpose_past_2_31_nonzeros_shares_the_matrix(self):
+        """scipy's .T would allocate 17 GB here.  The arrays are only read, so they stay the
+        kernel's zero page and cost no memory; the products take some seconds."""
+        n, m, nnz = 40000, 60000, 2 ** 31 + 4000
+
+        def zeros(dtype):
+            flags = mmap.MAP_PRIVATE | mmap.MAP_ANONYMOUS | 0x4000               # MAP_NORESERVE
+            return np.frombuffer(mmap.mmap(-1, nnz * np.dtype(dtype).itemsize, flags=flags), dtype)
+        M = sp.csr_matrix((n, m), dtype=np.float32)
+        try:
+            M.data, M.indices = zeros(np.float32), zeros(np.int32)
+        except OSError as e:
+            self.skipTest("no address space for the fixture: %s" % e)
+        M.indptr = np.linspace(0, nnz, n + 1).astype(np.int64)
+        X = opt.TwoLevelSM(M, sp.identity(m, format="csr", dtype=np.float32))
+        T = X.SM_primeT
+        self.assertIs(X.SM_primeT, T)
+        self.assertEqual((T.shape, T.format, T.indices.dtype), ((m, n), "csc", np.int32))
+        for x, y in ((T.data, M.data), (T.indices, M.indices), (T.indptr, M.indptr)):
+            self.assertTrue(np.shares_memory(x, y))
+        tracemalloc.start()
+        self.assertEqual(X.rmatvec(np.ones(n)).shape, (m,))
+        peak = tracemalloc.get_traced_memory()[1]
+        tracemalloc.stop()
+        self.assertLess(peak, 1e8)
+
+    def test_transpose_view_product(self):
+        M, r = matrix(index=(np.int64, np.int32))
+        u = r.standard_normal(M.shape[0])
+        T = opt._transpose_view(M)
+        self.assertIs(T.indices, M.indices)
+        np.testing.assert_allclose(opt._sp_mv(T, u), M.toarray().T @ u, atol=1e-12)
+        np.testing.assert_allclose(opt._factor_mv_f64(T, u), M.toarray().T @ u, atol=1e-12)
+        F, _ = matrix(dtype=np.float32, index=(np.int64, np.int32))
+        out = opt._factor_mv_f64(opt._transpose_view(F), u)
+        self.assertEqual(out.dtype, np.float64)
+        np.testing.assert_allclose(out, F.toarray().astype(float).T @ u, atol=1e-12)
 
     def test_ols_fit_past_the_mkl_range(self):
         """Same coefficients as the small-matrix path, no transposed copy, progress printed."""

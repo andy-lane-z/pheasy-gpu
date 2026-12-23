@@ -92,9 +92,22 @@ Run everything on the clusters, never on a workstation. Keep the pheasy-gpu sett
 | R11 | CPU baseline for the MnIn2Se4 fits of Figs 2a and 2b with `dev/idle_baseline.py`, on a node allocated exclusively. The script pins cores, tries several process × thread layouts, takes the median of three runs, refuses a busy host and also times a plain NumPy `lstsq`. Run it with the same code version on the GPU | `cpu.json`, `gpu.json` | `fig2…/data/dense_timings.csv`, `fig2…/data/iterative_timings.csv`, `fig1…/data/key_numbers.csv`, `toc_graphic/data/toc_numbers.csv`, Tables 1 and 2, abstract, introduction, summary |
 | R12 | The naphthalene OLS fit with 100 mirrored pairs (259200 × 103950, 2.7e9 nonzeros, float64) on four RTX 3090, and the same fit on the CPU node. Same data, cutoffs and tolerances; `PHEASY_GPU_MODE=required`, `PHEASY_GPU_OLS_RESIDENT=1`, `PHEASY_GPU_SM=0`. Compare iterations, seconds per iteration, solve time, peak memory (per card and host), RMSE and the force constants. Quote the CPU core count with every ratio; CPU and GPU use different Krylov solvers (LSMR, CGLS) | `fit_manifest.json`, `[OLS GPU]` and `[OLS LSMR]` log lines | the large-system claim: a matrix that does not fit in memory when dense, on a few consumer cards |
 
-**What Fig 2a can say.** First clean CPU data (dual EPYC 9755, 256 cores, exclusive node, best thread
-count) against one RTX 3090: OLS 0.78 s / 0.46 s, RIDGE 6.3 s / 5.4 s. One consumer card is about as
-fast as a 256-core node on this small matrix; it is not many times faster. Two comparisons are fair and
+**What Fig 2a can say.** Clean CPU times (dual EPYC 9755, 256 cores, exclusive node, fastest layout) and
+the best GPU times so far (one RTX 3090; to be repeated on idle host cores, see the rules):
+
+| Row | CPU (s) | Layout | GPU (s) |
+|---|---|---|---|
+| LSTSQ (`gelsd`, original OLS) | 3.92 | 1 × 32 | OLS row |
+| OLS | 0.780 | 1 × 16 | 0.455 |
+| RIDGE | 6.31 | 1 × 16 | 5.40 |
+| LASSO (coordinate descent) | 272.6 | 20 × 4 | 15.7 |
+| LASSO-FISTA | 20.4 | 1 × 32 | LASSO row |
+| ALASSO (coordinate descent) | 772 | 5 × 16 | 21.0 |
+| ALASSO-FISTA | 26.8 | 1 × 32 | ALASSO row |
+| RFE-OLS | 7.39 | 1 × 16 | 2.74 |
+
+With the same algorithm one consumer card is as fast as a 256-core node or up to 3 times faster on this
+small matrix. The larger factors for LASSO are mostly the change of algorithm. Two comparisons are fair and
 both belong in the figure:
 
 * *against the algorithm of the original pheasy*: OLS there is scikit-learn `LinearRegression`, that is
@@ -102,15 +115,23 @@ both belong in the figure:
 * *against the same algorithm on the CPU*: rows OLS, RIDGE, RFE-OLS, LASSO-FISTA, ALASSO-FISTA.
 
 **Rules.** `idle_baseline.py compare` picks the fastest layout with a spread of at most 10 % and prints a
-speedup only if penalty, nonzeros and RMSE agree; a layout that is slower anyway need not be repeated. A
-CPU fit that does not finish within `--cap` is a lower bound. GPU rows need an idle card, not an idle
-host. Result files of short jobs can be combined. The dropped 6000 × 256 test measured a path that RFE
+speedup only if penalty, nonzeros and RMSE agree (LASSO solvers stop at a tolerance: within 1 % and 0.1 %); a layout that is slower anyway need not be repeated. A
+CPU fit that does not finish within `--cap` is a lower bound. GPU rows need an idle card and idle
+host cores for the process that drives it: on shared cores LASSO took 44.5 s instead of 15.7 s, with a
+spread of only 0.4 %. The script now picks the least used cores and marks the row if they are not idle. Result files of short jobs can be combined. The dropped 6000 × 256 test measured a path that RFE
 no longer takes.
 
 GPU times from before the QR / eigendecomposition solvers (OLS 23.1 s, RIDGE 135.2 s) can be quoted as
 the gain of the new solvers, not as a baseline. RFE-OLS GPU times from before `PHEASY_RFE_GRAM_DEVICE`
 existed (18.5 s, 43 to 91 s on a busy host) are host timings and must not be used. The agreement values
-of Fig 2c were made with the SVD; `idle_baseline.py agree` replaces them.
+of Fig 2c were made with the SVD; `idle_baseline.py agree` replaces them. Result on the Fig 2a matrix
+(condition number 5873): OLS coefficients 9.8e-14 and forces 9.0e-15 against NumPy lstsq; RIDGE
+cross-validation errors 3.0e-16 and coefficients 5.9e-14 against the CPU SVD, same penalty; RFE-OLS same
+support, coefficients 4.5e-15.
+
+The draft must change with these numbers: "every exact solve agrees with the CPU to 10^-15" becomes
+10^-13 for coefficients, and "debiased LASSO and ALASSO are bit-identical" does not hold on this matrix
+(same penalty, nonzeros equal to within one, RMSE within 0.03 %).
 
 **Dataset for the MTP systems.** Unpaired random displacements of 0.03 Å are not usable for a
 joint FC2 + FC3 fit of a molecular crystal. The fourth-order force (about 5 meV/Å) has the same

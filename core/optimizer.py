@@ -243,6 +243,27 @@ def _threaded_mv(M, v):
     return out
 
 
+def _transpose_view(M):
+    """M.T that always shares M's arrays.
+
+    scipy's own .T re-derives one dtype for both index arrays.  For the layout of
+    core.sparse_io.load_csr past 2**31 - 1 nonzeros (int64 indptr, int32 indices)
+    that converts all indices to int64: 21 GB, on one core, for every A^T u of a
+    2.7e9-nonzero fit.  _threaded_mv takes the mixed pair as it is.
+    """
+    if M.format != "csr" or M.indptr.dtype == M.indices.dtype:
+        return M.T
+    out = sp.csc_matrix((M.shape[1], M.shape[0]), dtype=M.dtype)
+    out.data, out.indices, out.indptr = M.data, M.indices, M.indptr
+    return out
+
+
+def _factor_mv_f64(M, v):
+    """M @ v in float64 for a factor M, threaded when M itself is float64."""
+    out = _threaded_mv(M, v)
+    return np.asarray(M @ v if out is None else out, dtype=np.float64).ravel()
+
+
 def _sp_mv(M, v):
     """Sparse matvec: MKL when sparse_dot_mkl can take M, else native threads.
 
@@ -2398,7 +2419,8 @@ def _rmatvec_f64(A, u):
     """
     u = np.asarray(u, dtype=np.float64).ravel()
     if hasattr(A, "SM_prime") and hasattr(A, "NS"):
-        t = np.asarray(A.SM_prime.T @ u, dtype=np.float64).ravel()
+        t = (_factor_mv_f64(_transpose_view(A.SM_prime), u) if sp.issparse(A.SM_prime)
+             else np.asarray(A.SM_prime.T @ u, dtype=np.float64).ravel())
         return np.asarray(A.NS.T @ t, dtype=np.float64).ravel()
     return np.asarray(A.T @ u, dtype=np.float64).ravel()
 
@@ -3531,6 +3553,7 @@ class TwoLevelSM(LinearOperator):
         self._cache_T = os.environ.get("PHEASY_TWOLEVEL_CACHE_T", "1").lower() \
             not in ("0", "false", "off")
         self._SMpT = None
+        self._SMpT_view = None
         self._NST = None
         # [GPU-SM] optional cuSPARSE SpMV for the SM_prime half (row-split
         # across PHEASY_GPU_SM_NGPU devices). NS stays on the CPU. Falls back
@@ -3575,7 +3598,9 @@ class TwoLevelSM(LinearOperator):
         # fast on the view: do not double the matrix (42.9 GB in the case above).
         if not self._cache_T or (getattr(self.SM_prime, "nnz", 0) > _MKL_NNZ_MAX
                                  and _spmv_threads() > 1):
-            return self.SM_prime.T
+            if self._SMpT_view is None or self._SMpT_view.data is not self.SM_prime.data:
+                self._SMpT_view = _transpose_view(self.SM_prime)
+            return self._SMpT_view
         if self._SMpT is None:
             self._SMpT = self.SM_prime.T.tocsr()
         return self._SMpT
@@ -7324,8 +7349,8 @@ def _support_ls_gradient(A, y, cols, coef):
     if isinstance(A, TwoLevelSM) and sp.issparse(A.SM_prime):
         NSs = A.NS[:, cols]
         u = np.asarray(NSs @ coef, dtype=np.float64).ravel()
-        r = np.asarray(A.SM_prime @ u, dtype=np.float64).ravel() - y64
-        t = np.asarray(A.SM_prime.T @ r, dtype=np.float64).ravel()
+        r = _factor_mv_f64(A.SM_prime, u) - y64
+        t = _factor_mv_f64(_transpose_view(A.SM_prime), r)
         g = np.asarray(NSs.T @ t, dtype=np.float64).ravel()
     else:
         x = np.zeros(int(A.shape[1]), dtype=np.float64)
@@ -7913,13 +7938,14 @@ class _RFECVBase:
         def solve(col_idx, row_idx=None, download=True, scope=None, maxiter=None,
                   ridge=None):
             nonlocal gpu_subset_solves, full_fit_coef, resident_subset_builds
+            lam = self.ridge_alpha if ridge is None else ridge
             if resident_operator:
                 columns = resident_columns(col_idx)
                 rows = None if row_idx is None else resident_rows(row_idx)
                 coef, info = resident_backend.solve_resident_subset(
                     resident_A, resident_y, columns, rows,
                     column_scale=resident_column_norms() if use_scaling and _is_linear_operator(A) else None,
-                    ridge_alpha=self.ridge_alpha,
+                    ridge_alpha=lam,
                     atol=float(os.environ.get("PHEASY_LSQR_ATOL", str(self.lsmr_atol))),
                     btol=float(os.environ.get("PHEASY_LSQR_BTOL", str(self.lsmr_btol))),
                     maxiter=(int(maxiter) if maxiter is not None else
@@ -7951,8 +7977,8 @@ class _RFECVBase:
                     rows = resident_rows(row_idx)
                     subset = subset.index_select(0, rows)
                     target = target.index_select(0, rows)
-                if self.ridge_alpha > 0:
-                    coef = resident_backend._ridge_solve_tensor(subset, target, self.ridge_alpha)
+                if lam > 0:
+                    coef = resident_backend._ridge_solve_tensor(subset, target, lam)
                 else:
                     coef = resident_backend._qr_solve_tensor(subset, target)
                 gpu_subset_solves += 1
@@ -7975,8 +8001,7 @@ class _RFECVBase:
                 if _gpu_dense(_probe):
                     gpu_subset_solves += 1
                 del _probe
-            return _solve_subset(A, y, row_idx, col_idx,
-                                 self.ridge_alpha if ridge is None else ridge, _qr,
+            return _solve_subset(A, y, row_idx, col_idx, lam, _qr,
                                  lsmr_atol=self.lsmr_atol,
                                  lsmr_btol=self.lsmr_btol,
                                  lsmr_maxiter=self.lsmr_maxiter,
@@ -8360,18 +8385,19 @@ class _RFECVBase:
                          "asked for" if _f32_in else ""),
                       flush=True)
             _n_diag = len(iterative_diagnostics)
-            # [FIX RFE-CONTRACT] a host (dense / densified) final solve is the
-            # delivered refit too: unregularized unless PHEASY_RFE_FINAL_RIDGE,
-            # as the exact and Gram refits; PHEASY_RFE_RIDGE_ALPHA was applied here
-            coef_final = solve(best_idx, maxiter=_final_cap,
-                               ridge=(None if _is_linear_operator(A) or resident_operator
-                                      or resident_A is not None else _rfe_final_ridge()))
+            # [FIX RFE-CONTRACT] this solve is the delivered refit too: unregularized
+            # unless PHEASY_RFE_FINAL_RIDGE, as the exact and Gram refits.  The
+            # resident GPU solves used PHEASY_RFE_RIDGE_ALPHA here, so GPU and CPU
+            # delivered different coefficients; only the host LSMR still damps with it.
+            _final_lam = (self.ridge_alpha if _is_linear_operator(A) and not resident_operator
+                          else _rfe_final_ridge())
+            coef_final = solve(best_idx, maxiter=_final_cap, ridge=_final_lam)
             # [FIX LSMR-CERT] istop=2 is not a certificate on its own
             _final = [d for d in iterative_diagnostics[_n_diag:]
                       if isinstance(d, dict) and d.get("fit_scope") == "full"]
             if _final:
                 _certify_final_lsmr(A, y, best_idx, coef_final, col_norms[best_idx],
-                                    self.ridge_alpha, _final[-1])
+                                    _final_lam, _final[-1])
         coef_full = np.zeros(n_features, dtype=np.float64)
         coef_full[best_idx] = coef_final
         _gram_engine = None
