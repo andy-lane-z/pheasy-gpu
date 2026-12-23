@@ -35,10 +35,10 @@ Tuning knobs:
 Design notes
 ------------
 * torch.linalg.lstsq on CUDA only supports driver="gels" (QR without
-  pivoting). For the SVD-stable least squares that spla.lstsq(driver="gelsd")
-  provides, lstsq() below implements the same rcond-thresholded SVD solve
-  with torch.linalg.svd (cuSOLVER) -- numerically equivalent to scipy's
-  gelsd, and it handles both over- and under-determined systems.
+  pivoting) and returns garbage for a rank-deficient matrix without saying so.
+  lstsq() below factorizes with QR, bounds the condition number, and leaves
+  everything near or beyond rank deficiency to the same rcond-thresholded SVD
+  that spla.lstsq(driver="gelsd") uses (torch.linalg.svd, cuSOLVER).
 * LASSO / ALASSO run the same Gram-based FISTA as _LassoCVIterative, but with
   x, G = A^T A and b = A^T y resident on the GPU so each iteration is a dense
   BLAS matvec instead of two CPU sparse multiplies.
@@ -79,6 +79,15 @@ def _lasso_grid(amax, anchor, decades, nalpha, n_samples, n_features):
               "bottom on high-SNR data." % (float(decades), dec, n_samples,
                                             n_features), flush=True)
     return make_grid(lo, float(amax), nalpha)
+
+
+def _dls():
+    """core.dense_ls, imported on first use: dev tools load this file on its own."""
+    try:
+        from . import dense_ls
+    except ImportError:
+        from core import dense_ls
+    return dense_ls
 
 
 __all__ = [
@@ -1300,10 +1309,12 @@ def _make_cv_splits(n_samples, cv, random_state=None, group_size=None):
 # Core dense solvers
 # ---------------------------------------------------------------------------
 def lstsq(A, y):
-    """SVD-based least squares (== scipy lstsq with driver="gelsd").
+    """Least squares: QR when A is safely full rank, else the SVD.
 
-    Returns the min-norm solution for under-determined systems, exactly like
-    scipy.linalg.lstsq(cond=None). Inputs/outputs are float64 NumPy.
+    The SVD (== scipy lstsq with driver="gelsd") returns the min-norm solution
+    for under-determined and rank-deficient systems, exactly like
+    scipy.linalg.lstsq(cond=None); for full rank both give the same solution and
+    QR is many times faster (core/dense_ls.py). Inputs/outputs are float64 NumPy.
     """
     import torch
     A = np.asarray(A)                  # [FIX HOST-MEM] widened on the device
@@ -1311,7 +1322,10 @@ def lstsq(A, y):
     m, n = A.shape
     At = _to_torch(A, torch.float64)
     yt = _to_torch(y, torch.float64).reshape(-1)
-    U, S, Vh = torch.linalg.svd(At, full_matrices=False)
+    coef = _dls().qr_lstsq(At, yt)
+    if coef is not None:
+        return _to_numpy(coef, np.float64)
+    U, S, Vh = _dls()._svd(At)
     rcond = max(m, n) * torch.finfo(torch.float64).eps
     cutoff = rcond * S.max()
     Sinv = torch.where(S > cutoff, 1.0 / S, torch.zeros_like(S))
@@ -1428,10 +1442,9 @@ def qr_solve(A, y):
     """QR least squares with an SVD fallback for rank-deficient / wide systems.
 
     Matches _solve_qr semantics: QR for full-rank tall systems, SVD (min-norm)
-    when the system is underdetermined or rank deficient. CUDA gels SILENTLY
-    returns NaN/inf for rank-deficient inputs (pytorch#117122), so we first
-    factorize R only (mode="r", no Q materialization), check its diagonal with
-    the same threshold _solve_qr uses, then run the fast gels solve.
+    when the system is underdetermined or rank deficient (core/dense_ls.py:
+    one factorization of [A y] and a bound on the condition number; CUDA gels
+    SILENTLY returns NaN/inf for rank-deficient inputs, pytorch#117122).
     """
     import torch
     A = np.asarray(A)                  # [FIX HOST-MEM] widened on the device
@@ -1448,7 +1461,7 @@ def _qr_solve_tensor(At, yt):
 
     def svd_fallback():
         # Reuse the uploaded inputs for rank-deficient/wide subsets.
-        U, S, Vh = torch.linalg.svd(At, full_matrices=False)
+        U, S, Vh = _dls()._svd(At)
         cutoff = max(m, n) * torch.finfo(torch.float64).eps * S.max()
         inv = torch.where(S > cutoff, S.reciprocal(), torch.zeros_like(S))
         return Vh.T @ (inv * (U.T @ yt))
@@ -1456,27 +1469,12 @@ def _qr_solve_tensor(At, yt):
     if m < n:
         return svd_fallback()          # underdetermined -> min-norm SVD
     try:
-        _R = torch.linalg.qr(At, mode="r")
-        # mode="r" returns only R, but the container differs across torch
-        # versions (named tuple with .R, or a plain (R,) tuple).
-        R = _R.R if hasattr(_R, "R") else (_R[-1] if isinstance(_R, tuple) else _R)
-        diag = R.diagonal().abs()
-        if diag.numel() == 0:
-            return svd_fallback()
-        dmax = float(diag.max().item())
-        if dmax == 0.0:
-            return svd_fallback()
-        tol = torch.finfo(torch.float64).eps * max(m, n) * dmax
-        if float(diag.min().item()) <= tol:
-            return svd_fallback()      # rank deficient -> SVD
-        coef = torch.linalg.lstsq(At, yt, driver="gels").solution
+        coef = _dls().qr_lstsq(At, yt, force=True)
     except (torch.cuda.OutOfMemoryError, MemoryError):
         raise
     except Exception:
-        return svd_fallback()
-    if not bool(torch.isfinite(coef).all()):
-        return svd_fallback()
-    return coef
+        coef = None
+    return svd_fallback() if coef is None else coef
 
 
 def ridge_solve(A, y, alpha):
@@ -2165,8 +2163,8 @@ class GpuLassoCV(object):
 class GpuRidgeCV(object):
     """Ridge CV over an alpha grid via grouped K-fold CV (closed form, GPU).
 
-    [FIX P46/P47] grouped CV -- one torch SVD per fold -- instead of the old
-    leave-one-out GCV. LOO leaks the other 3N-1 rows of the same configuration
+    [FIX P46/P47] grouped CV -- one eigendecomposition per fold, refined
+    (core/dense_ls.py), SVD as fallback -- instead of the old leave-one-out GCV. LOO leaks the other 3N-1 rows of the same configuration
     into training and biases alpha* toward 0. The Optimizer pre-scales A and y
     by sqrt(weights) for weighted ridge, so fit() takes no sample_weight.
     """
@@ -2227,15 +2225,8 @@ class GpuRidgeCV(object):
 
         def _fold_cpu(k):
             tr, va = splits[k]
-            U, S, Vh = np.linalg.svd(np.asarray(A64[tr], dtype=np.float64),
-                                     full_matrices=False)
-            Uty = U.T @ y64[tr]
-            AvV = np.asarray(A64[va], dtype=np.float64) @ Vh.T
-            col = np.empty(len(alphas), dtype=np.float64)
-            for j, a in enumerate(alphas):
-                pred = AvV @ ((S / (S * S + float(a))) * Uty)
-                col[j] = float(((pred - y64[va]) ** 2).mean())
-            return col
+            return _dls().ridge_cv_errors(np.asarray(A64[tr], dtype=np.float64), y64[tr],
+                                        np.asarray(A64[va], dtype=np.float64), y64[va], alphas)
 
         def _fold(k, dev):
             tr, va = splits[k]
@@ -2252,16 +2243,7 @@ class GpuRidgeCV(object):
                     yt = torch.as_tensor(y64[tr], device=d)
                     Avat = torch.as_tensor(A64[va], device=d).to(torch.float64)
                     yvat = torch.as_tensor(y64[va], device=d)
-                    U, S, Vh = torch.linalg.svd(At, full_matrices=False)
-                    del At
-                    Uty = U.T @ yt
-                    del U
-                    AvV = Avat @ Vh.T         # A_va @ V  (Vh = V^H; real -> V^T)
-                    col = np.empty(len(alphas), dtype=np.float64)
-                    for j, a in enumerate(alphas):
-                        pred = AvV @ ((S / (S * S + float(a))) * Uty)
-                        col[j] = float(((pred - yvat) ** 2).mean().item())
-                    return col
+                    return _dls().ridge_cv_errors(At, yt, Avat, yvat, alphas)
             except torch.cuda.OutOfMemoryError as exc:
                 torch.cuda.empty_cache()
                 if gpu_mode_required() or os.environ.get("PHEASY_GPU_FALLBACK", "0").lower() not in ("1", "true", "yes", "on"):
@@ -2311,14 +2293,12 @@ class GpuRidgeCV(object):
         # final refit at the selected alpha (closed form, full data, device())
         At = _to_torch(A64, torch.float64)
         yt = _to_torch(y64, torch.float64).reshape(-1)
-        U, S, Vh = torch.linalg.svd(At, full_matrices=False)
-        Uty = U.T @ yt
-        self.coef_ = _to_numpy(Vh.T @ ((S / (S * S + self.alpha_)) * Uty),
-                               np.float64)
+        coef, how = _dls().ridge_fit(At, yt, self.alpha_)
+        self.coef_ = _to_numpy(coef, np.float64)
         self.intercept_ = 0.0
         self.mse_path_ = mse_path
         self.regularized_solver_info_ = {
-            "solver": "GPU Ridge SVD", "backend": "gpu_dense",
+            "solver": "GPU Ridge " + how, "backend": "gpu_dense",
             "device": str(device()), "dtype": "float64",
             "stage": "regularized_refit_before_metrics"
         }

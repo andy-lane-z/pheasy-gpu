@@ -54,7 +54,7 @@ unless `PHEASY_ALLOW_UNACCEPTED_FIT=1` is set.
 
 | flag | method |
 |---|---|
-| `OLS` | ordinary least squares (LSMR / SVD) |
+| `OLS` | ordinary least squares (LSMR / QR, SVD if rank deficient) |
 | `LASSO` | L1 with cross-validated alpha, then debias refit |
 | `ALASSO` | adaptive LASSO (Zou 2006) |
 | `RFE-OLS` (alias `RFE`) | recursive feature elimination, OLS base; feature count by grouped CV + 1-SE |

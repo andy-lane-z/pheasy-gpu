@@ -93,14 +93,17 @@ Run everything on the clusters, never on a workstation. Keep the pheasy-gpu sett
 
 R11 decides whether the paper can claim a speedup on small dense problems at all, and it may well
 not. On synthetic data of the same size (4,536 × 3,678, float64), the CPU path of pheasy-gpu takes
-7.2 s for OLS and 19 s for RFE-OLS on 4 idle cores; the GPU times of Fig 2a are 23.1 s and 172 s.
-With those 4 cores already busy, the same OLS takes 59 s. If R11 confirms this, Fig 2a should show
+1.1 s for OLS, 16 s for RIDGE and 19 s for RFE-OLS on 4 idle cores (OLS 6 to 7 s and RIDGE 64 s with
+the SVD). With those 4 cores already busy, the SVD-based OLS took 59 s. If R11 confirms this, Fig 2a should show
 where the GPU starts to win, not a speedup at this size.
 
-GPU part measured so far (RTX 3090, median of three, spread below 4 %): OLS 23.1 s, RIDGE 135.2 s,
-RFE-OLS 18.5 s. RIDGE was 23.3 s when it needed one SVD; grouped cross-validation now needs six (five
-folds and the refit). RFE-OLS was 172 s before the per-fold Gram engine. LASSO, ALASSO and all CPU
-times are still missing. Compare a CPU and a GPU row only if penalty, nonzeros and RMSE agree.
+**Repeat the GPU part.** OLS and RIDGE no longer use the SVD on either device (`GPU.md`, "Dense OLS
+and RIDGE do not use the SVD"), and the debias refit of LASSO and ALASSO changed with them. Measured
+before that change (RTX 3090, median of three, spread below 4 %): OLS 23.1 s, RIDGE 135.2 s (six SVDs:
+five folds and the refit), RFE-OLS 18.5 s (172 s before the per-fold Gram engine). To show the effect
+of the new solver, run OLS and RIDGE once more with `PHEASY_DENSE_LSTSQ=svd`. CPU and GPU rows must
+come from the same commit; the LSTSQ row stays NumPy's SVD as an outside reference. Also repeat the
+agreement checks behind Fig 2c, which were made with the SVD. Compare a CPU and a GPU row only if penalty, nonzeros and RMSE agree.
 
 **Dataset for the MTP systems.** Unpaired random displacements of 0.03 Å are not usable for a
 joint FC2 + FC3 fit of a molecular crystal. The fourth-order force (about 5 meV/Å) has the same

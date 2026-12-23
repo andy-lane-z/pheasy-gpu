@@ -477,11 +477,11 @@ into both variables. No new remote deployment is implied by these examples.
 
 | Method | CPU (scipy/sklearn) | GPU (torch/cuSOLVER) |
 |---|---|---|
-| OLS | `scipy.linalg.lstsq` (gelsd SVD) | `torch.linalg.svd` + rcond solve |
-| RIDGE | grouped K-fold CV (closed form) / operator LSMR | dense grouped SVD CV; opt-in TwoLevel/operator augmented CGLS |
+| OLS | QR of `[A y]` (LAPACK), `gelsd` SVD as fallback | the same with `torch.linalg.qr`, SVD as fallback |
+| RIDGE | grouped K-fold CV, one eigendecomposition per fold / operator LSMR | the same on the GPU; opt-in TwoLevel/operator augmented CGLS |
 | LASSO | `sklearn.LassoCV` (coordinate descent) | Gram-based FISTA (GPU by default) |
 | ALASSO | ridge pilot + `LassoCV` on scaled cols | ridge pilot + FISTA with per-column weights |
-| RFE | `scipy.linalg.lstsq` per subset | dense: rank-checked QR + `gels` per subset, SVD fallback; outer CV/orchestration remains CPU |
+| RFE | `scipy.linalg.lstsq` per subset | dense: per-fold Gram engine, else QR per subset with SVD fallback; outer CV/orchestration remains CPU |
 | SM loading | `sm_prime @ NS` (sparse) on CPU | `torch.sparse.mm` on GPU (**holdout_eval only**) |
 | TwoLevelSM | two sparse matvecs on CPU | `PHEASY_GPU_SM=1`: matvec split across GPUs; opt-in resident OLS/Ridge/LASSO/ALASSO use CUDA CGLS/FISTA without densifying |
 
@@ -500,13 +500,34 @@ coef (debias off) agrees to ~3.5e-4 / 5.9e-6. Set
 sklearn coordinate-descent path when you want bit-identical LASSO against the
 original pheasy.
 
+**Dense OLS and RIDGE do not use the SVD** (`core/dense_ls.py`, same algorithm on
+CPU and GPU). One FP64 SVD of a 4536 x 3678 matrix took 23 s on an RTX 3090, and
+grouped RIDGE needed six of them.
+
+* *Least squares* (OLS, debias refits, `qr_solve`): Householder QR of `[A y]`
+  without Q, one triangular solve. The solution is used only if
+  `||R||_F ||R^-1||_F`, an upper bound of the condition number, stays ten times
+  below the rank cutoff of `gelsd`, and if it satisfies the normal equations to
+  1e-10. Everything else (rank deficient, underdetermined, nearly singular)
+  goes to the SVD as before and keeps the minimum-norm solution.
+* *RIDGE CV*: one symmetric eigendecomposition of `A_tr^T A_tr` per fold (of
+  `A_tr A_tr^T` if the fold is wide) gives all penalties. The Gram matrix squares
+  the condition number, so the solutions are refined against `A_tr` until the
+  correction is below 1e-12; above 1e-8 the fold uses the SVD. The final fit is a
+  QR of `[A y; sqrt(alpha) I 0]`.
+* `results["dense_factorizations"]` counts what a fit really used, for example
+  `{"qr": 1, "eigh": 5, "svd": 0}` for 5-fold RIDGE. `PHEASY_DENSE_LSTSQ=svd`
+  restores the SVD for both methods on both devices.
+
+CPU, 4 cores, synthetic 4536 x 3678 float64: OLS 6.3 s -> 1.1 s, RIDGE (20
+penalties, 5 folds) 63.9 s -> 16.4 s; the OLS coefficients agree to 2e-13. The GPU
+has not been timed yet. Tests: `dev/test_dense_ls.py`.
+
 **Dense RFE uses QR for the per-subset solves**, not the SVD. QR is
 backward-stable for the full-rank subsets; a historical 3090 measurement reported
-~50x faster than the FP64 SVD, but this is not a current benchmark. `qr_solve` factorizes R only (`mode="r"`, no Q materialization),
-checks its diagonal (the same threshold as `_solve_qr`), falls back to the SVD
-for rank-deficient or wide subsets, then runs the fast cuSOLVER `gels` solve;
-CUDA `gels` silently returns NaN/inf on rank-deficient inputs, so the earlier
-try/except fallback never fired. Verified `qr_solve` vs
+~50x faster than the FP64 SVD, but this is not a current benchmark. `qr_solve` is the solver above: R only, no Q, SVD for rank-deficient or wide
+subsets. It does not call cuSOLVER `gels`, which silently returns NaN/inf on
+rank-deficient inputs. Verified `qr_solve` vs
 `numpy.linalg.lstsq` to ~5e-15 (full rank).
 
 **`RFE-OLS-TSQR` (alias `RFE-TSQR`) has a GPU dense subset-solve path.** Its dense
@@ -1429,6 +1450,8 @@ the end-to-end holdout drops from hours to minutes.
 > grouped splits as LASSO/ALASSO/RFE. The ~1700 s / ~16 s figures above were
 > measured with the old GCV (one SVD); grouped CV costs K SVDs per fit, so
 > re-measure before quoting RIDGE timing.
+>
+> The OLS and RIDGE rows also predate the QR / eigendecomposition solvers.
 
 Verified numerics (GPU vs CPU):
 * `lstsq` vs `numpy.linalg.lstsq`: ~1e-15
@@ -1479,7 +1502,7 @@ Peak GPU memory by operation:
 |---|---|
 | SM load (`sm_prime @ NS`, CSR sparse.mm) | ~2.3 GB |
 | dense SM tensor (float64) | 0.75 GB |
-| OLS / RIDGE SVD (`U`, `S`, `Vh` + workspace) | ~3.2 GB |
+| OLS / RIDGE SVD (`U`, `S`, `Vh` + workspace; now the fallback) | ~3.2 GB |
 | RFE / TSQR QR (rank-check + `gels` + workspace) | ~2.4 GB (re-measure) |
 | LASSO / ALASSO FISTA (per-fold Gram + A_va copies) | ~0.5-1.5 GB (see note) |
 
@@ -1519,7 +1542,7 @@ PHEASY_USE_GPU=0 python holdout_eval.py <data_dir> --methods OLS LASSO --n-confi
 diff <(grep -E "OLS|LASSO" gpu.out) <(grep -E "OLS|LASSO" cpu.out)
 ```
 
-OLS should match to ~1e-8 (identical SVD). LASSO/ALASSO match to ~1e-9..1e-7 in
+OLS should match to ~1e-8 (same algorithm). LASSO/ALASSO match to ~1e-9..1e-7 in
 the sparse regime (nnz < 60%), degrading to ~1e-6 as nnz -> 100%. That is the
 joint relaxation of the two solvers' stopping criteria in the near-OLS regime,
 not a GPU-specific limit.  NOTE (verified by reading the defaults, not by a GPU
@@ -1587,8 +1610,8 @@ through CGLS/LSMR or the GPU Gram are not affected.
   GPU acceleration (OLS/LASSO/ALASSO/RIDGE, and dense RFE subset solves); RFE
   orchestration/postprocessing and optional debias remain CPU.
 * `torch.linalg.lstsq` on CUDA only exposes `driver="gels"`, so `lstsq()` here
-  reimplements the SVD (gelsd) solve with `torch.linalg.svd` -- numerically
-  equivalent to scipy, at a small constant-factor cost.
+  uses QR for full-rank systems and reimplements the SVD (gelsd) solve with
+  `torch.linalg.svd` for the rest.
 * FP64 throughput on a consumer 3090 is ~1/64 of FP32. The 10-60x dense-fit
   comparison is historical and workload-specific, not a current benchmark or a
   guarantee for grouped Ridge/RFE end-to-end pipelines.

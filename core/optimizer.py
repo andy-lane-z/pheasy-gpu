@@ -27,6 +27,7 @@ import scipy.sparse as sp
 from scipy import linalg as spla
 from scipy.sparse.linalg import LinearOperator, lsmr as _lsmr
 
+from . import dense_ls as _dls
 from . import safe_blas as _sb
 from sklearn.linear_model import LassoCV, Ridge, RidgeCV
 from sklearn.metrics import (
@@ -1942,7 +1943,8 @@ def _lasso_backend(A):
 
 
 def _solve_lstsq(A, y, driver="gelsd"):
-    """Ordinary least squares: SVD for dense/small, LSQR for sparse/huge."""
+    """Ordinary least squares: QR or SVD for dense/small (core/dense_ls.py),
+    LSQR for sparse/huge."""
     if _is_linear_operator(A):
         return _solve_sparse_lsqr(A, y)
     if _gpu_dense(A):
@@ -1951,6 +1953,11 @@ def _solve_lstsq(A, y, driver="gelsd"):
         return _solve_sparse_lsqr(A, y)
     y64 = np.asarray(y, dtype=np.float64).ravel()
     if driver == "gelsd":
+        if isinstance(A, np.ndarray) or sp.issparse(A):
+            coef = _dls.qr_lstsq(A, y64)
+            if coef is not None:
+                return coef
+        _dls.count("svd")
         coef = _gelsd_owned_copy(A, y64)
         if coef is not None:
             return coef
@@ -8595,9 +8602,13 @@ class Optimizer(object):
             pass
         if _gb_mod is not None and self._use_gpu is not None:
             _gb_mod.set_gpu_mode(bool(self._use_gpu))
+        _done = dict(_dls.COUNTS)
         try:
             return self._fit_impl(A, F, weights)
         finally:
+            # which dense factorizations this fit really used (core/dense_ls.py)
+            self._results["dense_factorizations"] = {
+                k: v - _done[k] for k, v in _dls.COUNTS.items()}
             if _gb_mod is not None and _have_prev:
                 _gb_mod.set_gpu_mode(_prev_mode)
 
@@ -9150,7 +9161,8 @@ class Optimizer(object):
                     self._results["postfit_backend"] = "cpu_metrics"
             else:
                 # [FIX P46] dense ridge CV: grouped CV (NOT leave-one-out GCV),
-                # closed-form via one economic SVD per fold. The old
+                # closed-form via one eigendecomposition per fold
+                # (core/dense_ls.py; SVD as fallback). The old
                 # RidgeCV(cv=None) / GpuRidgeCV ran LOO GCV, which ignored --cv
                 # and PHEASY_CV_GROUP_SIZE and leaked the other 3N-1 rows of the
                 # same configuration into training (biasing alpha* toward 0).
@@ -9173,7 +9185,7 @@ class Optimizer(object):
                 elif _gpu_dense(A_fit):
                     # [FIX P47] weighted ridge == unweighted ridge on
                     # sqrt(weights)-scaled rows; scale on the host, then grouped
-                    # CV on the GPU (one torch SVD per fold).
+                    # CV on the GPU.
                     # Reuse A_dense (already densified just above) instead of a
                     # second _to_dense_f64() copy; the *sw scaling allocates a
                     # fresh array, so the caller's A_fit is never mutated.
@@ -9204,16 +9216,11 @@ class Optimizer(object):
                     # paths agree and downstream can read per-fold RMSE.
                     mse_path = np.zeros((len(alphas), len(splits)), dtype=np.float64)
                     for k, (tr, va) in enumerate(splits):
-                        U, s, Vt = np.linalg.svd(A_dense[tr], full_matrices=False)
-                        Uty = U.T @ y_dense[tr]
-                        AvV = A_dense[va] @ Vt.T
-                        for j, a in enumerate(alphas):
-                            pred = AvV @ ((s / (s ** 2 + a)) * Uty)
-                            mse_path[j, k] = float(np.mean((pred - y_dense[va]) ** 2))
+                        mse_path[:, k] = _dls.ridge_cv_errors(
+                            A_dense[tr], y_dense[tr], A_dense[va], y_dense[va], alphas)
                     best_alpha = float(alphas[int(np.argmin(mse_path.mean(axis=1)))])
                     # final refit at the selected alpha (closed form, full data)
-                    U, s, Vt = np.linalg.svd(A_dense, full_matrices=False)
-                    coef = Vt.T @ ((s / (s ** 2 + best_alpha)) * (U.T @ y_dense))
+                    coef, _how = _dls.ridge_fit(A_dense, y_dense, best_alpha)
                     self._model = _OLSModel(coef, alpha=best_alpha)
                     self._results["alpha"] = best_alpha
                     self._results["mse_path"] = mse_path

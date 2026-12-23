@@ -125,6 +125,7 @@ def cmd_child(a):
         t = time.perf_counter()
         if method == "LSTSQ":
             coef, backend, alpha = np.linalg.lstsq(A, y, rcond=None)[0], "numpy.linalg.lstsq", None
+            dense = None
         else:
             kw = dict(nalpha=20, cv=5, tol=1e-6, max_iter=20000, alpha_auto=True, decades=4.0,
                       rand_seed=0, standardize=True)
@@ -134,13 +135,13 @@ def cmd_child(a):
             with contextlib.redirect_stdout(io.StringIO()):
                 o.fit(X, y)
             coef, backend = o.results["coef"], str(o.results.get("execution_backend"))
-            alpha = o.results.get("alpha")
+            alpha, dense = o.results.get("alpha"), o.results.get("dense_factorizations")
             if gpu and "cpu" in backend:
                 raise RuntimeError("asked for the GPU, ran on " + backend)
         dt = time.perf_counter() - t
         coef = np.asarray(coef, dtype=np.float64).ravel()
         r = y - A @ coef
-        return {"seconds": round(dt, 3), "backend": backend,
+        return {"seconds": round(dt, 3), "backend": backend, "dense_factorizations": dense,
                 "alpha": None if alpha is None else float(alpha), "nnz": int(np.count_nonzero(coef)),
                 "rmse": float(np.sqrt(np.mean(r * r)))}
 
@@ -208,12 +209,14 @@ def cmd_run(a):
                        "clean": max(before, after) <= a.busy_limit,
                        "backend": recs[-1]["backend"] if recs else None,
                        "alpha": recs[-1]["alpha"] if recs else None,
+                       "dense_factorizations": recs[-1]["dense_factorizations"] if recs else None,
                        "nnz": recs[-1]["nnz"] if recs else None, "rmse": recs[-1]["rmse"] if recs else None}
                 if p.returncode and not stopped:
                     row["error"] = err.strip().splitlines()[-1] if err.strip() else "exit %s" % p.returncode
                 report["runs"].append(row)
-                print("%-9s %-8s %3dx%-3d median %-9s times %s alpha %s nnz %s rmse %s backend %s%s%s" % (
+                print("%-9s %-8s %3dx%-3d median %-9s times %s alpha %s nnz %s rmse %s backend %s %s%s%s" % (
                     case, method, w, t, row["median_s"], times, row["alpha"], row["nnz"], row["rmse"], row["backend"],
+                    " ".join("%s=%d" % kv for kv in (row["dense_factorizations"] or {}).items() if kv[1]),
                     "" if row["clean"] else "  [HOST BUSY]", "  ERROR " + row["error"] if "error" in row else
                     ("  [STOPPED AT CAP]" if stopped else "")), flush=True)
                 json.dump(report, open(a.out, "w"), indent=1)

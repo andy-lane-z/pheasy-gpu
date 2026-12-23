@@ -4,6 +4,13 @@
 for the authors, to be deleted before submission. All figures are rebuilt from
 `figures/` (see `figures/README.md`).
 
+## Fifth pass: new dense solvers
+
+* OLS and RIDGE use QR and one eigendecomposition per fold instead of SVDs, on the CPU and on the GPU.
+  The sentence on the dense solvers in the "Table 1 maps…" paragraph now describes this.
+* Outdated until R11 is repeated: the GPU times of OLS, RIDGE, LASSO, ALASSO and RFE-OLS in the text,
+  Table 2 and Fig 2a, and the 10⁻¹⁵ agreement values of Fig 2c.
+
 ## Fourth pass: the CPU speedups are withdrawn
 
 * **Withdrawn numbers.** 42–69× (dense regime), 44× / 32× (against 16 workers), 55×, > 56×,
