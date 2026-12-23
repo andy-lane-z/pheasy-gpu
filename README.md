@@ -60,9 +60,12 @@ unless `PHEASY_ALLOW_UNACCEPTED_FIT=1` is set.
 | `RFE-OLS` (alias `RFE`) | recursive feature elimination, OLS base; feature count by grouped CV + 1-SE |
 | `RFE-OLS-TSQR` | the same elimination with a Q-less tall-skinny QR base solver; feature count by AIC (`PHEASY_TSQR_CRITERION=aic\|bic\|cv`) |
 | `RIDGE` | L2 with cross-validated alpha |
+| `ARDR` | automatic relevance determination (sparse Bayesian); needs the p x p Gram matrix |
 
-By default the sparse methods (LASSO, ALASSO, RFE-OLS, RFE-OLS-TSQR, ARDR,
-RVM) act on the anharmonic block only (`PHEASY_HARM_DENSE` unset, or `=1`;
+`RVM` was removed (it ran on the CPU only); commit 252d5cc is the last one that has it.
+
+By default the sparse methods (LASSO, ALASSO, RFE-OLS, RFE-OLS-TSQR,
+ARDR) act on the anharmonic block only (`PHEASY_HARM_DENSE` unset, or `=1`;
 `HARM_DENSE=true` in `pheasy_fit.sh`): the harmonic (FC2) columns carry no L1
 penalty / a flat prior / are never eliminated, and are refitted jointly.
 Pruning FC2 removes the weak interlayer / inter-cage couplings first, and those
@@ -144,11 +147,11 @@ biases alpha*/ridge toward 0.
 | `PHEASY_RESIDENT_JACOBI` | `1` | Jacobi-scaled resident FISTA for unstandardized fits |
 | `PHEASY_RIDGE_ALPHA_AUTO` | `1` | RIDGE grid also spans `[lambda_max*10^-PHEASY_RIDGE_DECADES, lambda_max]` of A^T A |
 | `PHEASY_RIDGE_DECADES` / `_PER_DECADE` / `_NMAX` | `8` / `2.5` / `40` | RIDGE auto-grid span / density / cap |
-| `PHEASY_ARD_STD` | `unit_variance` | ARDR/RVM `--std` convention (`unit_norm` = legacy) |
-| `PHEASY_ARD_YSTD` | `1` | ARDR/RVM `--std` also scales the forces to unit std, as trainstation does (`0` = old, unit-dependent pruning) |
-| `PHEASY_ARDR_THRESHOLDS` / `PHEASY_RVM_THRESHOLDS` | `1e4,3e4,...,1e8,1e12` | pruning thresholds lambda_t searched by grouped CV (per-fold Grams; 1e12 = no threshold pruning) |
-| `PHEASY_ARDR_THRESHOLD` / `PHEASY_RVM_THRESHOLD` | unset | one fixed lambda_t: no CV (the old behaviour with `1e4`) |
-| `PHEASY_ARDR_CV` / `PHEASY_RVM_CV` | `1` | `0` = no lambda_t CV, use `PHEASY_*_THRESHOLD` (default `1e4`) |
+| `PHEASY_ARD_STD` | `unit_variance` | ARDR `--std` convention (`unit_norm` = legacy) |
+| `PHEASY_ARD_YSTD` | `1` | ARDR `--std` also scales the forces to unit std, as trainstation does (`0` = old, unit-dependent pruning) |
+| `PHEASY_ARDR_THRESHOLDS` | `1e4,3e4,...,1e8,1e12` | pruning thresholds lambda_t searched by grouped CV (per-fold Grams; 1e12 = no threshold pruning) |
+| `PHEASY_ARDR_THRESHOLD` | unset | one fixed lambda_t: no CV (the old behaviour with `1e4`) |
+| `PHEASY_ARDR_CV` | `1` | `0` = no lambda_t CV, use `PHEASY_ARDR_THRESHOLD` (default `1e4`) |
 | `PHEASY_RFE_JACOBI` | `1` for operators | Jacobi-preconditioned RFE subset solves |
 | `PHEASY_RFE_GRAM_GB` | `min(16, free/4)` | host budget of the exact per-fold Gram RFE engine (`0` = off) |
 | `PHEASY_RFE_GRAM_DEVICE` | `auto` | where that engine runs: `auto` = GPU for dense input when a GPU is enabled and the Grams fit, host otherwise; `gpu` = any input, error if it does not fit; `cpu` |
@@ -176,15 +179,14 @@ Other method fixes in the same change:
   whole spectrum of `A^T A` on a large fit, so every alpha returned OLS. With
   `--alpha_auto` the grid is widened to the spectrum, and a grid-edge alpha* is
   reported.
-* **ARDR/RVM:** `--std` scaled columns to unit L2 norm, which raises the
+* **ARDR:** `--std` scaled columns to unit L2 norm, which raises the
   absolute pruning threshold `lambda_t = 1e4` by a factor of n (the number of
-  rows), so large fits pruned almost nothing. They now use unit variance, as
+  rows), so large fits pruned almost nothing. It now uses unit variance, as
   in hiphive and Fransson et al. (2020).
 * **RFE:** Jacobi scaling is now on by default for matrix-free input.
-* **float32 operator input, all methods ([FIX GRAM-F64], [FIX EXACT-LS],
-  [FIX RVM-BETA]):** a large fit reaches the fitters as a float32 two-level
+* **float32 operator input, all methods ([FIX GRAM-F64], [FIX EXACT-LS]):** a large fit reaches the fitters as a float32 two-level
   operator whose matvec/rmatvec run in float32.
-  - The Gram builders (ARDR, RVM, the CPU FISTA LASSO/ALASSO Gram path) took
+  - The Gram builders (ARDR, the CPU FISTA LASSO/ALASSO Gram path) took
     `b = A^T y` -- and on the block route `G` itself -- from those float32
     products (1.9% coefficient error on a kappa~1e2 test); they are float64 now.
   - OLS, the RIDGE CV and the LASSO/ALASSO relaxed refit (debias) solved with
@@ -196,10 +198,6 @@ Other method fixes in the same change:
     solvers (they certify their tolerance); an explicit
     `PHEASY_GPU_RIDGE_RESIDENT=1` / `PHEASY_GPU_OLS_RESIDENT=1` /
     `PHEASY_GPU_TSQR=1` also keeps the requested solver.
-  - RVM: the noise precision is the evidence update `(N - sum gamma)/RSS`
-    (was `N/RSS`, which ignored the fitted parameters and kept too many basis
-    functions); `PHEASY_RVM_BETA` now really fixes beta; batch additions
-    (`PHEASY_RVM_ADD_BATCH>1`) use fresh statistics.
   - ARDR on dense input: `PHEASY_ARDR_MAX_ITER` default 300 -> 1000 (300 stopped
     sklearn's loop unconverged where the Gram loop converged).
 * **RFE / RFE-OLS-TSQR, exact CV ([FIX RFE-GRAM]):** on operator or sparse
@@ -261,7 +259,7 @@ Other method fixes in the same change:
   contract (unregularized unless `PHEASY_RFE_FINAL_RIDGE`); it used
   `PHEASY_RFE_RIDGE_ALPHA`, and the resident GPU refits did so until now, so a GPU and
   a CPU fit with a large ranking ridge delivered different coefficients.
-* **ARDR / RVM with `--std` ([FIX ARD-YSTD], [FIX RVM-CYCLE]):** the pruning
+* **ARDR with `--std` ([FIX ARD-YSTD]):** the pruning
   threshold lambda_t = 1e4 (hiphive / trainstation, Fransson et al. 2020) is
   defined with the columns AND the forces standardized; `--std` scaled only the
   columns, so the threshold sat in force units and pruned anything below
@@ -269,21 +267,16 @@ Other method fixes in the same change:
   of 1303 features at 17% relative error; MoS2: 7-8% against 0.26% for the
   other methods). The forces are now scaled to unit std for the fit and the
   coefficients scaled back, so the selection no longer depends on the units of
-  F. The fast RVM also stalled whenever a precision re-estimate (or an
-  addition) landed above `alpha_ceiling`: clamped back onto the ceiling it was
-  a no-op that kept winning the step until `max_steps` (26060 steps in each of
-  10 beta rounds, `converged=False`). Above the ceiling it is now the
-  alpha -> infinity limit, i.e. a deletion / no addition.
-* **ARDR / RVM pruning threshold by CV ([FIX ARD-CV]):** lambda_t is a
+  F.
+* **ARDR pruning threshold by CV ([FIX ARD-CV]):** lambda_t is a
   hyperparameter, not a constant: with both sides standardized, 1e4 prunes
   every coefficient that moves the forces by less than 1% of std(F), while
   force-constant fits resolve well below that. Unless one value is given
-  (`PHEASY_ARDR_THRESHOLD` / `PHEASY_RVM_THRESHOLD`), lambda_t is now chosen
+  (`PHEASY_ARDR_THRESHOLD`), lambda_t is now chosen
   by grouped CV over a grid, scored exactly from per-fold Grams (one streaming
   pass; needs (K+3) p^2 doubles within `PHEASY_EXACT_GRAM_GB`, otherwise one
-  threshold with a warning). ARDR runs one evidence fit per (threshold, fold);
-  for RVM the threshold is a post-step, so one fit per fold scores the whole
-  grid. A threshold grid also routes dense ARDR to the Gram evidence loop (the
+  threshold with a warning). ARDR runs one evidence fit per (threshold, fold).
+  A threshold grid also routes dense ARDR to the Gram evidence loop (the
   same iteration as sklearn's ARDRegression). The manifest records
   `threshold_lambda` and the per-threshold CV RMSE (`threshold_cv`).
 * **RFE-OLS / RFE-OLS-TSQR naming and selection ([RFE-OLS]):** `RFE-OLS` is the

@@ -9,7 +9,7 @@ color assignment:
     CPU reference         gray   -- recessive
     second CPU baseline   light gray
     kappa_P / kappa_C     blue / orange
-    eight fitting methods fixed categorical order (METHOD_COLORS)
+    seven fitting methods fixed categorical order (METHOD_COLORS)
 
 Figures are drawn at the width they occupy in the manuscript (6.5 in for a
 full-width figure) so the font sizes printed here are the sizes on paper.
@@ -53,7 +53,7 @@ SOFT_GREEN = "#e7f4ea"
 SOFT_ORANGE = "#fdeee6"
 
 METHODS = ["OLS", "RIDGE", "LASSO", "ALASSO", "RFE-OLS",
-           "RFE-OLS-TSQR", "ARDR", "RVM"]
+           "RFE-OLS-TSQR", "ARDR"]
 METHOD_COLORS = dict(zip(METHODS, [
     "#257de0",  # blue
     "#f47230",  # orange
@@ -62,10 +62,9 @@ METHOD_COLORS = dict(zip(METHODS, [
     "#ee7fac",  # magenta
     "#008a17",  # green
     "#6a4ce2",  # violet
-    "#ec4647",  # red
 ]))
 # secondary encoding so identity never rests on color alone
-METHOD_MARKERS = dict(zip(METHODS, ["o", "s", "^", "v", "D", "P", "X", "*"]))
+METHOD_MARKERS = dict(zip(METHODS, ["o", "s", "^", "v", "D", "P", "X"]))
 
 
 def _pick_font() -> str:

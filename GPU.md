@@ -1619,7 +1619,7 @@ the coefficients to 8e-15.
   the column-norm note above); before, each block copied every index of SM_prime.
 
 **Results produced by an exact path (`cpu_gram_exact`, `cpu_rfe_gram_exact`,
-host-Gram ARDR / fast RVM) with more than about 14000 columns before this change
+host-Gram ARDR) with more than about 14000 columns before this change
 should be recomputed** or checked against the operator residual. Fits that went
 through CGLS/LSMR or the GPU Gram are not affected.
 

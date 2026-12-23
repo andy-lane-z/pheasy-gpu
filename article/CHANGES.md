@@ -4,6 +4,18 @@
 for the authors, to be deleted before submission. All figures are rebuilt from
 `figures/` (see `figures/README.md`).
 
+## Sixth pass: RVM removed, copied MoS2 errors withdrawn
+
+* RVM is removed from pheasy-gpu (it ran on the CPU only and needs the full Gram matrix), so the paper
+  now counts seven methods, five of them new on the command line. Changed: abstract, introduction,
+  methods paragraph, MoS2 paragraph, summary, Table 3, Figs 1a and 3 and their captions, TOC graphic.
+* Withdrawn: "all methods fit the forces equally well", "equal force error" and the error curve of
+  Fig 3c. Six methods of the MoS2 benchmark share one identical `cutoff_scan.json`, so the errors were
+  copied. The κ values differ per method and stay; their spread is unchanged (7 % to 28 %).
+  Run R12 replaces the errors.
+* The large fit is no longer said to run with every method, or on one card: placeholders [N] cards
+  and [methods run at production size].
+
 ## Fifth pass: new dense solvers
 
 * OLS and RIDGE use QR and one eigendecomposition per fold instead of SVDs, on the CPU and on the GPU.
@@ -111,11 +123,8 @@ Main text about 2,800 words, Computational Methods 340, abstract 146 (limit 150)
 
 In AutoZT-benchmark `MoS2/pheasy-gpu_8methods`, six methods (OLS, RIDGE,
 LASSO, ALASSO, RFE-OLS, RFE-OLS-TSQR) report the same in-sample fit error, to
-all 16 digits, at every cutoff (`fit_manifest.json`, `metrics.re`). Their κ
-at 6.50 Å still ranges from 75.3 to 98.6 W m⁻¹ K⁻¹. Please confirm that each
-value was computed from that method's own coefficients. Two things depend on
-it: the statement that all eight methods fit the forces equally well, and the
-error curve in Fig 3c.
+all 16 digits, at every cutoff. Answer: their `cutoff_scan.json` files are byte-identical
+copies. See the sixth pass and run R12.
 
 ## Placeholders still open
 

@@ -101,7 +101,7 @@ text(cx[1], ya1 - 0.13, "pheasy-gpu fit engine", size=S.FONT_SIZE, weight="bold"
 # pheasy 0.0.2 exposes OLS and LASSO on its command line; the rest are added here
 for i, (s, c) in enumerate([("OLS \u00b7 LASSO   (pheasy command line)", S.TEXT2),
                             ("+ RIDGE \u00b7 ALASSO \u00b7 RFE-OLS", S.GPU_DARK),
-                            ("+ RFE-OLS-TSQR \u00b7 ARDR \u00b7 RVM", S.GPU_DARK),
+                            ("+ RFE-OLS-TSQR \u00b7 ARDR", S.GPU_DARK),
                             ("grouped CV \u00b7 debias \u00b7 acceptance gate", S.TEXT)]):
     text(cx[1], ya1 - 0.31 - 0.14 * i, s, size=S.SMALL - 0.5, color=c)
 text(cx[2], ya1 - 0.13, "the same output files", size=S.SMALL, weight="bold",

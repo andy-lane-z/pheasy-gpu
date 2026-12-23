@@ -312,15 +312,14 @@ class InputParser(argparse.ArgumentParser):
             action="store",
             default="OLS",
             type=str,
-            choices=["OLS", "LASSO", "ALASSO", "RFE", "RFE-OLS", "ARDR", "RVM",
+            choices=["OLS", "LASSO", "ALASSO", "RFE", "RFE-OLS", "ARDR",
                      "RFE-OLS-TSQR", "RIDGE"],
             help="Linear model for fitting force constants: "
                  "OLS (ordinary least squares), LASSO (L1 + CV alpha), "
                  "ALASSO (adaptive LASSO), RFE-OLS (recursive feature "
                  "elimination with an OLS base estimator, feature count by "
                  "grouped CV + 1-SE; RFE is an alias), ARDR (automatic "
-                 "relevance determination regression), RVM (fast "
-                 "marginal-likelihood sparse Bayesian regression), "
+                 "relevance determination regression), "
                  "RFE-OLS-TSQR (the same elimination with a tall-skinny QR "
                  "solver, feature count by AIC; PHEASY_TSQR_CRITERION=aic|bic|cv), "
                  "or RIDGE.",

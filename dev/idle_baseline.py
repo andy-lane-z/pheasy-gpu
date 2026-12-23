@@ -36,7 +36,7 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 GROUP = 567                                   # force components per MnIn2Se4 configuration
 CASES = {"dense": (8, "float64", ["LSTSQ", "OLS", "RIDGE", "LASSO", "LASSO-FISTA", "ALASSO", "ALASSO-FISTA",
-                                  "RFE-OLS"]),
+                                  "RFE-OLS", "RFE-OLS-TSQR", "ARDR"]),
          "iterative": (9, "float32", ["LASSO", "ALASSO"])}
 CV_METHODS = ("LASSO", "ALASSO", "RFE-OLS")   # only these can use worker processes
 MAX_SPREAD = 0.10                             # (max - min) / median of a row that may be quoted
@@ -337,11 +337,11 @@ def table(reports):
                 gname = {"LSTSQ": "OLS"}.get(method, method.replace("-FISTA", ""))
                 g = best.get((case, gname, "gpu"))
                 if dev == "cpu" and g:
-                    # LASSO solvers stop at a tolerance: the same penalty can end one nonzero apart
-                    tol_nnz, tol_rmse = (0.01, 1e-3) if "LASSO" in method else (0.0, 1e-6)
+                    # LASSO and ARDR stop at a tolerance: the same problem can end one nonzero apart
+                    tol_nnz, tol_rmse = (0.01, 1e-3) if "LASSO" in method or method == "ARDR" else (0.0, 1e-6)
                     same = b["bound"] or (abs(b["nnz"] - g["nnz"]) <= tol_nnz * g["nnz"]
                                           and abs(b["rmse"] - g["rmse"]) <= tol_rmse * g["rmse"]
-                                          and (method == "LSTSQ" or b["alpha"] == g["alpha"] or None not in (
+                                          and (method in ("LSTSQ", "ARDR") or b["alpha"] == g["alpha"] or None not in (
                                               b["alpha"], g["alpha"]) and abs(b["alpha"] - g["alpha"]) <= 1e-6 * abs(g["alpha"])))
                     note += ("  speedup of the GPU %s%.1fx" % ("> " if b["bound"] else "", b["median_s"] / g["median_s"])
                              + ("" if b["bound"] or tol_nnz == 0 else "  (nnz %s / %s, rmse differs by %.1e)" % (
@@ -403,6 +403,14 @@ def cmd_agree(a):
     out["RFE-OLS same support"] = bool(np.array_equal(np.asarray(g["coef"]) != 0, np.asarray(c["coef"]) != 0))
     out["RFE-OLS coefficients, GPU vs CPU"] = rel(g["coef"], c["coef"])
     out["RFE-OLS backends"] = [g["execution_backend"], c["execution_backend"]]
+    for m in ("RFE-OLS-TSQR", "ARDR"):
+        g, c = fit(m, True), fit(m, False)
+        same = np.asarray(g["coef"]) != 0
+        out[m + " nonzeros, GPU / CPU / in both"] = [int(same.sum()), int(np.count_nonzero(c["coef"])),
+                                                     int(np.sum(same & (np.asarray(c["coef"]) != 0)))]
+        out[m + " coefficients, GPU vs CPU"] = rel(g["coef"], c["coef"])
+        out[m + " forces, GPU vs CPU"] = rel(A @ g["coef"], A @ c["coef"])
+        out[m + " backends"] = [g["execution_backend"], c["execution_backend"]]
     print(json.dumps(out, indent=1))
     json.dump(out, open(a.out, "w"), indent=1)
 

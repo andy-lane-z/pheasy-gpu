@@ -860,7 +860,7 @@ def lasso_alpha_grid(lo, hi, nalpha):
 # By Frisch-Waugh-Lovell it is exactly the penalized fit of the anharmonic block
 # on the data with the harmonic columns projected out, followed by an OLS of the
 # harmonic block on the remaining residual.  Every method has to honour it in
-# its OWN mechanism: a zero L1 weight for FISTA, a fixed flat prior for ARD/RVM,
+# its OWN mechanism: a zero L1 weight for FISTA, a fixed flat prior for ARD,
 # a protected set for RFE -- a zero entry in penalty_weights alone is not
 # enough (alpha_max, ALASSO's weighted grid, sklearn backends, debias support,
 # the zero tolerance and the elimination loops all ignore it).
@@ -872,8 +872,7 @@ def lasso_alpha_grid(lo, hi, nalpha):
 # Spellings as Optimizer._fit_impl normalizes them (upper case, "_" -> "-").
 HARM_DENSE_DEFAULT_METHODS = frozenset((
     "LASSO", "ALASSO", "RFE", "RFECV", "RFE-OLS", "RFE-OLS-CV", "RFE-OLS-TSQR",
-    "RFE-TSQR", "ARDR", "ARD", "ARD-REGRESSION", "RVM", "FAST-RVM", "FASTRVM",
-    "RVM-FAST"))
+    "RFE-TSQR", "ARDR", "ARD", "ARD-REGRESSION"))
 
 
 def is_sparse_method(method):
@@ -2535,7 +2534,7 @@ def _compute_gram_blockwise(A, y, blk=None):
     # [FIX GRAM-F64] two-level input (bare or column-scaled): run the block
     # products through the float64-upcast factors.  The operator's own
     # matvec/rmatvec run in the factor dtype, so a float32 SM gave a Gram
-    # rounded to ~1e-6 per entry -- this is the route ARDR / RVM take on
+    # rounded to ~1e-6 per entry -- this is the route ARDR takes on
     # exactly the large systems (P over its budget).
     base = A if hasattr(A, "SM_prime") else getattr(A, "_twolevel_base", None)
     if base is not None and hasattr(base, "SM_prime"):
@@ -5371,20 +5370,19 @@ def _ardr_evidence_gram(G, b, yty, n_samples, y_var, threshold_lambda=1e4,
             _reason(converged, exhausted, bool(keep.any())), float(sse))
 
 
-# [FIX ARD-CV] default pruning-threshold grid searched by grouped CV for ARDR /
-# RVM when no threshold is given (in --std units: unit-variance columns, F/std(F)).
+# [FIX ARD-CV] default pruning-threshold grid searched by grouped CV for ARDR
+# when no threshold is given (in --std units: unit-variance columns, F/std(F)).
 # Measured on the 45-configuration / 1303-feature test set (grouped 5-fold CV):
 # 1e4 keeps 75 features at CV 8.1e-3, 1e5 166 at 2.9e-3, 3e5 247 at 1.6e-3,
 # >= 5e5 keeps all at 1.022e-3 (= OLS, 1.0215e-3); the unscaled default (raw
-# units, 1e4) kept 586 at 1.39e-3.  RVM (threshold = post-step after its own
-# evidence pruning): 1e4 7.5e-3 ... 1e7 1.07e-3, 1e8 1.022e-3 with 733 features.
+# units, 1e4) kept 586 at 1.39e-3.
 # Half decades (the optimum can sit between); 1e12 = alpha_ceiling = no
 # threshold pruning, the natural end of the grid.
 _ARD_LAMBDA_GRID = (1e4, 3e4, 1e5, 3e5, 1e6, 3e6, 1e7, 1e8, 1e12)
 
 
 def _ard_lambda_grid(prefix):
-    """Thresholds for ARDR (prefix "ARDR") / RVM ("RVM") and whether to CV them.
+    """Thresholds for ARDR (prefix "ARDR") and whether to CV them.
 
     PHEASY_<prefix>_THRESHOLDS="a,b,..." is searched by grouped CV;
     an explicit PHEASY_<prefix>_THRESHOLD (or PHEASY_<prefix>_CV=0) fixes one
@@ -5758,40 +5756,8 @@ class _ARDRModel:
         return pred
 
 
-class _RVMModel:
-    """Result holder for the fast marginal-likelihood RVM fit."""
-
-    def __init__(self, coef, active, alpha, beta, n_iter, n_features, rss,
-                 n_samples, converged):
-        self.coef_ = np.asarray(coef, dtype=np.float64)
-        self.intercept_ = 0.0
-        self.n_features_in_ = int(n_features)
-        self.n_iter_ = int(n_iter)
-        self.active_ = np.asarray(active, dtype=np.int64)
-        self.alpha_ = np.asarray(alpha, dtype=np.float64)
-        self.beta_ = float(beta)
-        self.cv_evaluated = False
-        self.mse_path_ = np.array(
-            [[max(float(rss), 0.0) / max(int(n_samples), 1)]], dtype=np.float64)
-        self.best_index_ = 0
-        self.best_rmse_cv_ = float(np.sqrt(self.mse_path_[0, 0]))
-        self.regularized_solver_info_ = {
-            "solver": "fast marginal-likelihood RVM (Tipping & Faul 2003)",
-            "backend": "cpu_gram_rvm",
-            "converged": bool(converged),
-            "stop_reason": "evidence_maximum" if converged else "step_limit",
-            "n_iter": int(n_iter),
-            "n_active": int(self.active_.size),
-            "beta": float(beta),
-            "cv_skipped": "gram_mode",
-        }
-
-    def predict(self, A):
-        return np.asarray(A @ self.coef_).ravel()
-
-
 def _ard_y_scale(F, standardization):
-    """[FIX ARD-YSTD] target scale for ARDR / RVM under unit-variance --std.
+    """[FIX ARD-YSTD] target scale for ARDR under unit-variance --std.
 
     hiphive / trainstation (where lambda_t = 1e4 comes from, Fransson et al.
     2020) standardize BOTH sides: columns to unit variance AND the target to
@@ -5810,7 +5776,7 @@ def _ard_y_scale(F, standardization):
 
 
 def _rescale_ard_model(model, s):
-    """Map an ARDR / RVM model fitted on y / s back to the units of y."""
+    """Map an ARDR model fitted on y / s back to the units of y."""
     if s == 1.0:
         return
     s2 = s * s
@@ -5820,9 +5786,9 @@ def _rescale_ard_model(model, s):
         model.mse_path_ = np.asarray(model.mse_path_, dtype=np.float64) * s2
     if np.isfinite(getattr(model, "best_rmse_cv_", float("nan"))):
         model.best_rmse_cv_ = float(model.best_rmse_cv_) * s
-    # precisions scale as 1/s^2 (ARDR: alpha_ noise, lambda_ per coefficient;
-    # RVM: alpha_ per coefficient, beta_ noise), covariances as s^2
-    for name in ("alpha_", "beta_", "lambda_"):
+    # precisions scale as 1/s^2 (alpha_ noise, lambda_ per coefficient),
+    # covariances as s^2
+    for name in ("alpha_", "lambda_"):
         v = getattr(model, name, None)
         if v is not None:
             setattr(model, name, float(v) / s2 if np.ndim(v) == 0
@@ -5830,8 +5796,6 @@ def _rescale_ard_model(model, s):
     if getattr(model, "sigma_", None) is not None:
         model.sigma_ = np.asarray(model.sigma_, dtype=np.float64) * s2
     info = getattr(model, "regularized_solver_info_", None)
-    if isinstance(info, dict) and "beta" in info:
-        info["beta"] = float(info["beta"]) / s2
     if isinstance(info, dict) and isinstance(info.get("threshold_cv"), dict):
         info["threshold_cv"] = {t: float(v) * s for t, v in info["threshold_cv"].items()}
 
@@ -8561,7 +8525,7 @@ class Optimizer(object):
     ):
         """unpenalized ([HARM_DENSE]): bool mask or index list of columns that
         are never penalized, shrunk or eliminated by the sparse methods (LASSO,
-        ALASSO, ARDR, RVM, RFE, RFE-OLS-TSQR).  run_pheasy sets it to the
+        ALASSO, ARDR, RFE, RFE-OLS-TSQR).  run_pheasy sets it to the
         harmonic block when PHEASY_HARM_DENSE=1.  OLS is unaffected; RIDGE
         still shrinks every column (it does not sparsify)."""
         self._unpenalized = unpenalized
@@ -8847,8 +8811,6 @@ class Optimizer(object):
             method = "RFE"
         elif method in ("ARD", "ARD-REGRESSION"):
             method = "ARDR"
-        elif method in ("FAST-RVM", "FASTRVM", "RVM-FAST"):
-            method = "RVM"
         elif method == "RFECV":
             method = "RFE"
 
@@ -8903,12 +8865,12 @@ class Optimizer(object):
         # penalized methods; coefficients are un-scaled after fitting.
         col_scale = None
         A_fit = A
-        if self._standardize and method in ("LASSO", "ALASSO", "RIDGE", "ARDR", "RVM") and not (resident_lasso and method in ("LASSO", "ALASSO")):
+        if self._standardize and method in ("LASSO", "ALASSO", "RIDGE", "ARDR") and not (resident_lasso and method in ("LASSO", "ALASSO")):
             col_scale = _col_norms(A)
             col_scale = np.where(col_scale < 1e-30, 1.0, col_scale)
-            if method in ("ARDR", "RVM") and os.environ.get(
+            if method == "ARDR" and os.environ.get(
                     "PHEASY_ARD_STD", "unit_variance").strip().lower() != "unit_norm":
-                # [FIX ARD-STD] ARD/RVM prune on an ABSOLUTE precision threshold
+                # [FIX ARD-STD] ARD prunes on an ABSOLUTE precision threshold
                 # (lambda_t = 1e4, Fransson et al. 2020 / hiphive), defined for
                 # UNIT-VARIANCE columns (StandardScaler).  Unit L2 norm makes every
                 # standardized coefficient sqrt(n) larger, i.e. the threshold
@@ -9004,7 +8966,7 @@ class Optimizer(object):
                 threshold_lambda=_thr_fallback,
                 thresholds=_thresholds,
                 cv=self._cv,
-                # [FIX RVM-BETA] same default as the Gram evidence loop (which
+                # same default as the Gram evidence loop (which
                 # used max(300, 1000)): 300 stopped the sklearn path unconverged
                 # (stop_reason=iteration_limit) where the Gram path converged at 589
                 max_iter=int(os.environ.get("PHEASY_ARDR_MAX_ITER", "1000")),
@@ -9018,114 +8980,6 @@ class Optimizer(object):
             self._model.report_scale = _ys
             self._model.fit(A_fit, F64 / _ys, sample_weight=weights)
             _rescale_ard_model(self._model, _ys)
-            coef = self._model.coef_
-        elif method == "RVM":
-            from .fast_rvm import fast_rvm as _fast_rvm
-            import time as _t
-            _rvm_budget = float(os.environ.get(
-                "PHEASY_ARDR_GRAM_MAX_GB", os.environ.get("PHEASY_GRAM_MAX_GB", "4")))
-            print("[RVM] building the design Gram (matrix-free; budget %.1f GB)..."
-                  % _rvm_budget, flush=True)
-            _t0 = _t.time()
-            # [FIX ARD-YSTD] standardize the target as well (see _ard_y_scale)
-            _ys = _ard_y_scale(F64, self._results.get("ard_standardization"))
-            if _ys != 1.0:
-                self._results["ard_y_scale"] = _ys
-            F_rvm = F64 / _ys
-            # [FIX ARD-CV] lambda_t by grouped CV unless one value is given; the
-            # per-fold Grams then also give the full Gram (their sum)
-            _rvm_thr, _rvm_thr_fb = _ard_lambda_grid("RVM")
-            _folds = None
-            if len(_rvm_thr) > 1:
-                _folds, _why = _gram_cv_folds(A_fit, F_rvm, self._cv, self._rand_seed,
-                                              self._group_size, "RVM")
-                if _folds is None:
-                    _rvm_thr = [_rvm_thr_fb]
-                    warnings.warn("RVM lambda_t CV unavailable (%s); using lambda_t = %.4g"
-                                  % (_why, _rvm_thr_fb), RuntimeWarning, stacklevel=2)
-            if _folds is not None:
-                G_rvm = _folds[0][0].copy()
-                for _Gk in _folds[0][1:]:
-                    G_rvm += _Gk
-                b_rvm = _folds[1].sum(axis=0)
-                _rvm_how = "per-fold dsyrk"
-            else:
-                G_rvm, b_rvm, _rvm_how = _build_gram_matrix(A_fit, F_rvm, budget_gb=_rvm_budget)
-            print("[RVM] design Gram %dx%d (%.2f GB, %s) in %.1fs"
-                  % (G_rvm.shape[0], G_rvm.shape[1], G_rvm.nbytes / 1e9, _rvm_how,
-                     _t.time() - _t0), flush=True)
-            _rvm_beta_env = os.environ.get("PHEASY_RVM_BETA")
-            _rvm_beta = float(_rvm_beta_env) if _rvm_beta_env not in (None, "") else None
-            _rvm_max_steps = os.environ.get("PHEASY_RVM_MAX_STEPS")
-            _rvm_kw = dict(
-                beta=None if _rvm_beta is None else _rvm_beta * _ys * _ys,
-                beta_iters=int(os.environ.get("PHEASY_RVM_BETA_ITERS", "10")),
-                tol=float(os.environ.get("PHEASY_RVM_TOL", "1e-6")),
-                max_steps=int(_rvm_max_steps) if _rvm_max_steps else None,
-                add_batch=int(os.environ.get("PHEASY_RVM_ADD_BATCH", "1")),
-                free=free,
-                alpha_free=float(os.environ.get("PHEASY_RVM_FREE_ALPHA", "0")))
-            # [FIX ARD-CV] the pruning threshold is a post-step of the evidence
-            # fit: one fit per fold scores the whole lambda_t grid
-            _rvm_cv = None
-            if _folds is not None:
-                from .fast_rvm import _prune_and_refit as _rvm_prune
-                Gs_r, bs_r, yys_r, nks_r, splits_r = _folds
-                _free_idx = (np.flatnonzero(np.asarray(free, dtype=bool))
-                             if free is not None else None)
-                _rvm_cv = np.full((len(_rvm_thr), len(splits_r)), np.nan)
-                _t_cv0 = _t.time()
-                for k, (tr, _va) in enumerate(splits_r):
-                    Gtr = G_rvm - Gs_r[k]
-                    btr = b_rvm - bs_r[k]
-                    rk = _fast_rvm(Gtr, btr, float(F_rvm @ F_rvm) - float(yys_r[k]),
-                                   F_rvm.shape[0] - int(nks_r[k]),
-                                   y_var=float(np.var(F_rvm[tr])), prune_threshold=0,
-                                   verbose=False, **_rvm_kw)
-                    for j, t in enumerate(_rvm_thr):
-                        c = _rvm_prune(Gtr, btr, rk["active"], rk["alpha"], rk["beta"],
-                                       float(t), free_idx=_free_idx)[0]
-                        _rvm_cv[j, k] = max(float(yys_r[k]) - 2.0 * float(c @ bs_r[k])
-                                            + float(c @ (Gs_r[k] @ c)), 0.0) / max(int(nks_r[k]), 1)
-                    del Gtr
-                _best_r = int(np.argmin(_rvm_cv.mean(axis=1)))
-                for j, t in enumerate(_rvm_thr):
-                    print("[RVM] lambda_t=%-8.3g CV_RMSE=%.6e%s"
-                          % (t, np.sqrt(_rvm_cv[j].mean()) * _ys,
-                             "  <- selected" if j == _best_r else ""), flush=True)
-                print("[RVM] lambda_t CV: %d folds in %.1fs"
-                      % (len(splits_r), _t.time() - _t_cv0), flush=True)
-                _rvm_thr_grid = list(_rvm_thr)
-                _rvm_thr = [float(_rvm_thr[_best_r])]
-                del Gs_r
-            _res = _fast_rvm(
-                G_rvm, b_rvm, float(F_rvm @ F_rvm), F_rvm.shape[0],
-                y_var=float(np.var(F_rvm)),
-                prune_threshold=float(_rvm_thr[0]),
-                verbose=os.environ.get("PHEASY_RVM_VERBOSE", "1").lower()
-                in ("1", "true", "yes", "on"),
-                **_rvm_kw)
-            _c_rvm = np.asarray(_res["coef"], dtype=np.float64)
-            _rss_rvm = (float(F_rvm @ F_rvm) - 2.0 * float(_c_rvm @ b_rvm)
-                        + float(_c_rvm @ (G_rvm @ _c_rvm)))
-            self._model = _RVMModel(_c_rvm, _res["active"], _res["alpha"],
-                                    _res["beta"], _res["n_steps"], A.shape[1],
-                                    _rss_rvm, F64.shape[0], _res["converged"])
-            self._model.threshold_ = float(_rvm_thr[0])
-            self._model.regularized_solver_info_["threshold_lambda"] = float(_rvm_thr[0])
-            if _rvm_cv is not None:
-                # [FIX ARD-CV] grouped CV over lambda_t (scaled units here;
-                # _rescale_ard_model maps it back to the units of F)
-                self._model.mse_path_ = _rvm_cv
-                self._model.best_index_ = _best_r
-                self._model.best_rmse_cv_ = float(np.sqrt(_rvm_cv[_best_r].mean()))
-                self._model.cv_evaluated = True
-                self._model.regularized_solver_info_.pop("cv_skipped", None)
-                self._model.regularized_solver_info_["threshold_cv"] = {
-                    "%.3g" % t: float(np.sqrt(_rvm_cv[j].mean()))
-                    for j, t in enumerate(_rvm_thr_grid)}
-            _rescale_ard_model(self._model, _ys)
-            self._results["rvm_gram"] = _rvm_how
             coef = self._model.coef_
         elif method == "RFE":
             self._model = PheasyRFECV(
@@ -9448,7 +9302,7 @@ class Optimizer(object):
         else:
             raise ValueError(
                 "Unknown linear model for fitting force constants: {} ".format(self._method)
-                + "(expected OLS, LASSO, ALASSO, RVM, ARDR, RFE, RFE-OLS, RFE-OLS-TSQR, RIDGE)")
+                + "(expected OLS, LASSO, ALASSO, ARDR, RFE, RFE-OLS, RFE-OLS-TSQR, RIDGE)")
 
         coef = np.asarray(coef, dtype=np.float64)
 
@@ -9693,26 +9547,6 @@ class Optimizer(object):
                 self._results["regularized_solver_info"] = dict(_ardr_info)
                 self._results["execution_backend"] = str(
                     _ardr_info.get("backend", "cpu_dense_ardr"))
-                self._results["postfit_backend"] = "cpu_metrics"
-        elif method == "RVM":
-            self._results["n_iter"] = int(getattr(self._model, "n_iter_", 0))
-            self._results["alpha"] = float(getattr(self._model, "beta_", 0.0))
-            self._results["rvm_beta"] = float(getattr(self._model, "beta_", float("nan")))
-            self._results["rvm_active"] = int(len(getattr(self._model, "active_", [])))
-            _mse = np.asarray(self._model.mse_path_, dtype=np.float64)
-            self._metrics["mse_path"] = _mse[0]
-            self._metrics["mse_path_mean"] = float(np.mean(_mse[0]))
-            self._metrics["rmse_path"] = np.sqrt(_mse[0])
-            self._metrics["rmse_path_mean"] = float(getattr(
-                self._model, "best_rmse_cv_", np.sqrt(self._metrics["mse_path_mean"])))
-            self._metrics["n_features"] = self._model.n_features_in_
-            self._metrics["n_featrues"] = self._metrics["n_features"]
-            self._results["cv_evaluated"] = False
-            _rvm_info = getattr(self._model, "regularized_solver_info_", None)
-            if _rvm_info:
-                self._results["regularized_solver_info"] = dict(_rvm_info)
-                self._results["execution_backend"] = str(
-                    _rvm_info.get("backend", "cpu_gram_rvm"))
                 self._results["postfit_backend"] = "cpu_metrics"
         elif method == "RIDGE":
             # _ridge_solver_info is written by BOTH iterative branches of

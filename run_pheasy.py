@@ -1321,17 +1321,15 @@ class WorkFlow(object):
                                   flush=True)
                     else:
                         _lasso_twolevel = False
-                    # [ARDR-GRAM / RVM-GRAM] ARDR and the fast RVM consume a
-                    # matrix-free TwoLevelSM: their updates only need X^T X and
+                    # [ARDR-GRAM] ARDR consumes a matrix-free
+                    # TwoLevelSM: its updates only need X^T X and
                     # X^T y, which optimizer._build_gram_matrix builds from
                     # SM_prime and NS. Without this the CLI materializes
                     # sm_dense.npy and defeats the point on a large system.
                     _model_name = settings.MODEL.upper()
-                    _is_gram = _model_name in ('ARDR', 'RVM')
+                    _is_gram = _model_name == 'ARDR'
                     _gram_twolevel = (
-                        _os_p.environ.get('PHEASY_ARDR_TWOLEVEL','1').lower() in ('1','true','yes')
-                        if _model_name == 'ARDR' else
-                        _os_p.environ.get('PHEASY_RVM_TWOLEVEL','1').lower() in ('1','true','yes'))
+                        _os_p.environ.get('PHEASY_ARDR_TWOLEVEL','1').lower() in ('1','true','yes'))
                     _twolevel = ((_is_ols and _ols_twolevel)
                                  or ((_is_rfe or _is_rfe_tsqr) and _rfe_twolevel)
                                  or (_is_lasso_family and _lasso_twolevel)
@@ -1693,12 +1691,6 @@ class WorkFlow(object):
                     "Regression (ARDR; sklearn ARDRegression evidence loop, lambda_t %s)."
                     % (os.environ.get("PHEASY_ARDR_THRESHOLD")
                        or "chosen by grouped CV"))
-            elif settings.MODEL.upper() == "RVM":
-                logger.info(
-                    "Fitting force constants via the fast marginal-likelihood RVM "
-                    "(Tipping & Faul 2003; active-set, no p x p factorization, "
-                    "lambda_t %s)." % (os.environ.get("PHEASY_RVM_THRESHOLD")
-                                       or "chosen by grouped CV"))
             elif settings.MODEL.upper() in ("RFE-OLS-TSQR", "RFE_TSQR", "RFE-TSQR"):
                 logger.info(
                     "Fitting force constants via strict OLS + RFE "
@@ -1712,7 +1704,7 @@ class WorkFlow(object):
             else:
                 _msg = (
                     "Unknown linear model for fitting force constants: {!r}. "
-                    "Expected one of OLS, LASSO, ALASSO, RVM, ARDR, RFE, RFE-OLS, "
+                    "Expected one of OLS, LASSO, ALASSO, ARDR, RFE, RFE-OLS, "
                     "RFE-OLS-TSQR, RIDGE."
                 ).format(settings.MODEL)
                 logger.error(_msg)
@@ -1920,20 +1912,6 @@ class WorkFlow(object):
                     "in-sample (Gram mode, no CV)" if _cv_skip else "best CV",
                     fit_metrics["rmse_path_mean"]))
                 logger.info("- selected features: {} of {} (zero-precision pruned)".format(
-                    int(np.count_nonzero(fit_results["coef"])),
-                    fit_results["coef"].shape[0]))
-            elif settings.MODEL.upper() == "RVM":
-                logger.info("- fast RVM converged after {} active-set steps.".format(
-                    fit_results.get("n_iter")))
-                logger.info("- noise precision beta: {}".format(
-                    fit_results.get("rvm_beta")))
-                _rvm_info = fit_results.get("regularized_solver_info") or {}
-                logger.info("- pruning threshold lambda_t: {}".format(
-                    _rvm_info.get("threshold_lambda")))
-                logger.info("- {} RMSE: {} eV/A".format(
-                    "in-sample (Gram mode, no CV)" if _rvm_info.get("cv_skipped") else "best CV",
-                    fit_metrics["rmse_path_mean"]))
-                logger.info("- selected features: {} of {} (evidence-pruned)".format(
                     int(np.count_nonzero(fit_results["coef"])),
                     fit_results["coef"].shape[0]))
             elif settings.MODEL.upper() == "RIDGE":

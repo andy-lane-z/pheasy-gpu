@@ -35,13 +35,15 @@ The application has to show the three contributions of the paper, in this order:
    8·n·(pc + p) bytes. Pentacene has only one symmetry operation besides the identity
    (inversion), and its 576-atom supercell gives n = 1,728 rows per configuration. Both
    should push the dense arrays far past any ordinary node, while pheasy-gpu fits the problem
-   on one 24 GiB card.
+   on a few 24 GiB cards.
 2. **Speed at production size.** The earlier small-problem speedups are withdrawn (R11), so this
    comparison carries the speed claim. Mg4C60 had no CPU timing for its production fits, so no
    speedup could be claimed. Pentacene needs a CPU time for every method, measured on an
    idle node.
-3. **Methods.** All eight methods run at production size and are carried through to κ. Six
-   of them are not offered on the pheasy 0.0.2 command line.
+3. **Methods.** Seven methods, five of them not offered on the pheasy 0.0.2 command line. They are
+   compared on MoS2 (R12). At production size only the matrix-free methods whose cost is affordable
+   are run: cross-validation repeats the solve for every penalty and fold (about 100 solves for
+   RIDGE), and ARDR needs the p × p Gram matrix. OLS comes first; its wall time decides the rest.
 
 Pentacene also connects the paper to phono3py-gpu. phono3py-gpu took the published structure
 and FC2 of Legenstein et al. and rebuilt FC3 with the same MTP; it then found that κC is
@@ -80,13 +82,14 @@ Run everything on the clusters, never on a workstation. Keep the pheasy-gpu sett
 |---|---|---|---|
 | R0 | Build the 2 × 2 × 2 supercell. Draw random-displacement configurations of 0.01 Å in mirrored pairs (u and −u; see the note below the table) for N_conf = 50, 100, 200, 300 and, if affordable, 400. Compute forces with the MTP of ref 25 | `dataset_disps.npy`, `dataset_forces.npy`, amplitude, MTP version | P57 |
 | R1 | Run `pheasy -s -c -d` once at the production size and cutoffs. From the log, record n (rows), pc (columns of SM′), p (free parameters) and the nonzeros of SM′ and NS | the four sizes | `fig4…/data/system.csv`; `memory.csv` rows of kind `upstream` (8·n·pc, 8·n·p) and `dense` (4·n·p, 8·p²) |
-| R2 | Fit with all eight methods at every N_conf on one RTX 3090, with `PHEASY_GPU_MODE=required`. At production size, do one warm-up and three timed runs. Sample device memory every 200 ms with `nvidia-smi` | `fit_manifest.json` per fit, wall times, peak device memory | `fit_times.csv` (device = gpu), `memory.csv` (kind = gpu), Table 2 |
+| R2 | Fit with OLS, and with the other matrix-free methods if the OLS time allows, at every N_conf on RTX 3090 cards, with `PHEASY_GPU_MODE=required`. At production size, do one warm-up and three timed runs. Sample device memory every 200 ms with `nvidia-smi` | `fit_manifest.json` per fit, wall times, peak device memory | `fit_times.csv` (device = gpu), `memory.csv` (kind = gpu), Table 2 |
 | R3 | CPU baseline at production size: same methods and settings, on an idle node with pinned cores. Record the core count and thread settings and take the median of three runs. Stop a run after a fixed cap (for example 24 h) and record it as completed = 0 | wall times | `fit_times.csv` (device = cpu), Table 2, Fig 4b |
-| R4 | Grouped holdout for every method at production size: train on the first two thirds of the configurations, test on the rest | held-out relative force error, nonzero share | `holdout.csv`, Fig 4c |
+| R4 | Grouped holdout for every method that was run at production size: train on the first two thirds of the configurations, test on the rest | held-out relative force error, nonzero share | `holdout.csv`, Fig 4c |
 | R5 | Run pheasy 0.0.2 (from PyPI) on the same inputs with `-l OLS`, under `/usr/bin/time -v`. Give it a memory limit through the scheduler so that it cannot take down the node | peak resident memory and how it stopped | `memory.csv` (kind = upstream, measured = 1, note), P42 |
-| R6 | Wigner κ (`phono3py --wigner` or phono3py-gpu) at 300 K on a 9 × 9 × 7 mesh without isotope scattering, from the FC2/FC3 of every method at production size. Add the reference κ: finite-difference FC3 from the same MTP, and the published values. Also write the mode-resolved κP and κC of the production fit | κ tensors, `kappa-*.hdf5` | `fig5…/data/kappa_methods.csv`, `cumulative.csv`, Table 3, Fig 5a, Fig 5c |
+| R6 | Wigner κ (`phono3py --wigner` or phono3py-gpu) at 300 K on a 9 × 9 × 7 mesh without isotope scattering, from the FC2/FC3 of every method that was run at production size. Add the reference κ: finite-difference FC3 from the same MTP, and the published values. Also write the mode-resolved κP and κC of the production fit | κ tensors, `kappa-*.hdf5` | `fig5…/data/kappa_methods.csv`, `cumulative.csv`, Table 3, Fig 5a, Fig 5c |
 | R7 | Wigner κ of the production method at every N_conf | κP, κC | `kappa_vs_nconf.csv`, Fig 5b |
 | R8 (optional) | A fit large enough to need two cards, for example a larger FC3 cutoff. Record per-card memory with balanced and with even splits, matrix–vector time on one and on four shards, and the bandwidth one card achieves | memory per card, timings | Table 1, P25, P28, P43, P53 |
+| R12 | Repeat the MoS2 method screen (Fig 3): seven methods × five FC3 cutoffs (2nd to 6th neighbour: 3.54, 4.49, 5.24, 5.86, 6.50 Å; AutoZT `fit-fc-thermal` S3_sweep) on the existing 36 configurations, each with its own `fit_manifest.json` (`metrics.re`, number of nonzero coefficients). In the archived benchmark six methods share one identical `cutoff_scan.json`, so their force errors are not their own. First report the displacement amplitude and whether the configurations come in mirrored pairs (u, −u) | force error, nonzeros and κ per method and cutoff | `fig3…/data/mos2_scan.csv`, Fig 3c, abstract, MoS2 paragraph |
 | R9 (optional) | RIDGE cross-validation in float32 on the GPU and in float64 on the CPU, same grid | selected penalty, fold-error path | P38 |
 | R10 (optional) | The R2 production fits on an A100 or A800 | wall times | P53 |
 | R11 | CPU baseline for the MnIn2Se4 fits of Figs 2a and 2b with `dev/idle_baseline.py`, on a node allocated exclusively. The script pins cores, tries several process × thread layouts, takes the median of three runs, refuses a busy host and also times a plain NumPy `lstsq`. Run it with the same code version on the GPU | `cpu.json`, `gpu.json` | `fig2…/data/dense_timings.csv`, `fig2…/data/iterative_timings.csv`, `fig1…/data/key_numbers.csv`, `toc_graphic/data/toc_numbers.csv`, Tables 1 and 2, abstract, introduction, summary |
@@ -147,7 +150,7 @@ against N_conf and check it on a coarse mesh before any production mesh.
 ## Running it with AutoZT
 
 * **Fits (R2–R4).** The `fit-fc-thermal` skill fits a displacement/force dataset with pheasy
-  and all eight methods (`FIT_ENGINE=pheasy`). A hand-assembled dataset under
+  and all seven methods (`FIT_ENGINE=pheasy`). A hand-assembled dataset under
   `<material>/step4_disp` is picked up automatically. Its `S2_kappa` step solves the
   three-phonon BTE.
 * **Forces (R0).** No AutoZT skill evaluates an MTP. The MLFF skills (`kl-mlff-gpu` and its

@@ -29,7 +29,7 @@ from core import optimizer as opt               # noqa: E402
 from core.utilities import manifest_value       # noqa: E402
 from structure import symmetry as sym           # noqa: E402
 
-SPARSE = ("LASSO", "ALASSO", "RFE-OLS", "RFE-OLS-TSQR", "ARDR", "RVM")
+SPARSE = ("LASSO", "ALASSO", "RFE-OLS", "RFE-OLS-TSQR", "ARDR")
 
 
 def _env_without_harm_dense():

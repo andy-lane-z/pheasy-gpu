@@ -2,7 +2,7 @@
 """TOC graphic (3.25 x 1.75 in): two headline advantages of pheasy-gpu.
 
 left : LASSO fit time, CPU vs one GPU (MnIn2Se4); DATA PENDING while the CPU value is empty
-right: fitting methods on the command line, pheasy 0.0.2 (2) vs pheasy-gpu (8)
+right: fitting methods on the command line, pheasy 0.0.2 (2) vs pheasy-gpu (7)
 
 Reads ./data/toc_numbers.csv; writes toc_graphic.{pdf,png}.
 """
@@ -29,7 +29,7 @@ def val(p, i):
 fig = plt.figure(figsize=S.TOC_SIZE)
 fig.text(0.04, 0.93, "pheasy-gpu", fontsize=10, fontweight="bold", color=S.GPU_DARK,
          ha="left", va="top")
-fig.text(0.96, 0.93, "force constants for large cells\non one consumer GPU", fontsize=6,
+fig.text(0.96, 0.93, "force constants for large cells\non consumer GPUs", fontsize=6,
          color=S.TEXT2, ha="right", va="top", linespacing=1.05)
 
 # ---------------------------------------------------------------- time
