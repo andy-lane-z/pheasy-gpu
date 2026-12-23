@@ -267,26 +267,24 @@ def cmd_run(a):
 # ------------------------------------------------------------------ compare
 def table(reports):
     """Fastest quotable layout per case, method and device; speedups where the fits agree."""
-    best = {}
+    rows_of = {}
     for rep in reports:
         for r in rep["runs"]:
-            t, key = r["times_s"], (r["case"], r["method"], rep["device"])
-            if not r["clean"] or "error" in r:
+            t = r["times_s"]
+            if not r["clean"] or "error" in r or not (t or r["stopped_at_cap"]):
                 continue
-            old = best.get(key)
-            if t:
-                spread = (max(t) - min(t)) / r["median_s"]
-                new = dict(r, spread=spread, ok=spread <= MAX_SPREAD, bound=False, cpu=rep["machine"]["cpu"])
-            elif r["stopped_at_cap"]:          # not one fit finished: a lower bound
-                new = dict(r, spread=0.0, ok=True, bound=r["warmup_s"] is None, cpu=rep["machine"]["cpu"],
-                           median_s=r["warmup_s"] or rep["cap_s"])
-            else:
-                continue
-            rank = lambda x: (not x["ok"], x["bound"], x["median_s"])
-            # several unfinished layouts: the longest wait is the strongest bound
-            if old is None or (old["bound"] and new["bound"] and new["median_s"] > old["median_s"]) or (
-                    not (old["bound"] and new["bound"]) and rank(new) < rank(old)):
-                best[key] = new
+            # no fit finished before the cap: a lower bound; only the warm-up did: that one time
+            secs = r["median_s"] if t else r["warmup_s"] or rep["cap_s"]
+            spread = (max(t) - min(t)) / secs if t else 0.0
+            rows_of.setdefault((r["case"], r["method"], rep["device"]), []).append(dict(
+                r, median_s=secs, spread=spread, ok=spread <= MAX_SPREAD, bound=not t and r["warmup_s"] is None))
+    best = {}
+    for key, rs in rows_of.items():
+        done = [r for r in rs if not r["bound"]]
+        b = min(done, key=lambda r: (not r["ok"], r["median_s"])) if done else None
+        # an unfinished layout could have been the fastest one as soon as its own cap had passed
+        open_ = min((r for r in rs if r["bound"]), key=lambda r: r["median_s"], default=None)
+        best[key] = open_ if b is None or (open_ and open_["median_s"] < b["median_s"]) else b
     rows = []
     for case in CASES:
         for method in CASES[case][2]:
