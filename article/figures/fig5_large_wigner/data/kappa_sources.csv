@@ -5,5 +5,5 @@
 # source : for a reference row, where the numbers come from; for a fit, the kappa file
 # Leave kappa_P, kappa_C and kappa empty until they are computed; the row is then drawn as DATA PENDING.
 label,kind,n_disp,kappa_P,kappa_C,kappa,source
-"pheasy-gpu, OLS",fit,200,,,,
+"pheasy-gpu, OLS",fit,200,0.1983,0.1088,0.3071,"100 mirrored pairs, FC3 cutoff 5.2 A, FC2 and FC3 of the fit, kappa-m9139.hdf5 without boundary scattering"
 "finite differences",reference,140022,0.3283,0.0900,0.4183,"Legenstein et al., npj Comput. Mater. 11, 29 (2025): Table 2 (displacements, mesh) and Supplementary Table 8"
