@@ -39,6 +39,39 @@ python article/figures/build_all.py fig4 fig5
 * **OLS only.** Cross-validation repeats the solve for every penalty and fold (about 100 solves for
   RIDGE), and ARDR needs the p × p Gram matrix. The methods are compared on MoS2 (R13).
 
+## Official pheasy
+
+The reference for every comparison is the official code and its paper: Lin, Han, Xu and Marzari,
+"First-principles phonon physics using the Pheasy code", npj Comput. Mater. 12, 343 (2026) (ref 12a).
+The paper benchmarks physics (Si, WS2, SrTiO3) and reports no fitting time or memory, so those have to
+be measured with the code itself.
+
+* **Two versions.** 0.0.2 is the only release on PyPI (OLS and LASSO; needs `numpy<2`). The development
+  version (`https://gitlab.com/cplin/pheasy`, commit `555e64a`, 23 December 2026, version 0.2.0 in
+  preparation) adds adaptive LASSO and faster null-space and sensing-matrix stages. It lists RIDGE and PINV
+  as options, but both stop with "Unknown linear model" in the fit. Both versions run on the CPU and hold SM′
+  and A as dense float64 arrays.
+* **Same answer.** MnIn2Se4 (`test/MnIn2Se4`, 189 atoms, 45 configurations, c3 = 5.2 Å, 1303 free parameters),
+  OLS, 4 CPU cores, no GPU. The relative norm of the difference between pheasy-gpu and either official version
+  is 1.8 × 10⁻⁹ for FC2 and 1.4 × 10⁻⁷ for FC3 (pheasy-gpu used its iterative solver); the two official
+  versions differ by 1.6 × 10⁻¹⁰ and 3.4 × 10⁻¹⁰. RMSE 9.454 × 10⁻⁴ eV/Å in all three.
+* **Time per stage** of the same case (seconds, one run each, a shared 4-core machine; for orientation only,
+  not for the paper):
+
+| Stage | official 0.0.2 | official development | pheasy-gpu on the CPU |
+|---|---|---|---|
+| `-s` cluster space | 12 | 11 | 19 |
+| `-c` null space | 24 | 31 | 6 |
+| `-d` sensing matrix | 250 (one thread) | 24 | 114 |
+| `-f` OLS fit | 47 (one thread) | 25 | 38 |
+
+  The development version builds the sensing matrix for all configurations in one batch and is about five
+  times faster than pheasy-gpu in that stage. Do not claim a faster sensing-matrix stage in the paper.
+  With `PHEASY_MATRIX_FREE=1` the stage is not needed.
+* **Running the development version on our inputs.** It reads `.npy` instead of `.pkl` matrices:
+  `--disp_file --disp_matrix_file disp_matrix.npy --force_matrix_file force_matrix.npy`; the other options are
+  the same.
+
 ## Runs
 
 Run everything on the clusters, never on a workstation. Keep data, cutoffs and tolerances identical
@@ -50,7 +83,7 @@ on GPU and CPU.
 | R2 | OLS fit with 100 mirrored pairs on **one** RTX 3090 without a sensing matrix: `PHEASY_MATRIX_FREE=1`, `PHEASY_GPU_MODE=required`, `PHEASY_GPU_DEVICES=0`. Run it twice, with `PHEASY_GPU_MF_CACHE_GB=auto` (time) and `=0` (smallest memory). Sample the memory of the card with `nvidia-smi`. Optional: the same fit with the stored matrix on four cards | `fit_manifest.json`, `[OLS GPU matrix-free]` line, wall time, peak memory | `fit_times.csv` (device = gpu), `memory.csv` (kind = gpu), Tables 1 and 2 |
 | R3 | The same fit on the CPU node with pinned cores, with the same matrix-free operator (`PHEASY_MATRIX_FREE=1`, `PHEASY_USE_GPU=0`) and once with the stored sparse matrix. The ratio GPU/CPU uses the matrix-free pair. CPU and GPU use different Krylov solvers (LSMR, CGLS): compare iterations, seconds per iteration, solve time, RMSE and force constants, and quote the core count with every ratio | `[OLS LSMR]` line, wall time, host memory | `fit_times.csv` (device = cpu), Table 2, Fig 4a |
 | R4 | Force error on configurations that no fit used: 20 new mirrored pairs (40 configurations) from another random seed, forces from the same MTP, predicted with the written `fc2.hdf5` and `fc3.hdf5`. No refit | relative force error per fit | `holdout.csv`, Fig 4b |
-| R5 | pheasy 0.0.2 (from PyPI) on the same inputs with `-l OLS`, under `/usr/bin/time -v`, with a memory limit through the scheduler so that it cannot take down the node | peak resident memory and how it stopped | `memory.csv` (kind = upstream, measured = 1, note), the memory paragraph |
+| R5 | The official pheasy on the same inputs with `-l OLS`, all four stages: the development version (commit `555e64a`) and, if time allows, 0.0.2 from PyPI, under `/usr/bin/time -v`, with a memory limit through the scheduler so that it cannot take down the node. See "Official pheasy" below | peak resident memory and how it stopped | `memory.csv` (kind = upstream, measured = 1, note), the memory paragraph |
 | R6 | Wigner κ at 300 K from the fitted FC2 and FC3: first 3 × 5 × 3 as a check, then 9 × 13 × 9. Also write the mode-resolved κP and κC | κ tensors, `kappa-*.hdf5` | `fig5…/data/kappa_sources.csv`, `cumulative.csv`, Table 3, Figs 5a and 5c |
 | R7 | The fit and κ with 200 and 400 pairs (not fewer than 100, see below), on one RTX 3090 with the settings of R2 (the memory hardly depends on the number of configurations). `cs.pkl`, the null-space files and their `.meta.json` files are the ones of the 100-pair fit; only `disp_matrix.pkl`, `force_matrix.pkl` and `--ndata` change, and only the `-f` stage runs | κP, κC, wall time, peak memory | `kappa_vs_nconf.csv`, `fit_times.csv`, `memory.csv`, `holdout.csv`, Figs 4a, 4b and 5b |
 | R11 | CPU baseline for the MnIn2Se4 fits of Figs 2a and 2b with `dev/idle_baseline.py`, on a node allocated exclusively. The script pins cores, tries several process × thread layouts, takes the median of three runs, refuses a busy host and also times a plain NumPy `lstsq`. Run it with the same code version on the GPU | `cpu.json`, `gpu.json` | `fig2…/data/dense_timings.csv`, `fig2…/data/iterative_timings.csv`, `fig1…/data/key_numbers.csv`, `toc_graphic/data/toc_numbers.csv`, Tables 1 and 2, abstract, introduction, summary |
@@ -130,7 +163,7 @@ The draft must change with these numbers: "every exact solve agrees with the CPU
 * **Wigner κ (R6, R7).** `fit-fc-thermal` S2_kappa does not expose a Wigner option. Run
   phono3py with `--wigner`, or phono3py-gpu, on the fitted `fc2.hdf5` and `fc3.hdf5` on a
   cluster.
-* **CPU baseline (R3) and pheasy 0.0.2 (R5).** These are timing and failure runs. They need
+* **CPU baseline (R3) and the official pheasy (R5).** These are timing and failure runs. They need
   an idle node and a memory limit, which belong in the submit script, not in the fit settings.
 
 ## After the runs
