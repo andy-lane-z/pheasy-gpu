@@ -1783,6 +1783,10 @@ class WorkFlow(object):
                             break
             except Exception:
                 pass
+            if settings.MODEL.upper() == "OLS":
+                # a fit cut off by a time limit continues when it is started again;
+                # PHEASY_OLS_CHECKPOINT=0 turns this off
+                os.environ.setdefault("PHEASY_OLS_CHECKPOINT", "ols_checkpoint.npz")
             optimizer.fit(SM, FM)
             fit_results = optimizer.results
             fit_metrics = optimizer.metrics
@@ -1831,6 +1835,7 @@ class WorkFlow(object):
             _code = {}
             for _cname, _cmod in (("optimizer", "pheasy_gpu.core.optimizer"),
                                   ("matrix_free", "pheasy_gpu.core.matrix_free"),
+                                  ("ols_checkpoint", "pheasy_gpu.core.ols_checkpoint"),
                                   ("run_pheasy", __name__)):
                 try:
                     import hashlib as _hl
@@ -2072,6 +2077,9 @@ class WorkFlow(object):
             if not _skip_fc and settings.MAX_ORDER > 3:
                 FC_model.write_force_constants(settings, self.CS_full, order=4)
                 logger.info("Writing fourth-order force constants into file.")
+
+            if fit_results.get("fit_accepted", True):
+                optimizer.discard_checkpoint()
 
             end_time_sub = datetime.datetime.now()
             time_cost = end_time_sub - start_time_sub

@@ -3633,9 +3633,14 @@ def _operator_norm_estimate(A, iters=10):
     return float(t.linalg.vector_norm(A.matvec(v)).item())
 
 
-def iterative_lstsq(A, y, atol=1e-8, btol=1e-8, maxiter=5000):
-    """Solve min_x ||A x-y|| with GPU-resident CGLS, returning NumPy coefficients."""
-    x, info = _iterative_lstsq_tensor(A, y, atol, btol, maxiter)
+def iterative_lstsq(A, y, atol=1e-8, btol=1e-8, maxiter=5000, checkpoint=None):
+    """Solve min_x ||A x-y|| with GPU-resident CGLS, returning NumPy coefficients.
+
+    checkpoint: an opened core.ols_checkpoint.Checkpoint; the solve continues from its
+    state and saves its own.
+    """
+    x, info = _iterative_lstsq_tensor(A, y, atol, btol, maxiter,
+                                      **({} if checkpoint is None else {"checkpoint": checkpoint}))
     return x.detach().cpu().numpy(), info
 
 
@@ -3713,7 +3718,8 @@ def _cgls_relative_floor(torch, dtype, norma, alpha=None):
     return min(eps * cond, _cgls_floor_cap(torch, dtype))
 
 
-def _iterative_lstsq_tensor(A, y, atol=1e-8, btol=1e-8, maxiter=5000, x0=None):
+def _iterative_lstsq_tensor(A, y, atol=1e-8, btol=1e-8, maxiter=5000, x0=None,
+                            checkpoint=None):
     """CGLS core returning CUDA coefficients and the same convergence diagnostics.
 
     Two things separate this from a textbook CGLS, and both are forced by the
@@ -3756,6 +3762,10 @@ def _iterative_lstsq_tensor(A, y, atol=1e-8, btol=1e-8, maxiter=5000, x0=None):
     if (not np.isfinite(atol) or not np.isfinite(btol) or atol < 0 or btol < 0
             or not np.isfinite(maxiter) or maxiter <= 0 or int(maxiter) != maxiter):
         raise ValueError("atol/btol must be finite nonnegative and maxiter a finite positive integer")
+    # [CHECKPOINT] an interrupted OLS solve: the recurrence is continued, not restarted
+    saved = checkpoint.resume("CGLS") if checkpoint is not None else None
+    if checkpoint is not None and x0 is None:
+        x0 = checkpoint.coefficients("CGLS")
     warm = None
     if x0 is not None:
         # A warm start is an optimization, never a contract: the alpha path hands
@@ -3772,17 +3782,25 @@ def _iterative_lstsq_tensor(A, y, atol=1e-8, btol=1e-8, maxiter=5000, x0=None):
                           "finite values, got %d"
                           % (A.shape[1], candidate.numel()),
                           RuntimeWarning, stacklevel=2)
-    x = warm.clone() if warm is not None else torch.zeros(A.shape[1], dtype=y.dtype, device=device)
-    # Every recurrence below is rebuilt from this residual, so a warm x must
-    # produce it exactly as the loop would on its own.
-    r = (y - A.matvec(x)) if warm is not None else y.clone()
-    s = A.rmatvec(r)
-    p = s.clone()
-    gamma = torch.dot(s, s)
     rhs_norm = torch.linalg.vector_norm(y).clamp_min(torch.finfo(y.dtype).tiny)
-    normal_norm = torch.linalg.vector_norm(s)
-    residual_norm = torch.linalg.vector_norm(r)
-    norma = A.norm_estimate() if hasattr(A, "norm_estimate") else _operator_norm_estimate(A)
+    if saved is None:
+        x = warm.clone() if warm is not None else torch.zeros(A.shape[1], dtype=y.dtype, device=device)
+        # Every recurrence below is rebuilt from this residual, so a warm x must
+        # produce it exactly as the loop would on its own.
+        r = (y - A.matvec(x)) if warm is not None else y.clone()
+        s = A.rmatvec(r)
+        p = s.clone()
+        gamma = torch.dot(s, s)
+        normal_norm = torch.linalg.vector_norm(s)
+        residual_norm = torch.linalg.vector_norm(r)
+        norma = A.norm_estimate() if hasattr(A, "norm_estimate") else _operator_norm_estimate(A)
+    else:
+        def _saved(name):
+            value = saved[name]
+            return None if value is None else torch.as_tensor(value, dtype=y.dtype, device=device)
+        x, r, p = _saved("x"), _saved("r"), _saved("p")
+        gamma, normal_norm, residual_norm = map(_saved, ("gamma", "normal_norm", "residual_norm"))
+        norma = saved["norma"]
     tol_floor = _cgls_relative_floor(torch, y.dtype, norma,
                                      getattr(A, "penalty_alpha", None))
     atol_eff = max(float(atol), tol_floor)
@@ -3815,8 +3833,9 @@ def _iterative_lstsq_tensor(A, y, atol=1e-8, btol=1e-8, maxiter=5000, x0=None):
         return bool((finite & bool(np.isfinite(norma)) & (residual_norm <= rhs_norm)
                     & ((normal_norm <= atol_eff * norma * residual_norm)
                        | (residual_norm <= btol_eff * rhs_norm + atol_eff * norma * normx))).item())
-    converged = meets_tolerance()
-    n_iter = 0
+    # a saved verdict was reached with the tolerances of that run
+    converged = meets_tolerance() and not (saved is not None and saved["honest_only"])
+    n_iter = start = 0 if saved is None else saved["itn"]
     stop_reason = "iteration_limit"
     honest_only = False        # the recurrence test has been caught lying
     next_verify = 0
@@ -3847,6 +3866,28 @@ def _iterative_lstsq_tensor(A, y, atol=1e-8, btol=1e-8, maxiter=5000, x0=None):
     probe_count = 0
     stall_floor = None         # best criterion an honest probe reached
     stall_iteration = None
+    if saved is not None:
+        honest_only, next_verify = saved["honest_only"], saved["next_verify"]
+        best_true, stalls = _saved("best_true"), saved["stalls"]
+        if saved["best_criterion"] is not None:
+            best_iterate = (saved["best_criterion"], _saved("best_x"), _saved("best_r"), _saved("best_n"))
+        probe_count, stall_floor = saved["probe_count"], saved["stall_floor"]
+        stall_iteration = saved["stall_iteration"]
+        if probe_count:
+            next_probe = saved["next_probe"]
+
+    def _state():
+        """Everything the top of an iteration needs (see core/ols_checkpoint.py)."""
+        number = lambda v: None if v is None else float(v)
+        best = best_iterate if best_iterate is not None else (None,) * 4
+        scalars = dict(
+            gamma=number(gamma), normal_norm=number(normal_norm), residual_norm=number(residual_norm),
+            norma=float(norma), honest_only=honest_only, next_verify=next_verify,
+            best_true=number(best_true), stalls=stalls, best_criterion=number(best[0]),
+            best_r=number(best[2]), best_n=number(best[3]), next_probe=next_probe,
+            probe_count=probe_count, stall_floor=number(stall_floor), stall_iteration=stall_iteration)
+        vectors = dict(x=x, r=r, p=p, **({} if best[1] is None else {"best_x": best[1]}))
+        return "CGLS", n_iter, scalars, {k: v.detach().cpu().numpy() for k, v in vectors.items()}
 
     def _record_honest(r_norm, n_norm):
         """Update the best-criterion bookkeeping from one honest measurement.
@@ -3875,12 +3916,14 @@ def _iterative_lstsq_tensor(A, y, atol=1e-8, btol=1e-8, maxiter=5000, x0=None):
     report_every = float(os.environ.get("PHEASY_PROGRESS_SECS", "600"))
     t_start = time.time()
     next_report = t_start + min(60.0, report_every) if report_every > 0 else float("inf")
-    for it in range(int(maxiter)):
-        if n_iter and time.time() >= next_report:
+    for it in range(start, int(maxiter)):
+        if n_iter > start and time.time() >= next_report:
             next_report = time.time() + report_every
             _spent = time.time() - t_start
             print("[GPU CGLS] iteration %d (limit %d), %.3f s/iteration, %.1f min elapsed"
-                  % (n_iter, int(maxiter), _spent / n_iter, _spent / 60), flush=True)
+                  % (n_iter, int(maxiter), _spent / (n_iter - start), _spent / 60), flush=True)
+        if checkpoint is not None and n_iter > start and checkpoint.due():
+            checkpoint.save(*_state())
         if not honest_only and not converged and it >= next_probe:
             # Periodic honest probe: the cheap recurrence test has not fired, so
             # nothing else in this loop measures the TRUE residual.  This is what
@@ -3998,6 +4041,10 @@ def _iterative_lstsq_tensor(A, y, atol=1e-8, btol=1e-8, maxiter=5000, x0=None):
         p = s_new + (gamma_new / gamma) * p
         s = s_new
         gamma = gamma_new
+    if checkpoint is not None and stop_reason in ("converged", "converged_on_true_residual",
+                                                  "iteration_limit"):
+        # the other endings keep the last regular save: x and r no longer belong together
+        checkpoint.save_last(*_state())
     # Certify the delivered coefficients, not only the recursively updated residual.
     recurrence_converged = bool(converged)
     true_r = y - A.matvec(x)

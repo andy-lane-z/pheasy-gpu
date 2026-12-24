@@ -184,6 +184,30 @@ counts asked for. For the naphthalene cell (200 configurations) a product and it
 thread and 1.6 s on four. CV folds that share one operator on a card take turns, so its transient buffers exist
 once.
 
+**Interrupted OLS fits (`PHEASY_OLS_CHECKPOINT`).** `run_pheasy -f -l OLS` writes the state of the iterative
+solve to `ols_checkpoint.npz` every 10 minutes. After a time limit or a crash, start the same command in the
+same directory: it continues from the last save, so at most 10 minutes are lost. The coefficients and the
+iteration count are those of an uninterrupted fit, bit for bit on the CPU, and within the reproducibility of
+the products on a card.
+
+* The file is small (about 6 MB for the naphthalene case) and is deleted once the force constants are on disk.
+  A fit shorter than the interval writes none.
+* It is used only for the problem it was written for: same forces, shape, precision, ridge and Jacobi setting,
+  and the same `A^T y`, which changes with the displacements, cutoffs and constraints. Otherwise the log says
+  what differs and the fit starts from the beginning. The number of threads or cards may change.
+* The tolerances and `PHEASY_OLS_MAXITER` may change too: a fit refused at its iteration limit keeps the file
+  and goes on with a larger limit.
+* The CPU runs LSMR and the cards CGLS. If the fit moves from one to the other, the new solver starts from the
+  coefficients reached so far and needs part of the iterations again.
+* `PHEASY_OLS_CHECKPOINT=0` turns it off, another value is the file name; `PHEASY_OLS_CHECKPOINT_SECS` (600) is
+  the interval. For timings, start without a file left by an interrupted run; `solver_info["resumed_from"]` in
+  `fit_manifest.json` and a log line tell when a fit was continued.
+* Scripts that call `Optimizer` have to set `PHEASY_OLS_CHECKPOINT`, and call `discard_checkpoint()` after
+  saving the results.
+
+Not covered: the other methods, and `--fix_fc2`, whose sparse matrix goes to SciPy's LSQR. The exact
+normal-equation solve of small problems has nothing to save. Test: `python -m unittest dev.test_ols_checkpoint`.
+
 CGLS stopping tests use `normar <= atol * norma * normr` or
 `normr <= btol * normb + atol * norma * normx`. `norma` is a deterministic
 10-step matrix-free spectral estimate of the effective operator, not SciPy's

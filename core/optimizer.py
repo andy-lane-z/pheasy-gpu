@@ -18,6 +18,7 @@ References:
   D. J. C. MacKay, "Bayesian interpolation", Neural Comput. 4 (1992) 415.
 """
 import contextlib
+import functools
 import os
 import time
 import warnings
@@ -28,6 +29,7 @@ from scipy import linalg as spla
 from scipy.sparse.linalg import LinearOperator, lsmr as _lsmr
 
 from . import dense_ls as _dls
+from . import ols_checkpoint as _ols_ckpt
 from . import safe_blas as _sb
 from sklearn.linear_model import LassoCV, Ridge, RidgeCV
 from sklearn.metrics import (
@@ -304,8 +306,9 @@ class _MatvecProgress(LinearOperator):
     iterations and then every PHEASY_PROGRESS_SECS seconds (default 600, 0 = off).
     """
 
-    def __init__(self, op, label, maxiter):
+    def __init__(self, op, label, maxiter, done=0):
         super().__init__(np.dtype(np.float64), op.shape)
+        self._done = done                       # iterations of an interrupted run
         self._op, self._label, self._maxiter = op, label, maxiter
         self._every = float(os.environ.get("PHEASY_PROGRESS_SECS", "600"))
         self._n, self._t0, self._last = 0, time.time(), None
@@ -321,7 +324,7 @@ class _MatvecProgress(LinearOperator):
                 self._last is None or now - self._last >= self._every):
             self._last = now
             print("[%s] iteration %d (limit %d), %.2f s/iteration, %.1f min elapsed"
-                  % (self._label, self._n, self._maxiter,
+                  % (self._label, self._n + self._done, self._maxiter,
                      (now - self._t0) / self._n, (now - self._t0) / 60), flush=True)
         return out
 
@@ -8603,6 +8606,9 @@ class Optimizer(object):
                       flush=True)
         else:
             _use_jacobi = _jacobi_env.lower() in ("1", "true", "yes")
+        # [CHECKPOINT] PHEASY_OLS_CHECKPOINT: a long solve saves its state and the same
+        # fit, started again, goes on from it (core/ols_checkpoint.py)
+        ckpt = self._ols_checkpoint = _ols_ckpt.Checkpoint.from_environment()
         if getattr(X, "matrix_free", False):
             # [MATRIX-FREE] the operator is evaluated from the displacements; on the
             # cards when the GPU is enabled, otherwise by the LSMR below.
@@ -8610,7 +8616,8 @@ class Optimizer(object):
             if _gb.enabled() and ridge <= 0:
                 try:
                     from .matrix_free import solve_ols_gpu
-                    coef, info = solve_ols_gpu(X, y, atol, btol, maxiter, jacobi=_use_jacobi)
+                    coef, info = solve_ols_gpu(X, y, atol, btol, maxiter, jacobi=_use_jacobi,
+                                               checkpoint=ckpt)
                     self._ols_lsmr_info = info
                     return coef
                 except Exception as exc:
@@ -8677,10 +8684,18 @@ class Optimizer(object):
                         gpu_op = _gb.GpuTwoLevelOperator(
                             base, device_ids=_dev_ids,
                             host_factors=_gb.twolevel_host_factors(base))
-                    _coln = None
+                    _coln, _done, _more = None, 0, {}
                     _clock.append(time.time())
                     try:
-                        if jacobi:
+                        if ckpt is not None:
+                            _y = gpu_op.torch.as_tensor(
+                                np.asarray(y).ravel(), dtype=gpu_op._value_dtype, device=gpu_op.device)
+                            ckpt.open(gpu_op.rmatvec(_y).cpu().numpy(), y, _array_precision(X),
+                                      jacobi=jacobi)
+                            _done, _more = ckpt.done_before("CGLS"), {"checkpoint": ckpt}
+                            if jacobi:
+                                _coln = ckpt.scale
+                        if jacobi and _coln is None:
                             # Hand the already-built resident operator over so the
                             # norms are computed ON the GPU with no second factor
                             # upload: this pass was 90% of the OLS fit (measured
@@ -8690,10 +8705,14 @@ class Optimizer(object):
                                 else X.col_norms(), dtype=np.float64).ravel()
                             if _coln.shape != (base.shape[1],) or not np.all(np.isfinite(_coln)) or np.any(_coln <= 0):
                                 raise ValueError("Jacobi column norms must be finite, positive and complete")
+                        if jacobi:
                             gpu_op.scale = gpu_op.torch.as_tensor(
                                 _coln, dtype=gpu_op._value_dtype, device=gpu_op.device)
+                        if ckpt is not None:
+                            ckpt.scale = _coln if jacobi else np.ones(base.shape[1])
                         _clock.append(time.time())
-                        coef, info = _gb.iterative_lstsq(gpu_op, y, atol=atol, btol=btol, maxiter=maxiter)
+                        coef, info = _gb.iterative_lstsq(gpu_op, y, atol=atol, btol=btol,
+                                                         maxiter=maxiter, **_more)
                         _clock.append(time.time())
                     finally:
                         if _owns_op:
@@ -8717,13 +8736,16 @@ class Optimizer(object):
                             column_norm_seconds=_clock[2] - _clock[1],
                             solve_seconds=_clock[3] - _clock[2],
                             peak_allocated_bytes=_alloc, peak_reserved_bytes=_reserved)
+                        if ckpt is not None:
+                            info = ckpt.report(info)
+                        _itn = (info.get("itn") or 0) - _done          # of this run
                         print("[OLS GPU] %d card(s), %s; upload %.1f s, column norms %.1f s, "
                               "solve %.1f s (%d iterations, %.3f s each); peak GB per card "
                               "(allocated/reserved): %s"
                               % (len(_dev_ids), info.get("tolerance_floor_dtype", ""),
                                  info["upload_seconds"], info["column_norm_seconds"],
-                                 info["solve_seconds"], info.get("itn") or 0,
-                                 info["solve_seconds"] / max(1, info.get("itn") or 0),
+                                 info["solve_seconds"], _itn,
+                                 info["solve_seconds"] / max(1, _itn),
                                  ", ".join("%.2f/%.2f" % (a / 1e9, r / 1e9)
                                            for a, r in zip(_alloc or [], _reserved or []))),
                               flush=True)
@@ -8753,8 +8775,15 @@ class Optimizer(object):
         n_samples = X.shape[0]
         damp = float(np.sqrt(ridge * n_samples)) if ridge > 0 else 0.0
         y_in = np.asarray(y, dtype=np.float64).ravel()
+        solve, _done, _scale = _lsmr, 0, None
+        if ckpt is not None:
+            ckpt.open(X.T @ y_in, y_in, _array_precision(X), ridge=ridge, jacobi=_use_jacobi)
+            _done, _scale = ckpt.done_before("LSMR"), ckpt.scale
+            solve = functools.partial(_ols_ckpt.lsmr, checkpoint=ckpt)
         if _use_jacobi:
-            if getattr(X, "matrix_free", False):
+            if _scale is not None:
+                cn = _scale
+            elif getattr(X, "matrix_free", False):
                 print("[OLS] Column norms for Jacobi scaling, from sampled configurations",
                       flush=True)
                 cn = X.jacobi_scale()
@@ -8764,6 +8793,8 @@ class Optimizer(object):
             cn = np.where(np.asarray(cn, dtype=np.float64) < 1e-30, 1.0, cn)
             print("[OLS] Column norms ready: min=%.6g max=%.6g; starting LSMR"
                   % (cn.min(), cn.max()), flush=True)
+            if ckpt is not None:
+                ckpt.scale = cn
             X_s = _scale_operator(X, cn)
             if damp > 0:
                 # x = z / cn: the ridge penalty must remain damp*||x||,
@@ -8784,18 +8815,27 @@ class Optimizer(object):
                                      matvec=mv_ridge, rmatvec=rmv_ridge,
                                      dtype=np.float64)
                 y_aug = np.concatenate([y_in, np.zeros(X.shape[1])])
-                result = _lsmr(aug, y_aug, atol=atol, btol=btol,
+                result = solve(aug, y_aug, atol=atol, btol=btol,
                                maxiter=maxiter)
             else:
-                result = _lsmr(_MatvecProgress(X_s, "OLS LSMR", maxiter), y_in,
+                result = solve(_MatvecProgress(X_s, "OLS LSMR", maxiter, _done), y_in,
                                atol=atol, btol=btol, maxiter=maxiter)
-            coef = np.asarray(result[0], dtype=np.float64) / cn
-            self._ols_lsmr_info = _iterative_solver_info(result, "LSMR")
-            return coef
-        result = _lsmr(X, y_in, damp=damp, atol=atol, btol=btol, maxiter=maxiter)
-        coef = np.asarray(result[0], dtype=np.float64)
+        else:
+            cn = 1.0
+            if ckpt is not None:
+                ckpt.scale = np.ones(X.shape[1])
+            result = solve(X, y_in, damp=damp, atol=atol, btol=btol, maxiter=maxiter)
+        coef = np.asarray(result[0], dtype=np.float64) / cn
         self._ols_lsmr_info = _iterative_solver_info(result, "LSMR")
+        if ckpt is not None:
+            ckpt.report(self._ols_lsmr_info)
         return coef
+
+    def discard_checkpoint(self):
+        """Delete the state of a finished OLS fit, once its results are on disk."""
+        ckpt = getattr(self, "_ols_checkpoint", None)
+        if ckpt is not None:
+            ckpt.remove()
 
     def fit(self, A, F, weights=None):
         # Apply the per-instance GPU override only for the duration of this fit,

@@ -699,29 +699,40 @@ class _Part:
         return z
 
 
-def solve_ols_gpu(A, y, atol, btol, maxiter, jacobi=True):
+def solve_ols_gpu(A, y, atol, btol, maxiter, jacobi=True, checkpoint=None):
     """Certified CGLS on the cards; returns (coefficients, solver info)."""
     from . import gpu_backend as gb
     ids = gb.resident_device_ids()
     gb.reset_peak_memory(ids)
     clock = [time.time()]
-    norms = A.jacobi_scale() if jacobi else np.ones(A.shape[1])
-    clock.append(time.time())
     op = GpuDisplacementOperator(A, device_ids=ids)
+    clock.append(time.time())
+    done, more = 0, {}
     try:
+        norms = None
+        if checkpoint is not None:
+            checkpoint.open(op.rmatvec(op.torch.as_tensor(y, dtype=op.torch.float64, device=op.device))
+                            .cpu().numpy(), y, np.float64, jacobi=jacobi)
+            norms, done, more = checkpoint.scale, checkpoint.done_before("CGLS"), {"checkpoint": checkpoint}
+        if norms is None:
+            norms = A.jacobi_scale() if jacobi else np.ones(A.shape[1])
+        if checkpoint is not None:
+            checkpoint.scale = norms
         op.scale = op.torch.as_tensor(norms, dtype=op.torch.float64, device=op.device)
         cached = op.cached_fraction()
         clock.append(time.time())
-        coef, info = gb.iterative_lstsq(op, y, atol=atol, btol=btol, maxiter=maxiter)
+        coef, info = gb.iterative_lstsq(op, y, atol=atol, btol=btol, maxiter=maxiter, **more)
         clock.append(time.time())
     finally:
         op.close()
     alloc, reserved = gb.peak_memory(ids)
     info = dict(info, backend="gpu_matrix_free", jacobi_applied=bool(jacobi), devices=list(ids),
-                column_norm_seconds=clock[1] - clock[0], upload_seconds=clock[2] - clock[1],
+                column_norm_seconds=clock[2] - clock[1], upload_seconds=clock[1] - clock[0],
                 solve_seconds=clock[3] - clock[2], cached_fraction=cached,
                 peak_allocated_bytes=alloc, peak_reserved_bytes=reserved)
-    itn = info.get("itn") or 0
+    if checkpoint is not None:
+        info = checkpoint.report(info)
+    itn = (info.get("itn") or 0) - done          # of this run
     print("[OLS GPU matrix-free] %d card(s), float64; column norms %.1f s, upload %.1f s, "
           "solve %.1f s (%d iterations, %.4f s each), %.0f %% of the products cached; "
           "peak GB per card (allocated/reserved): %s"
