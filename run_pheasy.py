@@ -548,11 +548,23 @@ class WorkFlow(object):
 
         from pheasy_gpu.core import matrix_free as _mfree
         if _mfree.requested() and (settings.SENSING_MAT or settings.FIT_IFC):
-            # the fit evaluates SM_prime from disp_matrix.pkl; nothing to build or load
+            # the fit evaluates SM_prime from disp_matrix.pkl: the file is written one
+            # configuration after the other for other uses, and not loaded
             _mfree.check_settings(settings)
-            logger.info("PHEASY_OLS_MATRIX_FREE=1: the sensing matrix is not built; the fit "
-                        "evaluates it from the displacements.")
             self.SM_prime = None
+            if settings.SENSING_MAT and _mfree.save_requested():
+                with open("disp_matrix.pkl", "rb") as file:
+                    _u = np.asarray(pickle.load(file), dtype=np.float64)[:settings.NDATA]
+                _t0 = datetime.datetime.now()
+                _size = _mfree.DisplacementSM(self.CS_full, _u).save_npz(
+                    self.SensingMatrixFile, _sm_dtype())
+                logger.info("PHEASY_MATRIX_FREE=1: sensing matrix of %d configurations written "
+                            "to %s (%.2f GB) in %.0f s, never held in memory."
+                            % (len(_u), self.SensingMatrixFile, _size / 1e9,
+                               (datetime.datetime.now() - _t0).total_seconds()))
+            if settings.FIT_IFC:
+                logger.info("PHEASY_MATRIX_FREE=1: the fit evaluates the sensing matrix from "
+                            "the displacements; %s is not read." % self.SensingMatrixFile)
             return
 
         if settings.SENSING_MAT:
@@ -956,6 +968,7 @@ class WorkFlow(object):
                 _keep = [n for n in range(min(settings.NDATA, _u.shape[0], _n_avail))
                          if (n + 1) not in ex_set]
                 _t_mf = datetime.datetime.now()
+                _mfree.prefer_gpu()
                 SM = _mfree.DisplacementSM(self.CS_full, _u[_keep], self.NS_full)
                 _nnz_mf = SM.explicit_nnz()
                 logger.info(

@@ -335,6 +335,11 @@ def col_norms_streaming(A, device_id=None, block_bytes=None):
     return out
 
 
+def _matrix_free(A):
+    """True for core.matrix_free.DisplacementSM and its column-scaled wrapper."""
+    return getattr(getattr(A, "_twolevel_base", A), "matrix_free", False) is True
+
+
 def resident_twolevel_estimate(A, device_id=None, extra_workspace_bytes=0, n_shards=1):
     """Estimate the resident two-level footprint WITHOUT uploading anything.
 
@@ -369,6 +374,9 @@ def resident_twolevel_estimate(A, device_id=None, extra_workspace_bytes=0, n_sha
     # the indices -- that is exactly what made the resident backend report 29.5 GB
     # for a 6.5 GB factor and refuse every fit that the sharded/GPU-SM paths run
     # happily.  int32 indices are used while nnz fits in int32.
+    if _matrix_free(base):
+        peak = base.device_bytes(max(1, int(n_shards))) + int(extra_workspace_bytes)
+        return (peak,) + _fit_budget(device_id, fraction)
     _prime = base.SM_prime
     _value_bytes = 4 if getattr(_prime, "dtype", None) is not None and _prime.dtype == np.float32 else 8
     n_shards = max(1, int(n_shards))
@@ -396,6 +404,11 @@ def resident_twolevel_estimate(A, device_id=None, extra_workspace_bytes=0, n_sha
     peak = (int(np.ceil(_pair)) + _spmv_workspace + _ns_bytes
             + _norm_workspace_bytes() + 8 * 32 * sum(base.shape)
             + int(extra_workspace_bytes))
+    return (peak,) + _fit_budget(device_id, fraction)
+
+
+def _fit_budget(device_id, fraction):
+    """(budget_bytes, free_bytes, fraction) of the card a resident fit uploads to."""
     if device_id is None:
         # Budget the card the fit will actually UPLOAD to, which is
         # _resident_cv_devices()[0] == PHEASY_GPU_DEVICES[0], not
@@ -421,7 +434,7 @@ def resident_twolevel_estimate(A, device_id=None, extra_workspace_bytes=0, n_sha
     # estimate describes -- so it is headroom here, not another user memory.
     available = _device_available_bytes(device_id)
     budget = None if available is None else int(available * fraction)
-    return peak, budget, free, fraction
+    return budget, free, fraction
 
 
 def resident_twolevel_error_message(peak, budget):
@@ -849,6 +862,8 @@ def _canonical_twolevel_host(A, adjoint=None):
     PHEASY_TWOLEVEL_ADJOINT=eager/auto asks for it.
     """
     import scipy.sparse as sp
+    if _matrix_free(A):
+        return None, None, None                 # nothing to upload but small tables
     base = getattr(A, "_twolevel_base", A)
     _mem_trace("canonical_twolevel_host enter")
     prepared = [_canonical_csr_inplace(base.SM_prime),
@@ -2951,6 +2966,12 @@ class GpuTwoLevelOperator:
     row masks so folds do not duplicate the factors.  Only setup uploads and
     public result downloads cross the host boundary.
     """
+    def __new__(cls, A=None, *_args, **_kw):
+        # [MATRIX-FREE] factors that are evaluated, not stored: same interface
+        if cls is GpuTwoLevelOperator and _matrix_free(A):
+            from .matrix_free import GpuDisplacementOperator as cls
+        return object.__new__(cls)
+
     def __init__(self, A, device_id=None, extra_workspace_bytes=0, host_factors=None,
                  device_ids=None):
         import scipy.sparse as sp

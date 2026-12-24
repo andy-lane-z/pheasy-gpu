@@ -140,25 +140,43 @@ times and torch's peak memory per card (nvidia-smi also counts the CUDA context)
 minute prints `[GPU CGLS] iteration ...`, then every `PHEASY_PROGRESS_SECS`.
 Test: `python -m unittest dev.test_ols_sharded`.
 
-**OLS without a sensing matrix (`PHEASY_OLS_MATRIX_FREE=1`).** An element of SM' is a fixed number times a
-product of displacements, so SM' repeats the same table once per configuration. With this switch the fit
-stores the cluster table and the displacements and evaluates `SM' x` and `SM'^T r` from them
-(`core/matrix_free.py`); it is the same operator, not an approximation. The memory per card no longer
-grows with the number of nonzeros: 200 configurations of a 432-atom naphthalene cell (2.7e9 nonzeros,
-64 GB for SM' and its transpose) need 0.4 GB of tables and the workspace below (counted from the arrays; not
-yet measured on a real card). The `-d` stage builds nothing and `sm_prime.npz` is not
-needed; set the variable for `-d` and `-f` alike.
+**Fits without a sensing matrix in memory (`PHEASY_MATRIX_FREE=1`).** An element of SM' is a fixed number
+times a product of displacements, so SM' repeats the same table once per configuration. With this switch the
+fit stores the cluster table and the displacements and evaluates `SM' x` and `SM'^T r` from them
+(`core/matrix_free.py`); it is the same operator, not an approximation. The memory no longer grows with the
+number of nonzeros: 200 configurations of a 432-atom naphthalene cell (2.5e9 nonzeros, 60 GB for SM' and its
+transpose) need 0.4 GB of tables and the workspace below (counted from the arrays; not yet measured on a real
+card). `PHEASY_OLS_MATRIX_FREE=1`, the first name of the switch, still works.
 
+| method | what it needs besides the tables | for p force constants |
+|---|---|---|
+| OLS, RIDGE, LASSO, ALASSO, RFE-OLS | vectors | grows with p |
+| ARDR | dense Gram matrices, built from rows evaluated a few configurations at a time | 8 p^2 bytes each |
+| RFE-OLS-TSQR, and the options that ask for exact Gram solves | the same dense blocks as with a stored matrix | 8 p^2 bytes or more |
+
+The dense matrices are the limit of the second group: 52 GB each at p = 80,000.
+
+* The `-d` stage writes `sm_prime.npz` a few configurations at a time, equal to the normally built file, and
+  never holds it in memory. The fit does not read it. `PHEASY_SM_SAVE=0` skips the file. Set the switch for `-d`
+  and `-f` alike.
+* With a GPU enabled, RIDGE, LASSO, ALASSO and RFE run on the cards without further switches
+  (`PHEASY_GPU_RIDGE_RESIDENT`, `PHEASY_GPU_LASSO_RESIDENT`, `PHEASY_GPU_RFE_RESIDENT` = `0` turn one off).
+  `PHEASY_GPU_SM=1` uploads a stored matrix; there is none here, so it only selects those solvers.
 * `PHEASY_GPU_DEVICES=0,1,...` splits the configurations between cards (one card is enough for memory).
-* `PHEASY_GPU_MF_WORKSPACE_MB` (1024): transient buffer per card.
+* `PHEASY_GPU_MF_WORKSPACE_MB` (1024): transient buffer per card; smaller when little memory is free.
 * `PHEASY_GPU_MF_CACHE_GB` (`auto`): products of displacements kept on the card between iterations, up to half
   of the free memory; `0` recomputes everything and shows the smallest memory. The result is the same.
-* `PHEASY_MF_THREADS`: CPU threads when the GPU is off; the same code path without a card.
-* `PHEASY_MF_NORM_CONFIGS` (4): configurations sampled for the Jacobi scaling. A scaling changes the
-  iteration count, not the solution.
+* `PHEASY_MF_THREADS`: CPU threads of the operator; the same code path without a card.
+* `PHEASY_MF_NORM_CONFIGS` (4): configurations sampled for the Jacobi scaling of OLS. A scaling changes the
+  iteration count, not the solution. The other methods use exact column norms (96 s on four CPU threads for
+  the naphthalene case).
 
-Always float64. Limits: OLS only, displacements from `disp_matrix.pkl` (`--disp_file`), no `--fix_fc2`; other
-combinations are refused. Test: `python -m unittest dev.test_matrix_free`.
+A product costs more than with a stored matrix that fits in memory: keep the stored matrix for small problems.
+Methods with cross-validation repeat the solve for every fold and penalty, whatever the operator.
+
+Always float64. Limits: displacements from `disp_matrix.pkl` (`--disp_file`), no `--fix_fc2`; other
+combinations are refused. Test: `python -m unittest dev.test_matrix_free` (every method against the stored
+matrix, on the CPU and on the cards).
 
 CGLS stopping tests use `normar <= atol * norma * normr` or
 `normr <= btol * normb + atol * norma * normx`. `norma` is a deterministic

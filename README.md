@@ -12,12 +12,15 @@ TwoLevel OLS still measured *slower* than CPU at the sizes tried. See
 [`GPU.md`](GPU.md) for activation, the per-row env of every measured benchmark,
 and correctness checks.
 
-**Large OLS fits in little memory:** `PHEASY_OLS_MATRIX_FREE=1` fits without a
-sensing matrix. The products are evaluated from the displacements, so the memory
-hardly depends on the number of configurations: for 200 configurations of a
-432-atom cell the stored sparse matrix and its transpose take about 60 GB, the
-tables of this mode, null space included, 0.4 GB. It is the same least-squares problem in float64. See
-"OLS without a sensing matrix" in [`GPU.md`](GPU.md).
+**Large fits in little memory:** `PHEASY_MATRIX_FREE=1` fits without loading a sensing
+matrix, with every method. The products are evaluated from the displacements, so the
+memory hardly depends on the number of configurations: for 200 configurations of a
+432-atom cell the stored sparse matrix and its transpose take about 60 GB, the tables of
+this mode, null space included, 0.4 GB. It is the same problem in float64. The `-d` stage
+still writes `sm_prime.npz`, a few configurations at a time; the fit does not read it.
+OLS, RIDGE, LASSO, ALASSO and RFE-OLS need nothing else of that size; ARDR and RFE-OLS-TSQR
+also need dense matrices that grow with the square of the number of force constants. See
+"Fits without a sensing matrix in memory" in [`GPU.md`](GPU.md).
 
 This is a separate package named `pheasy_gpu` and a separate console command
 `pheasy-gpu`, so it can be installed alongside the original `pheasy` without

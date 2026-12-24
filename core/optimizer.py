@@ -2537,6 +2537,10 @@ def _compute_gram_blockwise(A, y, blk=None):
     # rounded to ~1e-6 per entry -- this is the route ARDR takes on
     # exactly the large systems (P over its budget).
     base = A if hasattr(A, "SM_prime") else getattr(A, "_twolevel_base", None)
+    if getattr(base, "matrix_free", False):
+        # [MATRIX-FREE] SM_prime is evaluated a few configurations at a time
+        G, b, _yy, _nk = _accumulate_fold_grams(A, y64, np.arange(m), [(None, np.arange(n))])
+        return G[0], b[0]
     if base is not None and hasattr(base, "SM_prime"):
         SMp = base.SM_prime
         SMp = SMp.astype(np.float64) if sp.issparse(SMp) else np.asarray(SMp, dtype=np.float64)
@@ -8627,6 +8631,8 @@ class Optimizer(object):
                 or os.environ.get("PHEASY_GPU_SM_DEVICES", "").strip())
         else:
             _want_resident = _res_env.lower() in ("1", "true", "yes", "on")
+        if getattr(X, "matrix_free", False):
+            _want_resident = False                    # had its turn above
         if _want_resident and (hasattr(X, "SM_prime") or hasattr(X, "_twolevel_base")):
             _released_gpu_mv = None
             try:
@@ -8748,8 +8754,13 @@ class Optimizer(object):
         damp = float(np.sqrt(ridge * n_samples)) if ridge > 0 else 0.0
         y_in = np.asarray(y, dtype=np.float64).ravel()
         if _use_jacobi:
-            print("[OLS] Computing exact column norms for Jacobi scaling", flush=True)
-            cn = (X.col_norms() if hasattr(X, "col_norms") else _col_norms(X))
+            if getattr(X, "matrix_free", False):
+                print("[OLS] Column norms for Jacobi scaling, from sampled configurations",
+                      flush=True)
+                cn = X.jacobi_scale()
+            else:
+                print("[OLS] Computing exact column norms for Jacobi scaling", flush=True)
+                cn = (X.col_norms() if hasattr(X, "col_norms") else _col_norms(X))
             cn = np.where(np.asarray(cn, dtype=np.float64) < 1e-30, 1.0, cn)
             print("[OLS] Column norms ready: min=%.6g max=%.6g; starting LSMR"
                   % (cn.min(), cn.max()), flush=True)
@@ -9761,9 +9772,7 @@ class Optimizer(object):
         # stop at a precision floor (~1e-3 normal-equation residual on the MgC
         # operator per fit_3090.sh), i.e. not at the least-squares solution.
         # An explicit PHEASY_GPU_OLS_RESIDENT=1 / PHEASY_GPU_TSQR=1 keeps that solver.
-        # A matrix-free operator has no factors to build a Gram matrix from.
         if ((_is_linear_operator(A) or (sp.issparse(A) and not _should_densify_sparse(A)))
-                and not getattr(A, "matrix_free", False)
                 and not os.environ.get("PHEASY_GPU_OLS_RESIDENT", "").lower() in ("1", "true", "yes", "on") and not os.environ.get("PHEASY_GPU_TSQR", "").lower() in ("1", "true", "yes", "on")):
             _ridge = float(os.environ.get("PHEASY_OLS_RIDGE", "0"))
             _ex = _exact_normal_solve(A, F, ridge=_ridge * A.shape[0] if _ridge > 0 else 0.0,

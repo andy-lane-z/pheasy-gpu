@@ -1,4 +1,4 @@
-"""OLS without a sensing matrix: the operator is evaluated from the displacements.
+"""Fits without a sensing matrix in memory: the operator comes from the displacements.
 
 One element of the sensing matrix SM' is a fixed number times a product of
 displacements, and only the displacements differ between configurations.  Storing
@@ -14,41 +14,81 @@ cluster table (independent of the number of configurations) and the displacement
 The result is the same operator, not an approximation: only the order of the
 additions differs.
 
-Enable with PHEASY_OLS_MATRIX_FREE=1 (OLS, random displacements read from
-disp_matrix.pkl).  Settings:
+Enable with PHEASY_MATRIX_FREE=1 (random displacements read from disp_matrix.pkl).
+All methods accept it.  DisplacementSM is a TwoLevelSM whose first factor is
+evaluated instead of stored, so the solvers are the ones used with a stored matrix:
+OLS, RIDGE, LASSO, ALASSO and RFE-OLS need products only; ARDR and the exact Gram
+solves read rows of SM' a few configurations at a time, and their p x p Gram
+matrices are then what limits the size.  The -d stage still writes sm_prime.npz,
+one configuration after the other; the fit does not read it.  Settings:
 
+    PHEASY_SM_SAVE               0 = do not write sm_prime.npz
     PHEASY_GPU_DEVICES           cards; the configurations are split between them
     PHEASY_GPU_MF_WORKSPACE_MB   transient buffer per card (default 1024)
     PHEASY_GPU_MF_CACHE_GB       displacement products kept on each card between
                                  iterations: "auto" (default) = half of what is free,
                                  0 = recompute everything (smallest memory)
     PHEASY_MF_THREADS            CPU threads (default: the cores of the job)
-    PHEASY_MF_NORM_CONFIGS       configurations sampled for the Jacobi scaling (4)
+    PHEASY_MF_NORM_CONFIGS       configurations sampled for the Jacobi scaling of OLS (4)
 """
+import contextlib
+import copy
 import os
+import shutil
+import threading
 import time
+import zipfile
 
 import numpy as np
 import scipy.sparse as sp
 from scipy.sparse.linalg import LinearOperator
 
+from .gpu_backend import GpuTwoLevelOperator
+from .optimizer import TwoLevelSM, _row_slice_op
+
+
+def _on(name, default="0"):
+    return os.environ.get(name, default).strip().lower() in ("1", "true", "yes", "on")
+
 
 def requested():
-    return os.environ.get("PHEASY_OLS_MATRIX_FREE", "0").strip().lower() in (
-        "1", "true", "yes", "on")
+    """PHEASY_MATRIX_FREE=1 (PHEASY_OLS_MATRIX_FREE is the first name of the switch)."""
+    return _on("PHEASY_MATRIX_FREE") or _on("PHEASY_OLS_MATRIX_FREE")
+
+
+def save_requested():
+    return _on("PHEASY_SM_SAVE", "1")
 
 
 def check_settings(settings):
     """Refuse the combinations this path does not cover instead of ignoring them."""
     why = []
-    if str(settings.MODEL).upper() != "OLS":
-        why.append("the method is %s, not OLS" % settings.MODEL)
     if str(settings.MODE).upper() != "RANDOM" or not settings.DISP_FILE:
         why.append("the displacements must come from disp_matrix.pkl (--disp_file)")
     if settings.FIX_FC2:
         why.append("FIX_FC2 is not supported")
     if why:
-        raise ValueError("PHEASY_OLS_MATRIX_FREE=1: " + "; ".join(why))
+        raise ValueError("PHEASY_MATRIX_FREE=1: " + "; ".join(why))
+
+
+def prefer_gpu():
+    """With a GPU enabled every method uses it, unless its own switch says otherwise.
+
+    PHEASY_GPU_SM=1 asks for the GPU by putting the stored matrix on the cards.  There
+    is no stored matrix here, so it selects the solvers that run on the cards.
+    """
+    from . import gpu_backend as gb
+    stored = _on("PHEASY_GPU_SM")
+    os.environ.pop("PHEASY_GPU_SM", None)
+    if not gb.enabled():
+        return
+    for name in ("PHEASY_GPU_RIDGE_RESIDENT", "PHEASY_GPU_LASSO_RESIDENT",
+                 "PHEASY_GPU_RFE_RESIDENT"):
+        if stored or (name not in os.environ and "PHEASY_GPU_TWOLEVEL_LASSO" not in os.environ):
+            os.environ[name] = "1"
+    if stored:
+        print("[matrix-free] PHEASY_GPU_SM=1: there is no stored matrix to put on the "
+              "cards; the solvers that run on the cards are used", flush=True)
 
 
 class _Term:
@@ -58,6 +98,10 @@ class _Term:
         self.atoms, self.E = atoms, E
         self.ncl, self.order = atoms.shape
         self.q = 3 ** (self.order - 1)
+        # comp[s, a]: components of phi that give force a on atom s, one per product
+        comp = np.arange(3 ** self.order).reshape((3,) * self.order)
+        self.comp = np.stack([np.moveaxis(comp, s, 0).reshape(3, self.q)
+                              for s in range(self.order)])
         # Each cluster acts on every one of its atoms: "directed" entry s*ncl + k is
         # the force on atom s of cluster k, from the displacements of the others.
         row = atoms.T.ravel()
@@ -94,36 +138,156 @@ def build_terms(cluster_space, natoms):
     return terms, ncol
 
 
-def _blas_single():
-    """Context factory limiting BLAS to one thread (the atoms are spread over threads)."""
-    try:
-        from threadpoolctl import ThreadpoolController
-        ctl = ThreadpoolController()
-        return lambda: ctl.limit(limits=1)
-    except Exception:
-        import contextlib
-        return contextlib.nullcontext
+def _used_columns(M):
+    """(columns of the CSR matrix M that hold entries, M restricted to them)."""
+    used = np.zeros(M.shape[1], dtype=bool)
+    used[M.indices] = True
+    cols = np.flatnonzero(used)
+    label = np.empty(M.shape[1], dtype=M.indices.dtype)
+    label[cols] = np.arange(len(cols))
+    return cols, sp.csr_matrix((M.data, label[M.indices], M.indptr), shape=(M.shape[0], len(cols)))
 
 
-class DisplacementSM(LinearOperator):
+class _OneBlasThread:
+    """BLAS on one thread while atoms are spread over threads.
+
+    Counted, because CV folds may run at the same time: only the first one in and the
+    last one out touch the setting.
+    """
+
+    def __init__(self):
+        self.lock, self.users, self.limit = threading.Lock(), 0, None
+        try:
+            from threadpoolctl import ThreadpoolController
+            self.ctl = ThreadpoolController()
+        except Exception:
+            self.ctl = None
+
+    @contextlib.contextmanager
+    def __call__(self):
+        with self.lock:
+            self.users += 1
+            if self.users == 1 and self.ctl is not None:
+                self.limit = self.ctl.limit(limits=1)
+        try:
+            yield
+        finally:
+            with self.lock:
+                self.users -= 1
+                if self.users == 0 and self.limit is not None:
+                    self.limit.restore_original_limits()
+                    self.limit = None
+
+
+class _Tables:
+    """What does not depend on the displacements; shared by the row slices of an operator."""
+
+    def __init__(self, cluster_space, natoms, threads):
+        self.natoms = natoms
+        self.terms, self.ncol = build_terms(cluster_space, natoms)
+        self.ET = [t.E.T.tocsr() for t in self.terms]
+        self.offset = np.cumsum([0] + [len(t.perm) * t.q for t in self.terms])
+        self.threads = threads
+        self._blas, self._pool = _OneBlasThread(), None
+        self._lock, self._pattern = threading.Lock(), None
+
+    def map(self, job, items):
+        """[job(i) for i in items] on the threads of the operator, one pool for all users."""
+        items = list(items)
+        with self._blas():
+            if self.threads == 1 or len(items) == 1:
+                return [job(i) for i in items]
+            with self._lock:
+                if self._pool is None:
+                    from concurrent.futures import ThreadPoolExecutor
+                    self._pool = ThreadPoolExecutor(self.threads)
+            parts = min(len(items), 4 * self.threads)            # few tasks, still balanced
+            done = list(self._pool.map(lambda k: [job(i) for i in items[k::parts]], range(parts)))
+        return [done[n % parts][n // parts] for n in range(len(items))]
+
+    def atom_rows(self, i):
+        """Three CSR matrices R (products of atom i, force constants), one per force
+        component: the row of SM' is R.T @ (products of configuration c)."""
+        pick = []
+        for t in self.terms:
+            s, k = np.divmod(t.perm[t.start[i]:t.start[i + 1]], t.ncl)
+            pick.append(t.comp[s] + k[:, None, None] * 3 ** t.order)
+        return [sp.vstack([t.E[m[:, a].ravel()] for t, m in zip(self.terms, pick)], format="csr")
+                for a in range(3)]
+
+    def nnz(self):
+        """Nonzeros of the rows of one configuration, without keeping their places."""
+        if self._pattern is not None:
+            return int(self._pattern[0][-1])
+        return int(sum(self.map(
+            lambda i: sum(np.count_nonzero(np.bincount(R.indices, minlength=1))
+                          for R in self.atom_rows(i)), range(self.natoms))))
+
+    def pattern(self):
+        """(indptr, columns, M) of the rows of one configuration, values = M @ products.
+
+        The places of the nonzeros are the same for every configuration.
+        """
+        def job(i):
+            out = []
+            where = np.concatenate([o + np.arange(t.start[i] * t.q, t.start[i + 1] * t.q)
+                                    for o, t in zip(self.offset, self.terms)])
+            for R in self.atom_rows(i):
+                cols, M = _used_columns(R)
+                M = M.T.tocsr()
+                out.append((cols, np.diff(M.indptr), where[M.indices], M.data))
+            return out
+        if self._pattern is None:
+            rows = [r for part in self.map(job, range(self.natoms)) for r in part]
+            cols, count, idx, val = (np.concatenate(z) for z in zip(*rows))
+            M = sp.csr_matrix((val, idx, np.concatenate([[0], np.cumsum(count)])),
+                              shape=(len(cols), int(self.offset[-1])))
+            ptr = np.concatenate([[0], np.cumsum([len(r[0]) for r in rows])]).astype(np.int64)
+            self._pattern = ptr, cols.astype(np.int32), M
+        return self._pattern
+
+
+class _Prime(LinearOperator):
+    """SM' of a DisplacementSM where the solvers expect the stored matrix: products, and
+    real CSR blocks for a range of rows.  The whole matrix is never formed."""
+
+    def __init__(self, op):
+        self.op = op
+        super().__init__(np.dtype(np.float64), (op.shape[0], op.NS.shape[0]))
+
+    @property
+    def nnz(self):
+        return self.op.explicit_nnz()
+
+    def _matvec(self, x):
+        return self.op.forward(np.asarray(x).ravel())
+
+    def _rmatvec(self, r):
+        return self.op.adjoint(r)
+
+    def __getitem__(self, rows):
+        rows = np.arange(self.shape[0])[rows]
+        n3 = 3 * self.op.natoms
+        conf, at = np.unique(rows // n3, return_inverse=True)
+        return self.op.explicit_rows(conf)[at.ravel() * n3 + rows % n3]
+
+    def __array__(self, *_args, **_kw):
+        raise TypeError("PHEASY_MATRIX_FREE=1: the sensing matrix is not stored; this step "
+                        "needs the whole matrix (unset the switch to use it)")
+
+
+class DisplacementSM(TwoLevelSM):
     """SM'(u) @ NS, evaluated on the CPU from the displacements (nconf, natoms, 3)."""
 
     matrix_free = True
     _BLOCK = 32                       # configurations per block: keeps the products in cache
 
-    def __init__(self, cluster_space, u, NS, threads=None):
+    def __init__(self, cluster_space, u, NS=None, threads=None):
         u = np.ascontiguousarray(u, dtype=np.float64)
         if u.ndim != 3 or u.shape[2] != 3:
             raise ValueError("displacements must have shape (configurations, atoms, 3)")
         self.nconf, self.natoms = u.shape[:2]
         self.U = u.transpose(1, 2, 0).copy()                    # (atoms, 3, configurations)
-        self.terms, ncol = build_terms(cluster_space, self.natoms)
-        NS = sp.csr_matrix(NS, dtype=np.float64)
-        if NS.shape[0] != ncol:
-            raise ValueError("null space has %d rows, the cluster space %d force constants"
-                             % (NS.shape[0], ncol))
-        self.NS, self.NST = NS, NS.T.tocsr()
-        self.ET = [t.E.T.tocsr() for t in self.terms]
         if threads is None:
             raw = os.environ.get("PHEASY_MF_THREADS", "").strip()
             if raw:
@@ -131,9 +295,25 @@ class DisplacementSM(LinearOperator):
             else:
                 threads = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") \
                     else os.cpu_count()
-        self.threads = max(1, int(threads))
-        self._blas = _blas_single()
-        super().__init__(np.dtype(np.float64), (3 * self.natoms * self.nconf, NS.shape[1]))
+        self.tables = _Tables(cluster_space, self.natoms, max(1, int(threads)))
+        self.terms, self.ET = self.tables.terms, self.tables.ET
+        ncol = self.tables.ncol
+        NS = sp.identity(ncol, format="csr") if NS is None else sp.csr_matrix(NS, dtype=np.float64)
+        if NS.shape[0] != ncol:
+            raise ValueError("null space has %d rows, the cluster space %d force constants"
+                             % (NS.shape[0], ncol))
+        # the attributes of TwoLevelSM; its constructor would look for a stored matrix
+        self.NS, self._NST, self._cache_T = NS, NS.T.tocsr(), True
+        self._dt, self._gpu_mv = np.dtype(np.float64), None
+        LinearOperator.__init__(self, self._dt, (3 * self.natoms * self.nconf, NS.shape[1]))
+
+    @property
+    def SM_prime(self):
+        return _Prime(self)
+
+    @property
+    def SM_primeT(self):
+        return _Prime(self).T
 
     # -- description ---------------------------------------------------------
     def table_bytes(self):
@@ -143,9 +323,15 @@ class DisplacementSM(LinearOperator):
             n += m.data.nbytes + m.indices.nbytes + m.indptr.nbytes
         return n + sum(t.atoms.nbytes + t.perm.nbytes + t.rest.nbytes for t in self.terms)
 
+    def device_bytes(self, cards=1):
+        """Estimated peak on each of `cards` cards, without the optional cache."""
+        n = self.table_bytes() + 3 * float(os.environ.get("PHEASY_GPU_MF_WORKSPACE_MB", "1024")) * 1e6
+        n += sum(8 * len(t.perm) * t.q * 3 * 4 for t in self.terms)
+        return int(n + 8 * 32 * sum(self.shape) / cards)
+
     def explicit_nnz(self):
-        """Nonzeros an explicit SM' would hold, from its first configuration."""
-        return int(self.explicit_rows([0]).nnz) * self.nconf
+        """Nonzeros of SM' if it were stored."""
+        return self.tables.nnz() * self.nconf
 
     # -- products ------------------------------------------------------------
     def _products(self, rest, c0, c1):
@@ -153,41 +339,31 @@ class DisplacementSM(LinearOperator):
         U = self.U[:, :, c0:c1]
         w = U[rest[:, 0]]
         for t in range(1, rest.shape[1]):
-            w = (w[:, :, None] * U[rest[:, t]][:, None]).reshape(len(rest), -1, c1 - c0)
+            w = (w[:, :, None] * U[rest[:, t]][:, None]).reshape(len(rest), 3 ** (t + 1), c1 - c0)
         return w.reshape(-1, c1 - c0)
 
-    def _each_atom(self, job):
-        """Run job(atom); atoms are independent."""
-        with self._blas():
-            if self.threads == 1:
-                for i in range(self.natoms):
-                    job(i)
-                return
-            from concurrent.futures import ThreadPoolExecutor
-            with ThreadPoolExecutor(self.threads) as pool:
-                for _ in pool.map(job, range(self.natoms)):
-                    pass
+    def _blocks(self):
+        return [(c, min(c + self._BLOCK, self.nconf)) for c in range(0, self.nconf, self._BLOCK)]
 
     def forward(self, x):
         """SM' @ x, x over the force constants of the representative clusters."""
         F = np.zeros((self.natoms, 3, self.nconf))
-        blocks = []
+        phi = []
         for t in self.terms:
             P = (t.E @ x).reshape((t.ncl,) + (3,) * t.order)
             V = np.concatenate([np.moveaxis(P, s + 1, 1).reshape(t.ncl, 3, t.q)
                                 for s in range(t.order)])
-            blocks.append(V[t.perm])
+            phi.append(V[t.perm])
 
         def job(i):
-            for t, V in zip(self.terms, blocks):
+            for t, V in zip(self.terms, phi):
                 a, b = t.start[i], t.start[i + 1]
                 if a == b:
                     continue
                 Vi = V[a:b].transpose(1, 0, 2).reshape(3, -1)
-                for c0 in range(0, self.nconf, self._BLOCK):
-                    c1 = min(c0 + self._BLOCK, self.nconf)
+                for c0, c1 in self._blocks():
                     F[i, :, c0:c1] += Vi @ self._products(t.rest[a:b], c0, c1)
-        self._each_atom(job)
+        self.tables.map(job, range(self.natoms))
         return F.transpose(2, 0, 1).ravel()
 
     def adjoint(self, r):
@@ -201,11 +377,10 @@ class DisplacementSM(LinearOperator):
                 if a == b:
                     continue
                 g = np.zeros((3, (b - a) * t.q))
-                for c0 in range(0, self.nconf, self._BLOCK):
-                    c1 = min(c0 + self._BLOCK, self.nconf)
+                for c0, c1 in self._blocks():
                     g += R[i, :, c0:c1] @ self._products(t.rest[a:b], c0, c1).T
                 G[a:b] = g.reshape(3, b - a, t.q).transpose(1, 0, 2)
-        self._each_atom(job)
+        self.tables.map(job, range(self.natoms))
         z = 0.0
         for t, ET, G in zip(self.terms, self.ET, grads):
             D = np.empty_like(G)
@@ -221,85 +396,160 @@ class DisplacementSM(LinearOperator):
     def _rmatvec(self, u):
         return self.NST @ self.adjoint(np.asarray(u, dtype=np.float64).ravel())
 
-    # -- column scaling ------------------------------------------------------
+    # -- rows ----------------------------------------------------------------
+    def configurations(self, conf):
+        """The operator of some of the configurations; the tables are shared."""
+        child = copy.copy(self)
+        for name in ("_gpu_ridge_op", "_col_norms_cache"):
+            child.__dict__.pop(name, None)
+        child.U = self.U[:, :, conf]
+        child.nconf = child.U.shape[2]
+        child.shape = (3 * self.natoms * child.nconf, self.shape[1])
+        return child
+
+    def row_slice(self, rows):
+        """Whole configurations (the CV folds) cost their share of a product."""
+        rows = np.arange(self.shape[0])[rows]
+        n3 = 3 * self.natoms
+        conf = rows[::n3] // n3
+        if len(rows) == len(conf) * n3 and np.array_equal(
+                rows, (conf[:, None] * n3 + np.arange(n3)).ravel()):
+            return self.configurations(conf)
+        return _row_slice_op(self, rows)
+
+    def _values(self, c):
+        """The nonzeros of SM' for configuration c, in the order of the pattern."""
+        w = np.concatenate([self._products(t.rest, c, c + 1) for t in self.terms])
+        return self.tables.pattern()[2] @ w.ravel()
+
     def explicit_rows(self, configs):
         """SM' of a few configurations as CSR (equal to build_sensing_matrix)."""
-        out = []
-        for c in configs:
-            total = None
-            for t in self.terms:
-                nq = 3 ** t.order
-                comp = np.arange(nq).reshape((3,) * t.order)
-                comp = np.stack([np.moveaxis(comp, s, 0).reshape(3, t.q) for s in range(t.order)])
-                s, k = np.divmod(t.perm, t.ncl)
-                atom = np.repeat(np.arange(self.natoms), t.count)
-                w = self._products(t.rest, c, c + 1).reshape(-1, 1, t.q)
-                shape = (len(t.perm), 3, t.q)
-                B = sp.csr_matrix(
-                    (np.broadcast_to(w, shape).ravel(),
-                     (np.broadcast_to((3 * atom[:, None] + np.arange(3))[:, :, None], shape).ravel(),
-                      (comp[s] + k[:, None, None] * nq).ravel())),
-                    shape=(3 * self.natoms, t.ncl * nq))
-                part = B @ t.E
-                total = part if total is None else total + part
-            out.append(total)
-        return sp.vstack(out, format="csr")
+        configs = list(configs)
+        ptr, cols, _M = self.tables.pattern()
+        data = self.tables.map(self._values, configs)
+        nnz = ptr[-1]
+        return sp.csr_matrix(
+            (np.concatenate(data), np.tile(cols, len(configs)),
+             np.concatenate([[0]] + [ptr[1:] + n * nnz for n in range(len(configs))])),
+            shape=(3 * self.natoms * len(configs), self.NS.shape[0]))
 
-    def col_norms(self, samples=None):
-        """Column norms for the Jacobi scaling, estimated from a few configurations.
+    def save_npz(self, path, dtype=np.float64):
+        """Write SM' as scipy.sparse.save_npz would, a few configurations at a time."""
+        ptr, cols, _M = self.tables.pattern()
+        dtype, nnz, rows = np.dtype(dtype), int(ptr[-1]), 3 * self.natoms
+        size = nnz * self.nconf * (dtype.itemsize + 4) + 8 * rows * self.nconf
+        free = shutil.disk_usage(os.path.dirname(os.path.abspath(path))).free
+        if size > free:
+            raise OSError("%s needs %.1f GB, %.1f GB are free; PHEASY_SM_SAVE=0 skips the file "
+                          "(the matrix-free fit does not read it)" % (path, size / 1e9, free / 1e9))
+        step = min(self.tables.threads, 16)
 
-        The scaling is a change of variables: any positive scaling gives the same
+        def values():
+            for c in range(0, self.nconf, step):
+                yield from self.tables.map(self._values, range(c, min(c + step, self.nconf)))
+        members = (
+            ("data", dtype, (nnz * self.nconf,), values()),
+            ("indices", np.dtype(np.int32), (nnz * self.nconf,), (cols for _ in range(self.nconf))),
+            ("indptr", np.dtype(np.int64), (rows * self.nconf + 1,),
+             (ptr[n > 0:] + n * nnz for n in range(self.nconf))),
+            ("shape", np.dtype(np.int64), (2,), [np.array([self.shape[0], self.NS.shape[0]])]),
+            ("format", np.dtype("S3"), (), [np.array(b"csr")]))
+        part = str(path) + ".part"                   # an interrupted run leaves no short file
+        with zipfile.ZipFile(part, "w", zipfile.ZIP_STORED, allowZip64=True) as z:
+            for name, dt, shape, blocks in members:
+                with z.open(name + ".npy", "w", force_zip64=True) as f:
+                    np.lib.format.write_array_header_1_0(
+                        f, {"descr": np.lib.format.dtype_to_descr(dt), "fortran_order": False,
+                            "shape": shape})
+                    for b in blocks:
+                        f.write(np.ascontiguousarray(b, dtype=dt).tobytes())
+        os.replace(part, path)
+        return os.path.getsize(path)
+
+    # -- column scaling ------------------------------------------------------
+    def col_norms(self, block_rows=None, gpu_op=None):
+        """Exact column norms, atom by atom: |A_j|^2 = sum |(R @ NS)_j . products|^2."""
+        cached = getattr(self, "_col_norms_cache", None)
+        if cached is None:
+            def job(i):
+                total = np.zeros(self.shape[1])
+                w = [np.concatenate([self._products(t.rest[t.start[i]:t.start[i + 1]], c0, c1)
+                                     for t in self.terms]) for c0, c1 in self._blocks()]
+                for R in self.tables.atom_rows(i):
+                    cols, L = _used_columns(R @ self.NS)
+                    for W in w:
+                        B = L.T @ W
+                        total[cols] += np.einsum("ij,ij->i", B, B)
+                return total
+            squares = np.zeros(self.shape[1])
+            step = 4 * self.tables.threads
+            for i in range(0, self.natoms, step):
+                for part in self.tables.map(job, range(i, min(i + step, self.natoms))):
+                    squares += part
+            cached = self._col_norms_cache = np.sqrt(squares)
+        return cached.copy()
+
+    def jacobi_scale(self, samples=None):
+        """Column norms estimated from a few configurations, for the preconditioning of OLS.
+
+        That scaling is a change of variables: any positive scaling gives the same
         solution, so an estimate only affects the iteration count.  Every sampled
         configuration already averages over all translations of the cell.
         """
         k = int(os.environ.get("PHEASY_MF_NORM_CONFIGS", "4") if samples is None else samples)
         k = max(1, min(k, self.nconf))
         pick = np.unique(((np.arange(k) + 0.5) * self.nconf / k).astype(int))
-        rows = self.explicit_rows(pick)
-
-        def squares(b):
-            C = rows[b:b + 64] @ self.NS
-            return np.bincount(C.indices, C.data ** 2, minlength=self.shape[1])
-        n = np.zeros(self.shape[1])
-        from concurrent.futures import ThreadPoolExecutor
-        with ThreadPoolExecutor(self.threads) as pool:
-            for part in pool.map(squares, range(0, rows.shape[0], 64)):
-                n += part
-        n = np.sqrt(n * (self.nconf / len(pick)))
+        n = self.configurations(pick).col_norms() * np.sqrt(self.nconf / len(pick))
         good = np.isfinite(n) & (n > 1e-12 * n.max())
         return np.where(good, n, np.median(n[good]) if good.any() else 1.0)
 
 
-class GpuDisplacementOperator:
-    """DisplacementSM on one or more cards, with the interface of the resident CGLS.
+class GpuDisplacementOperator(GpuTwoLevelOperator):
+    """DisplacementSM on one or more cards.  GpuTwoLevelOperator(A) returns this class for a
+    matrix-free A, so every solver that runs on the cards gets it.
 
     Every card holds the cluster tables and its own configurations; per product only
     the force-constant vector (p numbers) and the forces cross between cards.
     """
 
-    def __init__(self, A, device_ids=None):
+    def __init__(self, A, device_id=None, extra_workspace_bytes=0, host_factors=None,
+                 device_ids=None):
         from . import gpu_backend as gb
         self.torch = t = gb._torch()
-        ids = gb.resident_device_ids() if device_ids is None else list(device_ids)
-        self._devs = [d if isinstance(d, t.device) else t.device("cuda", int(d)) for d in ids]
+        outer = getattr(A, "_twolevel_scale", None)
+        self.host = A = getattr(A, "_twolevel_base", A)
+        ids = [gb.device() if device_id is None else device_id] if device_ids is None \
+            else list(device_ids)
+        self._devs = [d if isinstance(d, t.device) else
+                      t.device("cuda", d) if isinstance(d, (int, np.integer)) else t.device(d)
+                      for d in ids]
         self._devs = self._devs[:max(1, min(len(self._devs), A.nconf))]
+        self._n_shards = len(self._devs)
         self.device, self.shape = self._devs[0], A.shape
-        self._value_dtype = t.float64
+        self._value_dtype, self._norma = t.float64, None
         self.natoms, self.nconf = A.natoms, A.nconf
+        self.estimated_peak_bytes = A.device_bytes(self._n_shards) + int(extra_workspace_bytes)
         self.scale = t.ones(A.shape[1], dtype=t.float64, device=self.device)
+        self.input_scale = self.scale.clone() if outer is None else \
+            t.as_tensor(np.asarray(outer, dtype=np.float64), device=self.device)
         self.ns, self.ns_t = (self._csr(m, self.device) for m in (A.NS, A.NST))
-        workspace = float(os.environ.get("PHEASY_GPU_MF_WORKSPACE_MB", "1024")) * 1e6
         cache = os.environ.get("PHEASY_GPU_MF_CACHE_GB", "auto").strip().lower()
-        edge = np.linspace(0, A.nconf, len(self._devs) + 1).astype(int)
+        edge = np.linspace(0, A.nconf, self._n_shards + 1).astype(int)
         self.parts = []
         for dev, c0, c1 in zip(self._devs, edge[:-1], edge[1:]):
             with t.cuda.device(dev):
-                part = _Part(self, A, dev, int(c0), int(c1), workspace)
+                workspace = float(os.environ.get("PHEASY_GPU_MF_WORKSPACE_MB", "1024")) * 1e6
                 free = gb._device_free_bytes(dev)
+                if free is not None:
+                    free -= extra_workspace_bytes
+                    workspace = max(1e3, min(workspace, free / 6))
+                part = _Part(self, A, dev, int(c0), int(c1), workspace)
                 if cache != "auto":
                     room = float(cache) * 1e9
                 else:
-                    room = 0.0 if free is None else 0.5 * max(0.0, free - 3 * workspace)
+                    free = gb._device_free_bytes(dev)
+                    room = 0.0 if free is None else \
+                        0.5 * max(0.0, free - extra_workspace_bytes - 3 * workspace)
                 part.fill_cache(room)
             self.parts.append(part)
 
@@ -317,7 +567,7 @@ class GpuDisplacementOperator:
         return self.torch.sparse.mm(M, v[:, None]).flatten()
 
     def matvec(self, v):
-        x = self._spmv(self.ns, v / self.scale)
+        x = self._spmv(self.ns, v / (self.scale * self.input_scale))
         out = []
         for p in self.parts:                    # queued on every card before any result is read
             with self.torch.cuda.device(p.dev):
@@ -334,14 +584,20 @@ class GpuDisplacementOperator:
         z = out[0]
         for part in out[1:]:
             z = z + part.to(self.device)
-        return self._spmv(self.ns_t, z) / self.scale
+        return self._spmv(self.ns_t, z) / (self.scale * self.input_scale)
+
+    def col_norms(self):
+        """Exact, from the displacements on the CPU, for the current scaling."""
+        n = self.torch.as_tensor(self.host.col_norms(), device=self.device)
+        return n / (self.scale * self.input_scale)
 
     def cached_fraction(self):
         done = [b.w is not None for p in self.parts for b in p.batches]
         return sum(done) / max(1, len(done))
 
     def close(self):
-        self.parts, self.ns, self.ns_t, self.scale = [], None, None, None
+        self.parts, self.host = [], None
+        self.ns = self.ns_t = self.scale = self.input_scale = None
 
 
 class _Batch:
@@ -440,9 +696,9 @@ def solve_ols_gpu(A, y, atol, btol, maxiter, jacobi=True):
     ids = gb.resident_device_ids()
     gb.reset_peak_memory(ids)
     clock = [time.time()]
-    norms = A.col_norms() if jacobi else np.ones(A.shape[1])
+    norms = A.jacobi_scale() if jacobi else np.ones(A.shape[1])
     clock.append(time.time())
-    op = GpuDisplacementOperator(A, ids)
+    op = GpuDisplacementOperator(A, device_ids=ids)
     try:
         op.scale = op.torch.as_tensor(norms, dtype=op.torch.float64, device=op.device)
         cached = op.cached_fraction()
