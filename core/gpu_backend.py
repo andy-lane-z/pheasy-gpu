@@ -1979,6 +1979,7 @@ class GpuLassoCV(object):
 
         G_full = At.T @ At
         b_full = At.T @ yt
+        self.alphas = _fit_ckpt().agree("LASSO grid", self.alphas)
 
         cv_tol = float(os.environ.get(
             "PHEASY_CV_TOL", str(max(float(self.tol), 1e-3))))
@@ -2084,9 +2085,30 @@ class GpuLassoCV(object):
                 o_k = float((_e * _e).mean().item())
             return m_k, r_k, o_k
 
+        _wkey = _fit_ckpt().digest(pw)
+
+        def recorded_pass(k, alphas_desc, need_ols):
+            nonlocal _cv_max_n_iter, _cv_hit_cap
+
+            def run():
+                nonlocal _cv_max_n_iter, _cv_hit_cap
+                before, _cv_max_n_iter, _cv_hit_cap = (_cv_max_n_iter, _cv_hit_cap), 0, False
+                out = fold_pass(k, alphas_desc, need_ols)
+                info = {"n_iter": _cv_max_n_iter, "converged": not _cv_hit_cap}
+                _cv_max_n_iter, _cv_hit_cap = before
+                return {"out": out, "x": fold_x[k], "chain": fold_state[k], "info": info}
+            done = _fit_ckpt().step("LASSO fold %d, dense on a card" % (k + 1),
+                                  {"alphas": alphas_desc, "ols": need_ols, "x0": fold_x[k], "chain": fold_state[k],
+                                   "weights": _wkey, "tol": cv_tol}, run, limit=cv_max_iter)
+            _cv_max_n_iter = max(_cv_max_n_iter, done["info"]["n_iter"])
+            _cv_hit_cap = _cv_hit_cap or not done["info"]["converged"]
+            fold_x[k] = None if done["x"] is None else torch.as_tensor(done["x"], device=At.device)
+            fold_state[k] = done["chain"]
+            return done["out"]
+
         _desc = self.alphas[::-1]
         for k in range(n_folds):
-            m_k, r_k, o_k = fold_pass(k, _desc, _ols_on)
+            m_k, r_k, o_k = recorded_pass(k, _desc, _ols_on)
             mse_path[:, k] = m_k[::-1]
             resolved[:, k] = r_k[::-1]
             if _ols_on:
@@ -2110,7 +2132,7 @@ class GpuLassoCV(object):
             new_mse = np.full((new.size, n_folds), np.nan)
             new_res = np.zeros((new.size, n_folds), dtype=bool)
             for k in range(n_folds):
-                m_k, r_k, _ = fold_pass(k, new[::-1], False)
+                m_k, r_k, _ = recorded_pass(k, new[::-1], False)
                 new_mse[:, k] = m_k[::-1]
                 new_res[:, k] = r_k[::-1]
             self.alphas = np.concatenate([new, self.alphas])
@@ -2155,19 +2177,27 @@ class GpuLassoCV(object):
                 S_f, s_f, lip_f, pw_f = G_full, b_full, _power_lipschitz(G_full), pw
             # full-data descending warm-start path down to alpha* only (the
             # path below alpha* is never used)
-            x_full = None
-            for a_i in range(n_alphas - 1, best_i, -1):
-                x_full, nit = _fista_gram(S_f, s_f, float(self.alphas[a_i]), x0=x_full,
-                                          max_iter=cv_max_iter, tol=cv_tol,
-                                          lipschitz=lip_f, penalty_weights=pw_f,
-                                          n_samples=n_samples, _info={},
-                                          alpha_tol_ratio=_ratio, quiet=True)
-                _cv_max_n_iter = max(_cv_max_n_iter, nit)
-            z_t, nfin = _fista_gram(S_f, s_f, self.alpha_, x0=x_full,
-                                    max_iter=self.max_iter, tol=float(self.tol),
-                                    lipschitz=lip_f, penalty_weights=pw_f,
-                                    n_samples=n_samples, _info=final_info,
-                                    alpha_tol_ratio=_ratio)
+            def path_and_refit():
+                x_full, info, largest = None, {}, 0
+                for a_i in range(n_alphas - 1, best_i, -1):
+                    x_full, nit = _fista_gram(S_f, s_f, float(self.alphas[a_i]), x0=x_full,
+                                              max_iter=cv_max_iter, tol=cv_tol,
+                                              lipschitz=lip_f, penalty_weights=pw_f,
+                                              n_samples=n_samples, _info={},
+                                              alpha_tol_ratio=_ratio, quiet=True)
+                    largest = max(largest, nit)
+                z, nit = _fista_gram(S_f, s_f, self.alpha_, x0=x_full,
+                                     max_iter=self.max_iter, tol=float(self.tol),
+                                     lipschitz=lip_f, penalty_weights=pw_f,
+                                     n_samples=n_samples, _info=info,
+                                     alpha_tol_ratio=_ratio)
+                return {"x": z, "info": info, "n_iter": nit, "path_n_iter": largest}
+            done = _fit_ckpt().step("LASSO path and refit, dense on a card",
+                                  {"alphas": self.alphas[best_i:], "weights": _wkey, "path": [cv_max_iter, cv_tol]},
+                                  path_and_refit, limit=self.max_iter)
+            z_t, nfin = torch.as_tensor(done["x"], device=At.device), done["n_iter"]
+            final_info.update(done["info"])
+            _cv_max_n_iter = max(_cv_max_n_iter, done["path_n_iter"])
             if red_full is not None:
                 coef_t = red_full.to_full(z_t)
                 # certificate of the reduced problem: relative to the penalized
@@ -2265,6 +2295,10 @@ class GpuRidgeCV(object):
                                         np.asarray(A64[va], dtype=np.float64), y64[va], alphas)
 
         def _fold(k, dev):
+            return _fit_ckpt().step("RIDGE fold %d, dense on a card" % (k + 1), {"alphas": alphas},
+                                  lambda: {"mse": _fold_errors(k, dev)})["mse"]
+
+        def _fold_errors(k, dev):
             tr, va = splits[k]
             # [M1] torch's CURRENT device is thread-local and inherits cuda:0;
             # cuSOLVER handles/workspace follow the current device, so pin the
@@ -2327,10 +2361,11 @@ class GpuRidgeCV(object):
                   % float(alphas[0]), flush=True)
         self.alpha_ = float(alphas[best_i])
         # final refit at the selected alpha (closed form, full data, device())
-        At = _to_torch(A64, torch.float64)
-        yt = _to_torch(y64, torch.float64).reshape(-1)
-        coef, how = _dls().ridge_fit(At, yt, self.alpha_)
-        self.coef_ = _to_numpy(coef, np.float64)
+        coef, how = _fit_ckpt().step(
+            "RIDGE refit, dense on a card", {"alpha": self.alpha_},
+            lambda: _dls().ridge_fit(_to_torch(A64, torch.float64),
+                                     _to_torch(y64, torch.float64).reshape(-1), self.alpha_))
+        self.coef_ = _to_numpy(coef, np.float64) if isinstance(coef, torch.Tensor) else coef
         self.intercept_ = 0.0
         self.mse_path_ = mse_path
         self.regularized_solver_info_ = {
@@ -3535,11 +3570,12 @@ def solve_resident_subset(base, target, columns, rows=None, column_scale=None,
         raise ValueError("subset target must match full operator row count")
     if view.rows is not None:
         y = y.index_select(0, view.rows)
+    saving = _saving(_fit_ckpt().claim())
     if ridge_alpha > 0:
         coef, info = _iterative_ridge_tensor(view, y, ridge_alpha, atol, btol, maxiter,
-                                             penalty_scale=view.column_scale)
+                                             penalty_scale=view.column_scale, **saving)
     else:
-        coef, info = _iterative_lstsq_tensor(view, y, atol, btol, maxiter)
+        coef, info = _iterative_lstsq_tensor(view, y, atol, btol, maxiter, **saving)
     info = dict(info, n_samples=view.shape[0], n_features=view.shape[1],
                 fit_scope="full" if rows is None else "fold", ridge_alpha=float(ridge_alpha))
     _floor_reasons = ("precision_floor", "stall_above_floor")
@@ -3558,13 +3594,37 @@ def solve_resident_subset(base, target, columns, rows=None, column_scale=None,
     return coef / view.column_scale, info
 
 
-def iterative_ridge(A, y, alpha, atol=1e-8, btol=1e-8, maxiter=5000, rows=None, x0=None):
+def iterative_ridge(A, y, alpha, atol=1e-8, btol=1e-8, maxiter=5000, rows=None, x0=None,
+                    checkpoint=None):
     """Solve ridge on a CUDA-resident operator, returning NumPy coefficients."""
-    x, info = _iterative_ridge_tensor(A, y, alpha, atol, btol, maxiter, rows, x0=x0)
+    x, info = _iterative_ridge_tensor(A, y, alpha, atol, btol, maxiter, rows, x0=x0, **_saving(checkpoint))
     return x.detach().cpu().numpy(), info
 
 
-def _iterative_ridge_tensor(A, y, alpha, atol=1e-8, btol=1e-8, maxiter=5000, rows=None, penalty_scale=None, x0=None):
+def _fit_ckpt():
+    """core/fit_checkpoint.py, imported on first use: this file is also loaded on its own."""
+    from . import fit_checkpoint
+    return fit_checkpoint
+
+
+def _saving(checkpoint):
+    """The checkpoint argument, only when there is one."""
+    return {} if checkpoint is None else {"checkpoint": checkpoint}
+
+
+def _recorded_solve(name, key, limit, like, solve, keep_last=True):
+    """(x, info) of solve(), a step of the running fit (core/fit_checkpoint.py); x like `like`."""
+    import torch
+
+    def run():
+        x, info = solve()
+        return {"x": x, "info": info}
+    done = _fit_ckpt().step(name + ", resident", key, run, limit=limit, keep_last=keep_last)
+    return torch.as_tensor(done["x"], dtype=like.dtype, device=like.device), done["info"]
+
+
+def _iterative_ridge_tensor(A, y, alpha, atol=1e-8, btol=1e-8, maxiter=5000, rows=None, penalty_scale=None, x0=None,
+                            checkpoint=None):
     """Augmented CGLS with CUDA coefficient output."""
     torch = A.torch
     dev = A.device
@@ -3612,7 +3672,7 @@ def _iterative_ridge_tensor(A, y, alpha, atol=1e-8, btol=1e-8, maxiter=5000, row
             return A.rmatvec(z[:A.shape[0]] * mask) + sa * z[A.shape[0]:]
     return _iterative_lstsq_tensor(Augmented(),
                                    torch.cat((y * mask, y.new_zeros(A.shape[1]))),
-                                   atol, btol, maxiter, x0)
+                                   atol, btol, maxiter, x0, **_saving(checkpoint))
 
 
 def _operator_norm_estimate(A, iters=10):
@@ -3639,8 +3699,7 @@ def iterative_lstsq(A, y, atol=1e-8, btol=1e-8, maxiter=5000, checkpoint=None):
     checkpoint: an opened core.ols_checkpoint.Checkpoint; the solve continues from its
     state and saves its own.
     """
-    x, info = _iterative_lstsq_tensor(A, y, atol, btol, maxiter,
-                                      **({} if checkpoint is None else {"checkpoint": checkpoint}))
+    x, info = _iterative_lstsq_tensor(A, y, atol, btol, maxiter, **_saving(checkpoint))
     return x.detach().cpu().numpy(), info
 
 
@@ -4302,7 +4361,27 @@ def _fista_twolevel(A, y, alpha, x0, max_iter, tol, lipschitz, rows=None, penalt
     best_x = None
     stalls = 0
     measured_floor = None
-    for it in range(int(max_iter)):
+    state = _fit_ckpt().claim()
+    first = 0
+
+    def running():
+        arrays = dict(x=x, z=z, momentum=momentum, L=L)
+        if best_x is not None:
+            arrays["best_x"] = best_x
+        return ("FISTA resident", n_iter, dict(prev_f=prev_f, n_inflate=n_inflate, best_kkt=best_kkt, stalls=stalls),
+                {k: _to_numpy(v) for k, v in arrays.items()})
+
+    saved = None if state is None else state.resume("FISTA resident")
+    if saved is not None:
+        first = n_iter = saved["itn"]
+        x, z, momentum, L = (torch.as_tensor(saved[k], dtype=y.dtype, device=y.device)
+                             for k in ("x", "z", "momentum", "L"))
+        prev_f, n_inflate, best_kkt, stalls = (saved[k] for k in ("prev_f", "n_inflate", "best_kkt", "stalls"))
+        if "best_x" in saved:
+            best_x = torch.as_tensor(saved["best_x"], dtype=y.dtype, device=y.device)
+    for it in range(first, int(max_iter)):
+        if state is not None and it > first and state.due():
+            state.save(*running())
         n_iter = it + 1
         residual = (A.matvec(z) - y) * mask
         grad = A.rmatvec(residual)
@@ -4417,6 +4496,8 @@ def _fista_twolevel(A, y, alpha, x0, max_iter, tol, lipschitz, rows=None, penalt
                 x = best_x
                 stop_reason = "stall_above_floor"
                 break
+    if state is not None and stop_reason == "iteration_limit":
+        state.save_last(*running())
     certificate = kkt(x)
     value = float(certificate.item())
     if stop_reason == "converged_measured_floor":
@@ -4471,8 +4552,23 @@ def _masked_cgls(A, y, rows=None, x0=None, tol=1e-6, maxiter=2000, refresh=50):
     kkt = float(s.abs().max().item()) / scale
     best_kkt, best_x = kkt, x.clone()
     n_iter = 0
+    state = _fit_ckpt().claim()
+
+    def running():
+        return ("masked CGLS", n_iter, dict(kkt=kkt, best_kkt=best_kkt),
+                {k: _to_numpy(v) for k, v in dict(x=x, r=r, p=p, gamma=gamma, best_x=best_x).items()})
+
+    first = 0
+    saved = None if state is None else state.resume("masked CGLS")
+    if saved is not None:
+        first = n_iter = saved["itn"]
+        kkt, best_kkt = saved["kkt"], saved["best_kkt"]
+        x, r, p, gamma, best_x = (torch.as_tensor(saved[k], dtype=y.dtype, device=y.device)
+                                  for k in ("x", "r", "p", "gamma", "best_x"))
     stop = "converged" if kkt <= tol else "iteration_limit"
     while kkt > tol and n_iter < int(maxiter):
+        if state is not None and n_iter > first and state.due():
+            state.save(*running())
         q = A.matvec(p) * mask
         denom = torch.dot(q, q)
         if not bool(torch.isfinite(denom).item()) or float(denom.item()) <= 0.0:
@@ -4499,6 +4595,8 @@ def _masked_cgls(A, y, rows=None, x0=None, tol=1e-6, maxiter=2000, refresh=50):
             break
         p = s.clone() if honest else s + (gamma_new / gamma) * p
         gamma = gamma_new
+    if state is not None and stop == "iteration_limit":
+        state.save_last(*running())
     # certify the delivered vector on the recomputed residual
     r = ym - A.matvec(x) * mask
     kkt = float(A.rmatvec(r).abs().max().item()) / scale
@@ -4731,7 +4829,8 @@ class GpuTwoLevelLassoCV(GpuLassoCV):
             print("[gpu_resident] internal Jacobi scaling (unstandardized model kept "
                   "through the L1 weights)", flush=True)
         print("[gpu_resident] Lipschitz estimate started", flush=True)
-        L = op.lipschitz()
+        L = torch.as_tensor(_fit_ckpt().step("Lipschitz constant, resident", {}, lambda: {"L": op.lipschitz()})["L"],
+                            dtype=op._value_dtype, device=op.device)
         print("[gpu_resident] Lipschitz estimate ready elapsed=%.2fs" % (time.monotonic() - started), flush=True)
         # [HARM_DENSE] unpenalized block.  Three things change, all derived from
         # ONE resident OLS of y on the free columns (x_top):
@@ -4757,8 +4856,9 @@ class GpuTwoLevelLassoCV(GpuLassoCV):
             pen_mask_t = (~free_t).to(op._value_dtype)
             if jac is not None:
                 pen_mask_t = pen_mask_t / jac      # unit x-space weight -> z-space
-            _xf, _finfo = solve_resident_subset(op, yt, free_idx_np,
-                                                raise_on_nonconvergence=False)
+            _xf, _finfo = _recorded_solve(
+                "unpenalized block", {}, 5000, yt,
+                lambda: solve_resident_subset(op, yt, free_idx_np, raise_on_nonconvergence=False))
             x_top = torch.zeros(A.shape[1], dtype=op._value_dtype, device=op.device)
             x_top[torch.as_tensor(free_idx_np, dtype=torch.long, device=op.device)] = \
                 _xf.to(op._value_dtype)
@@ -4789,8 +4889,10 @@ class GpuTwoLevelLassoCV(GpuLassoCV):
             # error concentrates.  1e-5 is the coarsest setting inside a 1% weight
             # budget on that operator.
             pilot_tol = float(os.environ.get("PHEASY_ALASSO_PILOT_TOL", "1e-5"))
-            pilot, pilot_info = iterative_lstsq(
-                op, yt, atol=pilot_tol, btol=pilot_tol, maxiter=self.max_iter)
+            pilot, pilot_info = _recorded_solve(
+                "ALASSO pilot", {"tol": pilot_tol}, self.max_iter, yt,
+                lambda: iterative_lstsq(op, yt, atol=pilot_tol, btol=pilot_tol, maxiter=self.max_iter,
+                                        **_saving(_fit_ckpt().claim())))
             # Keep the pilot certificate: if it did not converge the weights are
             # still usable, but nothing else in the fit would say so.
             self.pilot_info_ = dict(pilot_info) if isinstance(pilot_info, dict) else pilot_info
@@ -4852,6 +4954,8 @@ class GpuTwoLevelLassoCV(GpuLassoCV):
             # [FIX RES-JACOBI] plain LASSO in z = s*x: weight 1/s keeps the
             # unstandardized penalty alpha*|x_j| exactly
             penalty_weights = 1.0 / jac
+        self.alphas = _fit_ckpt().agree("LASSO grid", self.alphas)
+        _wkey = _fit_ckpt().digest(penalty_weights)
         cv_tol = float(os.environ.get("PHEASY_CV_TOL", str(max(self.tol, 1e-3))))
         # CV only needs the MSE *ranking* across alphas, not a tight solution per
         # alpha. The mid-grid alphas (the sparse->dense transition) converge
@@ -4911,8 +5015,10 @@ class GpuTwoLevelLassoCV(GpuLassoCV):
                     x = None if st["x"] is None else st["x"].to(worker.device)
                     if not st["started"] and free_idx_np is not None:
                         # [HARM_DENSE] top-of-grid solution on THIS fold's rows
-                        _xk, _ = solve_resident_subset(worker, target, free_idx_np, rows=tr,
-                                                       raise_on_nonconvergence=False)
+                        _xk, _ = _recorded_solve(
+                            "unpenalized block, fold %d" % (k + 1), {}, 5000, target,
+                            lambda: solve_resident_subset(worker, target, free_idx_np, rows=tr,
+                                                          raise_on_nonconvergence=False))
                         x = torch.zeros(A.shape[1], dtype=target.dtype, device=worker.device)
                         x[torch.as_tensor(free_idx_np, dtype=torch.long,
                                           device=worker.device)] = _xk.to(target.dtype)
@@ -4928,11 +5034,14 @@ class GpuTwoLevelLassoCV(GpuLassoCV):
                             continue
                         # CV folds are a capped, ranking-only approximation by design:
                         # hitting the cap is information (see _cv_hit_cap), not waste.
-                        x, info = _fista_twolevel(worker, target, alpha, x,
-                                                 cv_cap, cv_tol, estimate, trt,
-                                                 penalty_weights=pw_dev, n_samples=int(trt.numel()),
-                                                 auto_floor=False, alpha_tol_ratio=_ratio,
-                                                 quiet=True)
+                        x, info = _recorded_solve(
+                            "LASSO fold %d" % (k + 1),
+                            {"alpha": alpha, "x0": x, "weights": _wkey, "tol": cv_tol}, cv_cap, target,
+                            lambda: _fista_twolevel(worker, target, alpha, x,
+                                                    cv_cap, cv_tol, estimate, trt,
+                                                    penalty_weights=pw_dev, n_samples=int(trt.numel()),
+                                                    auto_floor=False, alpha_tol_ratio=_ratio,
+                                                    quiet=True), keep_last=False)
                         err = worker.matvec(x)[vat] - target[vat]
                         values[j] = float(err.square().mean().item())
                         res_i = bool(info.get("resolved", True)) if _aware else True
@@ -4962,8 +5071,9 @@ class GpuTwoLevelLassoCV(GpuLassoCV):
                         _pm = st["pen_rel_min"]
                         _need = cv_tol if _pm is None else min(cv_tol, _pm)
                         _tol_o = max(_rho * _need, _prec_floor)
-                        x_o, ols_info = _masked_cgls(worker, target, trt, x0=x, tol=_tol_o,
-                                                     maxiter=ols_cap)
+                        x_o, ols_info = _recorded_solve(
+                            "OLS limit, fold %d" % (k + 1), {"x0": x, "tol": _tol_o}, ols_cap, target,
+                            lambda: _masked_cgls(worker, target, trt, x0=x, tol=_tol_o, maxiter=ols_cap))
                         ols_ok = bool(np.isfinite(ols_info["kkt_relative"])
                                       and ols_info["kkt_relative"] <= max(_need, _prec_floor))
                         ols_info["resolved"] = ols_ok
@@ -5053,13 +5163,16 @@ class GpuTwoLevelLassoCV(GpuLassoCV):
             # The exact least-squares fit IS the selected model (alpha* = 0).
             _ols_tol = float(os.environ.get("PHEASY_OLS_ATOL", "1e-8"))
             if torch.device(op.device).type == "cuda":
-                x, info = _iterative_lstsq_tensor(op, yt, _ols_tol, _ols_tol,
-                                                  max(int(self.max_iter), 5000))
+                x, info = _recorded_solve(
+                    "OLS limit, all data", {"tol": _ols_tol}, max(int(self.max_iter), 5000), yt,
+                    lambda: _iterative_lstsq_tensor(op, yt, _ols_tol, _ols_tol, max(int(self.max_iter), 5000),
+                                                    **_saving(_fit_ckpt().claim())))
                 info = dict(info)
             else:
-                x, info = _masked_cgls(op, yt, None, x0=None,
-                                       tol=max(float(self.tol), _prec_floor),
-                                       maxiter=max(int(self.max_iter), 5000))
+                _tol_o = max(float(self.tol), _prec_floor)
+                x, info = _recorded_solve(
+                    "OLS limit, all data", {"tol": _tol_o}, max(int(self.max_iter), 5000), yt,
+                    lambda: _masked_cgls(op, yt, None, x0=None, tol=_tol_o, maxiter=max(int(self.max_iter), 5000)))
             info.setdefault("n_iter", info.get("itn", 0))
             print("[gpu_resident] final: OLS limit (alpha* = 0) n_iter=%d converged=%s "
                   "elapsed=%.2fs" % (info["n_iter"], info.get("converged"),
@@ -5072,16 +5185,20 @@ class GpuTwoLevelLassoCV(GpuLassoCV):
             for i in range(len(self.alphas) - 1, best_i - 1, -1):
                 # The alpha-path walk is warm-started and capped on purpose (each
                 # alpha only needs to be roughly right to rank the grid).
-                x, path_info = _fista_twolevel(op, yt, float(self.alphas[i]), x, cv_cap, cv_tol, L,
-                                             penalty_weights=penalty_weights, n_samples=A.shape[0],
-                                             auto_floor=False, alpha_tol_ratio=_ratio,
-                                             quiet=True)
+                x, path_info = _recorded_solve(
+                    "LASSO path", {"alpha": self.alphas[i], "x0": x, "weights": _wkey, "tol": cv_tol}, cv_cap, yt,
+                    lambda: _fista_twolevel(op, yt, float(self.alphas[i]), x, cv_cap, cv_tol, L,
+                                            penalty_weights=penalty_weights, n_samples=A.shape[0],
+                                            auto_floor=False, alpha_tol_ratio=_ratio,
+                                            quiet=True), keep_last=False)
                 print("[gpu_resident] full-path alpha=%.6e n_iter=%d kkt=%.3e converged=%s elapsed=%.2fs" %
                       (self.alphas[i], path_info["n_iter"], path_info["kkt_relative"],
                        path_info["converged"], time.monotonic() - started), flush=True)
-            x, info = _fista_twolevel(op, yt, self.alpha_, x, self.max_iter, self.tol, L,
-                                      penalty_weights=penalty_weights, n_samples=A.shape[0],
-                                      alpha_tol_ratio=_ratio)
+            x, info = _recorded_solve(
+                "LASSO refit", {"alpha": self.alpha_, "x0": x, "weights": _wkey}, self.max_iter, yt,
+                lambda: _fista_twolevel(op, yt, self.alpha_, x, self.max_iter, self.tol, L,
+                                        penalty_weights=penalty_weights, n_samples=A.shape[0],
+                                        alpha_tol_ratio=_ratio))
             print("[gpu_resident] final alpha=%.6e n_iter=%d kkt=%.3e converged=%s elapsed=%.2fs" %
                   (self.alpha_, info["n_iter"], info["kkt_relative"], info["converged"],
                    time.monotonic() - started), flush=True)

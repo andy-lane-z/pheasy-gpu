@@ -1783,10 +1783,11 @@ class WorkFlow(object):
                             break
             except Exception:
                 pass
+            # a fit cut off by a time limit continues when it is started again; =0 turns it off
             if settings.MODEL.upper() == "OLS":
-                # a fit cut off by a time limit continues when it is started again;
-                # PHEASY_OLS_CHECKPOINT=0 turns this off
                 os.environ.setdefault("PHEASY_OLS_CHECKPOINT", "ols_checkpoint.npz")
+            else:
+                os.environ.setdefault("PHEASY_FIT_CHECKPOINT", "fit_checkpoint")
             optimizer.fit(SM, FM)
             fit_results = optimizer.results
             fit_metrics = optimizer.metrics
@@ -1836,6 +1837,7 @@ class WorkFlow(object):
             for _cname, _cmod in (("optimizer", "pheasy_gpu.core.optimizer"),
                                   ("matrix_free", "pheasy_gpu.core.matrix_free"),
                                   ("ols_checkpoint", "pheasy_gpu.core.ols_checkpoint"),
+                                  ("fit_checkpoint", "pheasy_gpu.core.fit_checkpoint"),
                                   ("run_pheasy", __name__)):
                 try:
                     import hashlib as _hl

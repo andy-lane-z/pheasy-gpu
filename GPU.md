@@ -205,8 +205,36 @@ the products on a card.
 * Scripts that call `Optimizer` have to set `PHEASY_OLS_CHECKPOINT`, and call `discard_checkpoint()` after
   saving the results.
 
-Not covered: the other methods, and `--fix_fc2`, whose sparse matrix goes to SciPy's LSQR. The exact
-normal-equation solve of small problems has nothing to save. Test: `python -m unittest dev.test_ols_checkpoint`.
+With `--fix_fc2` the solver is LSQR; it is saved the same way, and its iteration limit is `PHEASY_LSQR_MAXITER`.
+The exact normal-equation solve of small problems has nothing to save. Test:
+`python -m unittest dev.test_ols_checkpoint`.
+
+**Interrupted fits of the other methods (`PHEASY_FIT_CHECKPOINT`).** RIDGE, LASSO, ALASSO, RFE-OLS, RFE-OLS-TSQR
+and ARDR are sequences of solves: one per fold and penalty, one per elimination round, a refit on all the data.
+`run_pheasy -f` keeps the results of the finished ones and the states of the running ones in `fit_checkpoint/`,
+saved every 10 minutes. The same command, started again in the same directory, takes the finished solves from
+there and continues the others. Selected penalty, support and coefficients are those of an uninterrupted fit,
+bit for bit on the CPU, and within the reproducibility of the products on a card.
+
+* Every fit has its own subdirectory, named after the method, forces, shape, precision, folds and settings
+  (options and `PHEASY_*` variables). An interrupted fit with other settings is left alone, and the log names what
+  differs. `A^T y` is compared too: with other displacements, cutoffs or constraints the fit starts from the
+  beginning. Threads, cards and memory limits may change; going from the CPU to the cards or back does the
+  unfinished work again.
+* Iteration limits may change as well. Solves that had converged are reused, and those that had hit the limit are
+  done again; refits and elimination solves go on from their last iterate.
+* The subdirectory is deleted once the force constants are on disk. A fit that is not accepted keeps it. A fit
+  shorter than the interval writes nothing.
+* What starts over after an interruption: building Gram matrices, a dense factorization (Cholesky, QR,
+  eigendecomposition) that was running, and, for LASSO and ALASSO on a small dense matrix, the whole cross-validation
+  by coordinate descent (scikit-learn) or the current fold (card).
+* `PHEASY_FIT_CHECKPOINT=0` turns it off, another value is the directory; `PHEASY_FIT_CHECKPOINT_SECS` (600) is the
+  interval. For timings, start without a directory left by an interrupted run; `results["checkpoint"]` in
+  `fit_manifest.json` tells how many solves were reused and how long the earlier runs took.
+* Scripts that call `Optimizer` have to set `PHEASY_FIT_CHECKPOINT`, and call `discard_checkpoint()` after saving
+  the results.
+
+Test: `python -m unittest dev.test_fit_checkpoint`.
 
 CGLS stopping tests use `normar <= atol * norma * normr` or
 `normr <= btol * normb + atol * norma * normx`. `norma` is a deterministic

@@ -9,6 +9,8 @@ continued solve performs the same arithmetic as an uninterrupted one.
                                  ols_checkpoint.npz, a script has to ask for it.
     PHEASY_OLS_CHECKPOINT_SECS   seconds between two saves (600)
 
+The other methods solve many small problems; core/fit_checkpoint.py keeps those.
+
 A file is used only for the problem it was written for: same forces, shape, precision and
 ridge, and the same A^T y, which changes with the displacements, the cutoffs and the
 symmetry constraints.  The tolerances and the iteration limit may differ.
@@ -26,6 +28,20 @@ from numpy.linalg import norm
 from scipy.sparse.linalg import aslinearoperator
 
 DEFAULT_FILE = "ols_checkpoint.npz"
+
+
+def write_npz(path, part, **arrays):
+    """Write `part` completely, then give it its name: a killed job leaves the old file."""
+    try:
+        with open(part, "wb") as f:
+            np.savez(f, **arrays)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(part, path)
+    except OSError:
+        if os.path.exists(part):
+            os.remove(part)
+        raise
 
 
 class Checkpoint:
@@ -101,20 +117,14 @@ class Checkpoint:
         """Replace the file in one step; a full disk costs the checkpoint, not the fit."""
         head = {"solver": solver, "itn": int(itn), "problem": self._meta, "scalars": scalars,
                 "seconds": self.seconds()}
-        part = self.path + ".part"
         try:
-            with open(part, "wb") as f:
-                np.savez(f, head=json.dumps(head), gradient=self._gradient, scale=self.scale, **arrays)
-                f.flush()
-                os.fsync(f.fileno())
-            os.replace(part, self.path)
+            write_npz(self.path, self.path + ".part", head=json.dumps(head),
+                      gradient=self._gradient, scale=self.scale, **arrays)
             if not self.owned:
                 print("[OLS] state saved to %s at iteration %d, then every %g s; the same fit "
                       "started again continues from it" % (self.path, itn, self.every), flush=True)
             self.owned = True
         except OSError as exc:
-            if os.path.exists(part):
-                os.remove(part)
             if not self._warned:
                 print("[OLS] state not saved to %s (%s); the fit goes on" % (self.path, exc), flush=True)
             self._warned = True
@@ -152,13 +162,16 @@ class Checkpoint:
             limit = info.get("istop") == 7 or info.get("stop_reason") == "iteration_limit"
             print("[OLS] not converged; the last state is kept in %s.  The same fit%s goes on from it; "
                   "delete the file to start over"
-                  % (self.path, " with a larger PHEASY_OLS_MAXITER" if limit else ""), flush=True)
+                  % (self.path, " with a larger %s" % ("PHEASY_LSQR_MAXITER" if info.get("solver") == "LSQR"
+                                                           else "PHEASY_OLS_MAXITER") if limit else ""),
+                  flush=True)
         return info
 
 
-# LSMR below follows scipy.sparse.linalg.lsmr operation by operation (same results, bit for
-# bit), with its state in one place so that it can be saved.  The algorithm is by D. C.-L.
-# Fong and M. A. Saunders, SIAM J. Sci. Comput. 33, 2950 (2011).
+# LSMR and LSQR below follow scipy.sparse.linalg.lsmr and lsqr operation by operation (same
+# results, bit for bit), with their state in one place so that it can be saved.  The
+# algorithms are by D. C.-L. Fong and M. A. Saunders, SIAM J. Sci. Comput. 33, 2950 (2011),
+# and C. C. Paige and M. A. Saunders, ACM Trans. Math. Softw. 8, 43 (1982).
 #
 # Copyright (C) 2010 David Fong and Michael Saunders
 # Copyright (c) 2001-2002 Enthought, Inc. 2003, SciPy Developers.  All rights reserved.
@@ -204,7 +217,19 @@ def _sym_ortho(a, b):
     return c, c * tau, a / c
 
 
-def lsmr(A, b, damp=0.0, atol=1e-8, btol=1e-8, conlim=1e8, maxiter=5000, checkpoint=None):
+def _start(A, b, normb, x0, reached):
+    """(b - A x, x, its norm); `reached`, from another solver, is dropped if it diverged."""
+    for x, trusted in ((x0, True), (reached, False)):
+        if x is not None:
+            x = np.array(x, dtype=np.float64)
+            u = b - A.matvec(x)
+            beta = norm(u)
+            if trusted or beta <= normb:
+                return u, x, beta
+    return b, np.zeros(A.shape[1]), normb
+
+
+def lsmr(A, b, damp=0.0, atol=1e-8, btol=1e-8, conlim=1e8, maxiter=5000, x0=None, checkpoint=None):
     """scipy.sparse.linalg.lsmr with a checkpoint; returns the same tuple."""
     A = aslinearoperator(A)
     b = np.asarray(b, dtype=np.float64).ravel()
@@ -219,13 +244,7 @@ def lsmr(A, b, damp=0.0, atol=1e-8, btol=1e-8, conlim=1e8, maxiter=5000, checkpo
         itn = saved["itn"]
         istop = 0 if itn < maxiter else saved["istop"] or 7
     else:
-        x = checkpoint.coefficients("LSMR")
-        if x is not None:
-            x = np.array(x, dtype=np.float64)
-            u = b - A.matvec(x)
-            beta = norm(u)
-        if x is None or not beta <= normb:              # nothing to start from, or it diverged
-            u, x, beta = b, np.zeros(A.shape[1]), normb
+        u, x, beta = _start(A, b, normb, x0, checkpoint.coefficients("LSMR"))
         if beta > 0:
             u = (1 / beta) * u
             v = A.rmatvec(u)
@@ -323,3 +342,118 @@ def lsmr(A, b, damp=0.0, atol=1e-8, btol=1e-8, conlim=1e8, maxiter=5000, checkpo
             checkpoint.save(*state())
     checkpoint.save_last(*state())
     return x, istop, itn, normr, normar, normA, condA, normx
+
+
+_LSQR_VECTORS = ("u", "v", "w", "x")
+_LSQR_SCALARS = ("alfa", "beta", "rhobar", "phibar", "anorm", "acond", "ddnorm", "res2", "xnorm",
+                 "xxnorm", "z", "cs2", "sn2", "r1norm", "r2norm", "arnorm")
+
+
+def lsqr(A, b, damp=0.0, atol=1e-8, btol=1e-8, conlim=1e8, iter_lim=5000, checkpoint=None):
+    """scipy.sparse.linalg.lsqr with a checkpoint; returns the same tuple."""
+    A = aslinearoperator(A)
+    b = np.asarray(b, dtype=np.float64).ravel()
+    bnorm, eps, dampsq = norm(b), np.finfo(np.float64).eps, damp**2
+    ctol = 1 / conlim if conlim > 0 else 0
+    saved = checkpoint.resume("LSQR")
+    if saved is not None:
+        u, v, w, x = [np.array(saved[k], dtype=np.float64) for k in _LSQR_VECTORS]
+        (alfa, beta, rhobar, phibar, anorm, acond, ddnorm, res2, xnorm, xxnorm, z, cs2, sn2,
+         r1norm, r2norm, arnorm) = [saved[k] for k in _LSQR_SCALARS]
+        itn = saved["itn"]
+        istop = 0 if itn < iter_lim else saved["istop"] or 7
+    else:
+        u, x, beta = _start(A, b, bnorm, None, checkpoint.coefficients("LSQR"))
+        if beta > 0:
+            u = (1 / beta) * u
+            v = A.rmatvec(u)
+            alfa = norm(v)
+        else:
+            v, alfa = x.copy(), 0
+        if alfa > 0:
+            v = (1 / alfa) * v
+        w = v.copy()
+        itn = istop = 0
+        anorm = acond = ddnorm = res2 = xnorm = xxnorm = z = sn2 = 0
+        cs2 = -1
+        rhobar, phibar = alfa, beta
+        r1norm = r2norm = beta
+        arnorm = alfa * beta
+        if arnorm == 0:
+            return x, istop, itn, r1norm, r2norm, anorm, acond, arnorm, xnorm, np.zeros(A.shape[1])
+
+    def state():
+        values = (alfa, beta, rhobar, phibar, anorm, acond, ddnorm, res2, xnorm, xxnorm, z, cs2, sn2,
+                  r1norm, r2norm, arnorm)
+        scalars = dict({k: float(q) for k, q in zip(_LSQR_SCALARS, values)}, istop=istop)
+        return "LSQR", itn, scalars, dict(zip(_LSQR_VECTORS, (u, v, w, x)))
+
+    while itn < iter_lim:
+        itn = itn + 1
+        # bidiagonalization: beta u = A v - alfa u, alfa v = A^T u - beta v
+        u = A.matvec(v) - alfa * u
+        beta = norm(u)
+        if beta > 0:
+            u = (1 / beta) * u
+            anorm = sqrt(anorm**2 + alfa**2 + beta**2 + dampsq)
+            v = A.rmatvec(u) - beta * v
+            alfa = norm(v)
+            if alfa > 0:
+                v = (1 / alfa) * v
+        # eliminate the damping parameter
+        if damp > 0:
+            rhobar1 = sqrt(rhobar**2 + dampsq)
+            cs1 = rhobar / rhobar1
+            sn1 = damp / rhobar1
+            psi = sn1 * phibar
+            phibar = cs1 * phibar
+        else:
+            rhobar1, psi = rhobar, 0.
+        # eliminate the subdiagonal element of the bidiagonal matrix
+        cs, sn, rho = _sym_ortho(rhobar1, beta)
+        theta = sn * alfa
+        rhobar = -cs * alfa
+        phi = cs * phibar
+        phibar = sn * phibar
+        tau = sn * phi
+        dk = (1 / rho) * w
+        x = x + (phi / rho) * w
+        w = v + (-theta / rho) * w
+        ddnorm = ddnorm + norm(dk)**2
+        # estimate of ||x||
+        delta = sn2 * rho
+        gambar = -cs2 * rho
+        rhs = phi - delta * z
+        zbar = rhs / gambar
+        xnorm = sqrt(xxnorm + zbar**2)
+        gamma = sqrt(gambar**2 + theta**2)
+        cs2 = gambar / gamma
+        sn2 = theta / gamma
+        z = rhs / gamma
+        xxnorm = xxnorm + z**2
+        # estimates of cond(A), ||r|| and ||A^T r||
+        acond = anorm * sqrt(ddnorm)
+        res2 = res2 + psi**2
+        rnorm = sqrt(phibar**2 + res2)
+        arnorm = alfa * abs(tau)
+        r1norm = r2norm = rnorm
+        if damp > 0:
+            r1sq = rnorm**2 - dampsq * xxnorm
+            r1norm = sqrt(abs(r1sq)) if r1sq >= 0 else -sqrt(abs(r1sq))
+        # stopping tests
+        test1 = rnorm / bnorm
+        test2 = arnorm / (anorm * rnorm + eps)
+        test3 = 1 / (acond + eps)
+        t1 = test1 / (1 + anorm * xnorm / bnorm)
+        rtol = btol + atol * anorm * xnorm / bnorm
+        for code, met in ((7, itn >= iter_lim), (6, 1 + test3 <= 1), (5, 1 + test2 <= 1),
+                          (4, 1 + t1 <= 1), (3, test3 <= ctol), (2, test2 <= atol),
+                          (1, test1 <= rtol)):
+            if met:
+                istop = code
+        if istop != 0:
+            break
+        if checkpoint.due():
+            checkpoint.save(*state())
+    checkpoint.save_last(*state())
+    return x, istop, itn, r1norm, r2norm, anorm, acond, arnorm, xnorm, np.zeros(A.shape[1])

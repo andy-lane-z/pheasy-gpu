@@ -22,9 +22,10 @@ OLS, RIDGE, LASSO, ALASSO and RFE-OLS need nothing else of that size; ARDR and R
 also need dense matrices that grow with the square of the number of force constants. See
 "Fits without a sensing matrix in memory" in [`GPU.md`](GPU.md).
 
-**Interrupted OLS fits continue:** the iterative solve saves its state to `ols_checkpoint.npz`
-every 10 minutes. Start the same command again after a time limit and it goes on from there,
-on the CPU and on the cards (`PHEASY_OLS_CHECKPOINT` in [`GPU.md`](GPU.md)).
+**Interrupted fits continue:** every method saves its progress every 10 minutes (OLS to
+`ols_checkpoint.npz`, the others to `fit_checkpoint/`). Start the same command again after a
+time limit and it goes on from there, on the CPU and on the cards (`PHEASY_OLS_CHECKPOINT` and
+`PHEASY_FIT_CHECKPOINT` in [`GPU.md`](GPU.md)).
 
 This is a separate package named `pheasy_gpu` and a separate console command
 `pheasy-gpu`, so it can be installed alongside the original `pheasy` without

@@ -10,8 +10,8 @@ for the authors, to be deleted before submission. All figures are rebuilt from
   `GPU.md`), for all methods. For naphthalene the stored sparse matrix and its transpose take about 60 GB, the
   tables 0.4 GB (null space included). `sm_prime.npz` is still written, a few configurations at a time.
 * ARDR and RFE-OLS-TSQR also need dense p × p matrices (52 GB each for naphthalene), so they stay on MoS2.
-* An OLS fit stopped by a time limit continues when the same command is started again
-  (`ols_checkpoint.npz`). Runs that are timed must not start from such a file.
+* A fit stopped by a time limit continues when the same command is started again (`ols_checkpoint.npz` for OLS,
+  `fit_checkpoint/` for the other methods). Runs that are timed must not start from such files.
 * The runs R2, R3 and R7 now use it, on one RTX 3090. The draft text still describes the stored two-level
   operator; it changes when R2 has numbers from a real card.
 
