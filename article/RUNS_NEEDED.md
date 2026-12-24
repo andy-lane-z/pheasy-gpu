@@ -52,7 +52,7 @@ on GPU and CPU.
 | R4 | Force error on configurations that no fit used: 20 new mirrored pairs (40 configurations) from another random seed, forces from the same MTP, predicted with the written `fc2.hdf5` and `fc3.hdf5`. No refit | relative force error per fit | `holdout.csv`, Fig 4b |
 | R5 | pheasy 0.0.2 (from PyPI) on the same inputs with `-l OLS`, under `/usr/bin/time -v`, with a memory limit through the scheduler so that it cannot take down the node | peak resident memory and how it stopped | `memory.csv` (kind = upstream, measured = 1, note), the memory paragraph |
 | R6 | Wigner κ at 300 K from the fitted FC2 and FC3: first 3 × 5 × 3 as a check, then 9 × 13 × 9. Also write the mode-resolved κP and κC | κ tensors, `kappa-*.hdf5` | `fig5…/data/kappa_sources.csv`, `cumulative.csv`, Table 3, Figs 5a and 5c |
-| R7 | The fit and κ with 50, 200 and 400 pairs, on one RTX 3090 with the settings of R2 (the memory hardly depends on the number of configurations). `cs.pkl`, the null-space files and their `.meta.json` files are the ones of the 100-pair fit; only `disp_matrix.pkl`, `force_matrix.pkl` and `--ndata` change, and only the `-f` stage runs | κP, κC, wall time, peak memory | `kappa_vs_nconf.csv`, `fit_times.csv`, `memory.csv`, `holdout.csv`, Figs 4a, 4b and 5b |
+| R7 | The fit and κ with 200 and 400 pairs (not fewer than 100, see below), on one RTX 3090 with the settings of R2 (the memory hardly depends on the number of configurations). `cs.pkl`, the null-space files and their `.meta.json` files are the ones of the 100-pair fit; only `disp_matrix.pkl`, `force_matrix.pkl` and `--ndata` change, and only the `-f` stage runs | κP, κC, wall time, peak memory | `kappa_vs_nconf.csv`, `fit_times.csv`, `memory.csv`, `holdout.csv`, Figs 4a, 4b and 5b |
 | R11 | CPU baseline for the MnIn2Se4 fits of Figs 2a and 2b with `dev/idle_baseline.py`, on a node allocated exclusively. The script pins cores, tries several process × thread layouts, takes the median of three runs, refuses a busy host and also times a plain NumPy `lstsq`. Run it with the same code version on the GPU | `cpu.json`, `gpu.json` | `fig2…/data/dense_timings.csv`, `fig2…/data/iterative_timings.csv`, `fig1…/data/key_numbers.csv`, `toc_graphic/data/toc_numbers.csv`, Tables 1 and 2, abstract, introduction, summary |
 | R13 | Repeat the MoS2 method screen (Fig 3): seven methods × five FC3 cutoffs (2nd to 6th neighbour: 3.54, 4.49, 5.24, 5.86, 6.50 Å; AutoZT `fit-fc-thermal` S3_sweep) on the existing 36 configurations, each with its own `fit_manifest.json` (`metrics.re`, number of nonzero coefficients). In the archived benchmark six methods share one identical `cutoff_scan.json`, so their force errors are not their own. First report the displacement amplitude and whether the configurations come in mirrored pairs (u, −u) | force error, nonzeros and κ per method and cutoff | `fig3…/data/mos2_scan.csv`, Fig 3c, abstract, MoS2 paragraph |
 | R9 (optional) | RIDGE cross-validation in float32 on the GPU and in float64 on the CPU, same grid | selected penalty, fold-error path | the paragraph on agreement |
@@ -68,6 +68,14 @@ exceed the MTP radius (5.0 Å); 5.2 Å leaves 0.15 % of the third-order force ou
 400 pairs 0.233 / 0.096; finite-difference FC3 from the published forces 0.297 / 0.087. So 100 pairs
 give κ about 26 % below the reference, 200 pairs 19 % and 400 pairs 14 %. The article must show this
 curve (Fig 5b) and must not call the 100-pair κ converged.
+
+**Smallest number of pairs.** In mirrored pairs only F(u) + F(−u) contains FC3, so a pair gives
+3 × 432 − 3 = 1293 equations for FC3, half of what the row count suggests. The 72,883 free FC3 parameters
+at 5.2 Å need at least 57 pairs. With 50 pairs OLS fits its own configurations (R² = 0.9999998) and
+FC3 is not determined. An independent fit of FC3 to 50 pairs, stopped at a gradient of 2e-3, left 7e-5 eV/Å
+on its own configurations but missed the third-order force of new ones by 40 %, and by a factor of 20 along
+modes below 6 THz (100 pairs: 0.4 % and 15 %); κP was 0.0000 on the 3 × 5 × 3 mesh. The pheasy-gpu fit of
+50 pairs gives the same κP. A check on configurations of the fit cannot show this; use the ones of R4.
 
 **What Fig 2a can say.** Clean CPU times (dual EPYC 9755, 256 cores, exclusive node, fastest layout) and
 the best GPU times so far (one RTX 3090; to be repeated on idle host cores, see the rules):
