@@ -8599,6 +8599,23 @@ class Optimizer(object):
                       flush=True)
         else:
             _use_jacobi = _jacobi_env.lower() in ("1", "true", "yes")
+        if getattr(X, "matrix_free", False):
+            # [MATRIX-FREE] the operator is evaluated from the displacements; on the
+            # cards when the GPU is enabled, otherwise by the LSMR below.
+            from . import gpu_backend as _gb
+            if _gb.enabled() and ridge <= 0:
+                try:
+                    from .matrix_free import solve_ols_gpu
+                    coef, info = solve_ols_gpu(X, y, atol, btol, maxiter, jacobi=_use_jacobi)
+                    self._ols_lsmr_info = info
+                    return coef
+                except Exception as exc:
+                    if _gpu_required():
+                        raise RuntimeError("GPU OLS solve failed with fallback disabled: %s"
+                                           % exc) from exc
+                    self._ols_gpu_fallback_reason = "%s: %s" % (type(exc).__name__, exc)
+                    print("[OLS] matrix-free GPU solve failed (%s); solving on the CPU"
+                          % self._ols_gpu_fallback_reason, flush=True)
         # Resident (device-side) OLS: single card, or SHARDED across the devices
         # named by PHEASY_GPU_DEVICES / PHEASY_GPU_NGPU / PHEASY_GPU_SM_DEVICES.
         # Explicitly selecting a device list counts as a request for it.
@@ -9744,7 +9761,9 @@ class Optimizer(object):
         # stop at a precision floor (~1e-3 normal-equation residual on the MgC
         # operator per fit_3090.sh), i.e. not at the least-squares solution.
         # An explicit PHEASY_GPU_OLS_RESIDENT=1 / PHEASY_GPU_TSQR=1 keeps that solver.
+        # A matrix-free operator has no factors to build a Gram matrix from.
         if ((_is_linear_operator(A) or (sp.issparse(A) and not _should_densify_sparse(A)))
+                and not getattr(A, "matrix_free", False)
                 and not os.environ.get("PHEASY_GPU_OLS_RESIDENT", "").lower() in ("1", "true", "yes", "on") and not os.environ.get("PHEASY_GPU_TSQR", "").lower() in ("1", "true", "yes", "on")):
             _ridge = float(os.environ.get("PHEASY_OLS_RIDGE", "0"))
             _ex = _exact_normal_solve(A, F, ridge=_ridge * A.shape[0] if _ridge > 0 else 0.0,

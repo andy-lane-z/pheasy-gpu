@@ -27,11 +27,14 @@ python article/figures/build_all.py fig4 fig5
 
 * **Memory.** pheasy 0.0.2 forms SM′ and A as dense float64 arrays (`run_pheasy.py`:
   `SM_prime.toarray()`, then `SM_prime.dot(NS_full.toarray())`), 8·n·(pc + p) bytes. With
-  n = 259,200 and pc = 103,950, SM′ alone takes 201 GiB. pheasy-gpu keeps 2.7 × 10⁹ nonzeros instead.
+  n = 259,200 and pc = 103,950, SM′ alone takes 201 GiB. The sparse SM′ has 2.7 × 10⁹
+  nonzeros (32 GB, and as much for its transpose). pheasy-gpu can also evaluate it from the displacements
+  (`PHEASY_OLS_MATRIX_FREE=1`): for 200 configurations at c2 = 7.5 Å and c3 = 5.2 Å its tables take 0.15 GB, and
+  0.16 GB for 800 configurations (counted from the arrays; the peak on a real card is run R2).
 * **A checked answer.** The same potential gives published κP and κC, so the fit can be judged by κ and
   not only by its force error.
-* **Pentacene is out of reach here.** At the same cutoff it needs about four times the parameters and
-  four times the configurations: roughly 1.4 × 10¹⁰ nonzeros, 170 GB in sparse form (estimate).
+* **Pentacene is left out.** It would need roughly 1.4 × 10¹⁰ nonzeros, 170 GB in sparse form (estimate). The
+  matrix-free fit removes that limit, but naphthalene already shows the point and has a checked answer.
 * **OLS only.** Cross-validation repeats the solve for every penalty and fold (about 100 solves for
   RIDGE), and ARDR needs the p × p Gram matrix. The methods are compared on MoS2 (R13).
 
@@ -42,13 +45,13 @@ on GPU and CPU.
 
 | Run | What | Output | Goes into |
 |---|---|---|---|
-| R1 | From the log of the 100-pair fit: n (rows), pc (columns of SM′), p (`Free IFC terms`), nonzeros of SM′ and NS, FC2 cutoff | the sizes | `fig4…/data/system.csv`; `memory.csv` rows of kind `upstream` (8·n·pc, 8·n·p) and `dense` (4·n·p, 8·p²) |
-| R2 | OLS fit with 100 mirrored pairs (259,200 × 103,950, 2.7 × 10⁹ nonzeros, float64) on four RTX 3090: `PHEASY_GPU_MODE=required`, `PHEASY_GPU_OLS_RESIDENT=1`, `PHEASY_GPU_SM=0`. Sample the memory of every card with `nvidia-smi` | `fit_manifest.json`, `[OLS GPU]` line, wall time, peak memory per card | `fit_times.csv` (device = gpu), `memory.csv` (kind = gpu), Tables 1 and 2 |
-| R3 | The same fit on the CPU node with pinned cores. CPU and GPU use different Krylov solvers (LSMR, CGLS): compare iterations, seconds per iteration, solve time, RMSE and force constants, and quote the core count with every ratio | `[OLS LSMR]` line, wall time, host memory | `fit_times.csv` (device = cpu), Table 2, Fig 4a |
+| R1 | From the log of the 100-pair fit: n (rows), pc (columns of SM′), p (`Free IFC terms`), nonzeros of SM′ and NS, FC2 cutoff; from the matrix-free fit also the size of its tables (`Matrix-free operator:` line) | the sizes | `fig4…/data/system.csv`; `memory.csv` rows of kind `upstream` (8·n·pc, 8·n·p) and `dense` (4·n·p, 8·p²) |
+| R2 | OLS fit with 100 mirrored pairs on **one** RTX 3090 without a sensing matrix: `PHEASY_OLS_MATRIX_FREE=1`, `PHEASY_GPU_MODE=required`, `PHEASY_GPU_DEVICES=0`. Run it twice, with `PHEASY_GPU_MF_CACHE_GB=auto` (time) and `=0` (smallest memory). Sample the memory of the card with `nvidia-smi`. Optional: the same fit with the stored matrix on four cards | `fit_manifest.json`, `[OLS GPU matrix-free]` line, wall time, peak memory | `fit_times.csv` (device = gpu), `memory.csv` (kind = gpu), Tables 1 and 2 |
+| R3 | The same fit on the CPU node with pinned cores, with the same matrix-free operator (`PHEASY_OLS_MATRIX_FREE=1`, `PHEASY_USE_GPU=0`) and once with the stored sparse matrix. The ratio GPU/CPU uses the matrix-free pair. CPU and GPU use different Krylov solvers (LSMR, CGLS): compare iterations, seconds per iteration, solve time, RMSE and force constants, and quote the core count with every ratio | `[OLS LSMR]` line, wall time, host memory | `fit_times.csv` (device = cpu), Table 2, Fig 4a |
 | R4 | Force error on configurations that no fit used: 20 new mirrored pairs (40 configurations) from another random seed, forces from the same MTP, predicted with the written `fc2.hdf5` and `fc3.hdf5`. No refit | relative force error per fit | `holdout.csv`, Fig 4b |
 | R5 | pheasy 0.0.2 (from PyPI) on the same inputs with `-l OLS`, under `/usr/bin/time -v`, with a memory limit through the scheduler so that it cannot take down the node | peak resident memory and how it stopped | `memory.csv` (kind = upstream, measured = 1, note), the memory paragraph |
 | R6 | Wigner κ at 300 K from the fitted FC2 and FC3: first 3 × 5 × 3 as a check, then 9 × 13 × 9. Also write the mode-resolved κP and κC | κ tensors, `kappa-*.hdf5` | `fig5…/data/kappa_sources.csv`, `cumulative.csv`, Table 3, Figs 5a and 5c |
-| R7 | The fit and κ with 50 and 200 pairs, and with 400 pairs if affordable. 200 pairs in float64 need about 29 GB per card on five cards, which rules out the RTX 3090; use three 80 GB cards (about 48 GB each) or the CPU node with 200 GB. At least three cards: each shard must stay below 2³¹ nonzeros | κP, κC, wall time | `kappa_vs_nconf.csv`, `fit_times.csv`, `holdout.csv`, Figs 4a, 4b and 5b |
+| R7 | The fit and κ with 50, 200 and 400 pairs, on one RTX 3090 with the settings of R2 (the memory hardly depends on the number of configurations). `cs.pkl`, the null-space files and their `.meta.json` files are the ones of the 100-pair fit; only `disp_matrix.pkl`, `force_matrix.pkl` and `--ndata` change, and only the `-f` stage runs | κP, κC, wall time, peak memory | `kappa_vs_nconf.csv`, `fit_times.csv`, `memory.csv`, `holdout.csv`, Figs 4a, 4b and 5b |
 | R11 | CPU baseline for the MnIn2Se4 fits of Figs 2a and 2b with `dev/idle_baseline.py`, on a node allocated exclusively. The script pins cores, tries several process × thread layouts, takes the median of three runs, refuses a busy host and also times a plain NumPy `lstsq`. Run it with the same code version on the GPU | `cpu.json`, `gpu.json` | `fig2…/data/dense_timings.csv`, `fig2…/data/iterative_timings.csv`, `fig1…/data/key_numbers.csv`, `toc_graphic/data/toc_numbers.csv`, Tables 1 and 2, abstract, introduction, summary |
 | R13 | Repeat the MoS2 method screen (Fig 3): seven methods × five FC3 cutoffs (2nd to 6th neighbour: 3.54, 4.49, 5.24, 5.86, 6.50 Å; AutoZT `fit-fc-thermal` S3_sweep) on the existing 36 configurations, each with its own `fit_manifest.json` (`metrics.re`, number of nonzero coefficients). In the archived benchmark six methods share one identical `cutoff_scan.json`, so their force errors are not their own. First report the displacement amplitude and whether the configurations come in mirrored pairs (u, −u) | force error, nonzeros and κ per method and cutoff | `fig3…/data/mos2_scan.csv`, Fig 3c, abstract, MoS2 paragraph |
 | R9 (optional) | RIDGE cross-validation in float32 on the GPU and in float64 on the CPU, same grid | selected penalty, fold-error path | the paragraph on agreement |

@@ -140,6 +140,25 @@ times and torch's peak memory per card (nvidia-smi also counts the CUDA context)
 minute prints `[GPU CGLS] iteration ...`, then every `PHEASY_PROGRESS_SECS`.
 Test: `python -m unittest dev.test_ols_sharded`.
 
+**OLS without a sensing matrix (`PHEASY_OLS_MATRIX_FREE=1`).** An element of SM' is a fixed number times a
+product of displacements, so SM' repeats the same table once per configuration. With this switch the fit
+stores the cluster table and the displacements and evaluates `SM' x` and `SM'^T r` from them
+(`core/matrix_free.py`); it is the same operator, not an approximation. The memory per card no longer
+grows with the number of nonzeros: 200 configurations of a 432-atom naphthalene cell (2.7e9 nonzeros,
+64 GB for SM' and its transpose) fit one 24 GB card. The `-d` stage builds nothing and `sm_prime.npz` is not
+needed; set the variable for `-d` and `-f` alike.
+
+* `PHEASY_GPU_DEVICES=0,1,...` splits the configurations between cards (one card is enough for memory).
+* `PHEASY_GPU_MF_WORKSPACE_MB` (1024): transient buffer per card.
+* `PHEASY_GPU_MF_CACHE_GB` (`auto`): products of displacements kept on the card between iterations, up to half
+  of the free memory; `0` recomputes everything and shows the smallest memory. The result is the same.
+* `PHEASY_MF_THREADS`: CPU threads when the GPU is off; the same code path without a card.
+* `PHEASY_MF_NORM_CONFIGS` (4): configurations sampled for the Jacobi scaling. A scaling changes the
+  iteration count, not the solution.
+
+Always float64. Limits: OLS only, displacements from `disp_matrix.pkl` (`--disp_file`), no `--fix_fc2`; other
+combinations are refused. Test: `python -m unittest dev.test_matrix_free`.
+
 CGLS stopping tests use `normar <= atol * norma * normr` or
 `normr <= btol * normb + atol * norma * normx`. `norma` is a deterministic
 10-step matrix-free spectral estimate of the effective operator, not SciPy's

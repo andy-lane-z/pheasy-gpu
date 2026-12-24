@@ -546,6 +546,15 @@ class WorkFlow(object):
         """Create displaced configurations and construct sensing matrix."""
         settings = self.settings
 
+        from pheasy_gpu.core import matrix_free as _mfree
+        if _mfree.requested() and (settings.SENSING_MAT or settings.FIT_IFC):
+            # the fit evaluates SM_prime from disp_matrix.pkl; nothing to build or load
+            _mfree.check_settings(settings)
+            logger.info("PHEASY_OLS_MATRIX_FREE=1: the sensing matrix is not built; the fit "
+                        "evaluates it from the displacements.")
+            self.SM_prime = None
+            return
+
         if settings.SENSING_MAT:
             start_time_sub = datetime.datetime.now()
             logger.info("Starting to construct sensing (displacement) matrix.")
@@ -773,33 +782,39 @@ class WorkFlow(object):
             # CSR row slicing is O(nnz_of_slice). Downstream uses .dot(dense)
             # which works natively on sparse, producing dense output of size
             # (n_keep, n_free_NS) only.
-            _n_keep = 3 * natoms * settings.NDATA
-            _sm = self.SM_prime
-            if not spmat.issparse(_sm):
-                _sm = spmat.csr_matrix(_sm)
-            elif not isinstance(_sm, spmat.csr_matrix):
-                _sm = _sm.tocsr()
-            if _n_keep < _sm.shape[0]:
-                SM_prime = _sm[:_n_keep, :]
+            from pheasy_gpu.core import matrix_free as _mfree
+            _mf = _mfree.requested()
+            _fm_dtype = np.float64 if _mf else _sm_dtype()
+            if _mf:
+                _mfree.check_settings(settings)
             else:
-                SM_prime = _sm
-            if SM_prime.dtype != np.dtype(_sm_dtype()):     # [FIX P06]
-                SM_prime = SM_prime.astype(_sm_dtype())
-            _mem = (SM_prime.data.nbytes
-                    + SM_prime.indices.nbytes
-                    + SM_prime.indptr.nbytes) / 1e9
-            logger.info(
-                f'SM_prime kept sparse {SM_prime.dtype} CSR: shape={SM_prime.shape}, '
-                f'nnz={SM_prime.nnz}, mem={_mem:.2f} GB'
-            )
-            # [FIX P06] SM / NS / FM now all follow PHEASY_SM_DTYPE (default
-            # float64). float32 halves the memory at the cost of lsmr only
-            # reaching ~1e-7 relative accuracy (istop=5).
-            if _mem > float(os.environ.get('PHEASY_SM_MEM_HINT_GB', '8')):
-                logger.warning(
-                    '- SM_prime is %.1f GB in %s. Set PHEASY_SM_DTYPE=float32 '
-                    'to halve it (all matrices stay consistent).',
-                    _mem, SM_prime.dtype)
+                _n_keep = 3 * natoms * settings.NDATA
+                _sm = self.SM_prime
+                if not spmat.issparse(_sm):
+                    _sm = spmat.csr_matrix(_sm)
+                elif not isinstance(_sm, spmat.csr_matrix):
+                    _sm = _sm.tocsr()
+                if _n_keep < _sm.shape[0]:
+                    SM_prime = _sm[:_n_keep, :]
+                else:
+                    SM_prime = _sm
+                if SM_prime.dtype != np.dtype(_sm_dtype()):     # [FIX P06]
+                    SM_prime = SM_prime.astype(_sm_dtype())
+                _mem = (SM_prime.data.nbytes
+                        + SM_prime.indices.nbytes
+                        + SM_prime.indptr.nbytes) / 1e9
+                logger.info(
+                    f'SM_prime kept sparse {SM_prime.dtype} CSR: shape={SM_prime.shape}, '
+                    f'nnz={SM_prime.nnz}, mem={_mem:.2f} GB'
+                )
+                # [FIX P06] SM / NS / FM now all follow PHEASY_SM_DTYPE (default
+                # float64). float32 halves the memory at the cost of lsmr only
+                # reaching ~1e-7 relative accuracy (istop=5).
+                if _mem > float(os.environ.get('PHEASY_SM_MEM_HINT_GB', '8')):
+                    logger.warning(
+                        '- SM_prime is %.1f GB in %s. Set PHEASY_SM_DTYPE=float32 '
+                        'to halve it (all matrices stay consistent).',
+                        _mem, SM_prime.dtype)
 
             if settings.QE:
                 file_format = "qe"
@@ -862,8 +877,8 @@ class WorkFlow(object):
                             continue
                         f_matrix_new = f_matrix[n,:,:]
                         f_matrix_use.append(f_matrix_new)
-                FM = np.vstack(f_matrix_use).flatten().astype(_sm_dtype())
-                if settings.EXCLUDE is not None:
+                FM = np.vstack(f_matrix_use).flatten().astype(_fm_dtype)
+                if settings.EXCLUDE is not None and not _mf:
                     sensing_mat_list = deque()
                     for n in range(settings.NDATA):
                         if (n + 1) in ex_set:
@@ -935,7 +950,22 @@ class WorkFlow(object):
             
             np.savez_compressed(self.ForceArrayFile, F=FM)
 
-            if settings.FIX_FC2:
+            if _mf:
+                with open("disp_matrix.pkl", "rb") as file:
+                    _u = np.asarray(pickle.load(file), dtype=np.float64)
+                _keep = [n for n in range(min(settings.NDATA, _u.shape[0], _n_avail))
+                         if (n + 1) not in ex_set]
+                _t_mf = datetime.datetime.now()
+                SM = _mfree.DisplacementSM(self.CS_full, _u[_keep], self.NS_full)
+                _nnz_mf = SM.explicit_nnz()
+                logger.info(
+                    "Matrix-free operator: %d x %d (%d configurations, %d force constants "
+                    "before symmetry), tables %.2f GB instead of %.1f GB for the sensing "
+                    "matrix (%.3g nonzeros), built in %.1f s"
+                    % (SM.shape + (len(_keep), SM.NS.shape[0], SM.table_bytes() / 1e9,
+                                   12e-9 * _nnz_mf, _nnz_mf,
+                                   (datetime.datetime.now() - _t_mf).total_seconds())))
+            elif settings.FIX_FC2:
                 if settings.MAX_ORDER == 2:
                     logger.info(
                         "No force constants left for fitting "
@@ -1787,6 +1817,7 @@ class WorkFlow(object):
             # probing its own interpreter can load a different copy than the fit
             _code = {}
             for _cname, _cmod in (("optimizer", "pheasy_gpu.core.optimizer"),
+                                  ("matrix_free", "pheasy_gpu.core.matrix_free"),
                                   ("run_pheasy", __name__)):
                 try:
                     import hashlib as _hl
