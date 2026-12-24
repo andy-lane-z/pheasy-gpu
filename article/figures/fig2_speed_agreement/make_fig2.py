@@ -1,18 +1,14 @@
 #!/usr/bin/env python3
-"""Figure 2 -- speed in both regimes and agreement with the CPU path.
+"""Figure 2 -- pheasy-gpu against the official pheasy on the official examples.
 
-(a) dense regime, MnIn2Se4 4,536 x 3,678: CPU (one process / 16 workers) vs GPU
-(b) iterative regime, identical penalty grids: MnIn2Se4 LASSO and ALASSO
-(c) agreement of the exact GPU solvers with CPU references
-(d) raw LASSO coefficients at fixed penalty, FISTA vs coordinate descent
+(a) wall time of the four stages, (b) peak memory, (c) difference of the force constants from the official
+development version, (d) where the time goes, (e) conductivity of silicon after coefficient selection.
 
-A CPU time that is empty in the CSV is not drawn; the panel then says DATA PENDING.
-Reads only ./data/*.csv; writes fig2_speed_agreement.{pdf,png}.
+A program that did not finish a case is drawn as an open marker with the reason; a GPU row that is missing is
+announced as DATA PENDING. Reads only ./data/*.csv; writes fig2_speed_agreement.{pdf,png}.
 """
 import sys
 from pathlib import Path
-
-import numpy as np
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "common"))
@@ -20,186 +16,188 @@ import pgstyle as S  # noqa: E402
 
 S.apply()
 import matplotlib.pyplot as plt  # noqa: E402
+from matplotlib.lines import Line2D  # noqa: E402
 from matplotlib.patches import Patch  # noqa: E402
-from matplotlib.ticker import LogLocator, NullFormatter  # noqa: E402
+from matplotlib.ticker import FuncFormatter, NullFormatter  # noqa: E402
 
 D = HERE / "data"
-dense = S.read_table(D / "dense_timings.csv")
-itr = S.read_table(D / "iterative_timings.csv")
-agree = S.read_table(D / "agreement.csv")
-lasso = S.read_table(D / "lasso_fixed_alpha.csv")
+T = {(r["case"], r["program"]): r for r in S.read_table(D / "official_times.csv")}
+ACC = {(r["case"], r["program"]): r for r in S.read_table(D / "official_accuracy.csv")}
+SEL = S.read_table(D / "selection_si.csv")
+CASES = {r["case"]: r for r in S.read_table(D / "cases.csv")}
+rows = [c for c in CASES if any(k[0] == c for k in T)]
+Y = {c: len(rows) - 1 - i for i, c in enumerate(rows)}
 
-fig = plt.figure(figsize=(S.FULL_WIDTH, 4.5))
-gt = fig.add_gridspec(1, 2, width_ratios=[1.3, 1.0], left=0.085, right=0.985,
-                      bottom=0.585, top=0.94, wspace=0.30)
-gb = fig.add_gridspec(1, 2, width_ratios=[1.0, 1.0], left=0.255, right=0.985,
-                      bottom=0.085, top=0.43, wspace=0.42)
-axA = fig.add_subplot(gt[0, 0])
-axB = fig.add_subplot(gt[0, 1])
-axC = fig.add_subplot(gb[0, 0])
-axD = fig.add_subplot(gb[0, 1])
+PROG = {"0.0.2": ("pheasy 0.0.2", S.CPU_LIGHT, "s", 0.24), "dev": ("pheasy, development version", S.CPU, "D", 0.0),
+        "ours": ("pheasy-gpu on the CPU", S.GPU, "o", -0.24), "gpu": ("pheasy-gpu, fit on one GPU", S.GPU_DARK, "^", -0.42)}
 
 
-def log_y(ax, lo, hi):
-    ax.set_yscale("log")
-    ax.set_ylim(lo, hi)
-    ax.yaxis.set_minor_locator(LogLocator(subs=np.arange(2, 10) * 0.1, numticks=20))
-    ax.yaxis.set_minor_formatter(NullFormatter())
+def total(r):
+    v = [S.num(r[k]) for k in "scdf"]
+    return None if r["status"] or None in v else sum(v)
 
 
-def cpu_pending(ax, rows, col, path, y):
-    """Red note for the CPU times that have not been measured yet; True if any is missing."""
-    missing = [r for r in rows if S.num(r[col]) is None]
-    if missing:
-        what = "CPU times" if len(missing) == len(rows) else "some CPU times"
-        ax.text(0.5, y, f"DATA PENDING\n{what} on an idle node:\n{path}", transform=ax.transAxes,
-                ha="center", va="center", fontsize=S.SMALL, color=S.PENDING, fontweight="bold",
-                linespacing=1.3)
-    return bool(missing)
+fig = plt.figure(figsize=(S.FULL_WIDTH, 5.4))
+gt = fig.add_gridspec(1, 3, width_ratios=[1.05, 0.95, 1.0], left=0.205, right=0.985, bottom=0.55, top=0.89, wspace=0.10)
+gb = fig.add_gridspec(1, 2, width_ratios=[1.0, 1.0], left=0.125, right=0.985, bottom=0.125, top=0.415, wspace=0.42)
+axA, axB, axC = (fig.add_subplot(gt[0, i]) for i in range(3))
+axD, axE = fig.add_subplot(gb[0, 0]), fig.add_subplot(gb[0, 1])
 
 
-# ---------------------------------------------------------------- (a)
-w = 0.26
-x = np.arange(len(dense))
-for i, r in enumerate(dense):
-    gpu = S.num(r["gpu_s"])
-    cpu = S.num(r["cpu_1proc_s"])
-    stopped = r["cpu_1proc_stopped"] == "1"
-    cpu16 = S.num(r["cpu_16workers_s"])
-    if cpu is None:                              # CPU time not measured yet: GPU bar only
-        axA.bar(i, gpu, 2 * w, color=S.GPU, edgecolor=S.SURFACE, linewidth=0.8, zorder=2)
-        axA.text(i, gpu * 1.08, f"{gpu:.0f}" if gpu >= 100 else f"{gpu:.1f}", ha="center",
-                 va="bottom", fontsize=S.SMALL, color=S.TEXT)
+def plain(v, _=None):
+    return f"{v:g}"
+
+
+def rows_axis(ax, lo, hi, label, names=False):
+    ax.set_xscale("log")
+    ax.set_xlim(lo, hi)
+    ax.set_ylim(-0.62, len(rows) - 0.42)
+    ax.set_yticks([Y[c] for c in rows], [CASES[c]["label"].replace("|", "\n") for c in rows] if names else [])
+    ax.tick_params(axis="y", length=0)
+    ax.spines["left"].set_visible(False)
+    ax.xaxis.set_minor_formatter(NullFormatter())
+    ax.set_xlabel(label)
+    S.xgrid(ax)
+    for y in range(len(rows) - 1):
+        ax.axhline(y + 0.5, color=S.GRID, lw=0.6, zorder=0)
+
+
+# ---------------------------------------------------------------- (a) time, (b) memory
+XLIM_A = 4, 2500
+TITLE_Y = 1.04
+for ax, value, unit in ((axA, total, "s"), (axB, lambda r: S.num(r["peak_GB"]), "GB")):
+    for (c, p), r in T.items():
+        if c not in Y:
+            continue
+        name, col, mk, dy = PROG[p]
+        v = value(r)
+        y = Y[c] + dy
+        if v is None or r["status"]:                    # did not finish
+            if ax is axA:
+                ax.text(XLIM_A[0] * 1.15, y, "out of memory", fontsize=S.SMALL - 0.5, color=S.TEXT2, ha="left",
+                        va="center", style="italic")
+            else:
+                v = S.num(r["peak_GB"])
+                ax.plot([v], [y], mk, ms=4.6, mfc="white", mec=col, mew=1.0, zorder=3)
+                ax.annotate("", xy=(v * 1.8, y), xytext=(v * 1.15, y),
+                            arrowprops=dict(arrowstyle="-|>", color=col, lw=0.8, mutation_scale=5), zorder=3)
+                ax.text(v * 0.8, y, f"> {v:.0f}", fontsize=S.SMALL - 0.5, color=S.TEXT, ha="right", va="center")
+            continue
+        ax.plot([v], [y], mk, ms=4.6, color=col, mec=S.SURFACE, mew=0.6, zorder=3)
+        txt = f"{v:.0f}" if v >= 10 else (f"{v:.1f}" if v >= 1 else f"{v:.2f}")
+        ax.text(v * 1.18, y, txt, fontsize=S.SMALL - 0.5, color=S.TEXT, ha="left", va="center")
+rows_axis(axA, *XLIM_A, "wall time, all stages (s)", names=True)
+rows_axis(axB, 0.1, 40, "peak memory (GB)")
+axA.set_xticks([10, 100, 1000])
+axB.set_xticks([0.1, 1, 10])
+for ax in (axA, axB):
+    ax.xaxis.set_major_formatter(FuncFormatter(plain))
+axA.text(0.0, TITLE_Y, "Time", transform=axA.transAxes, fontsize=S.FONT_SIZE, color=S.TEXT, va="baseline")
+axB.text(0.125, TITLE_Y, "Memory", transform=axB.transAxes, fontsize=S.FONT_SIZE, color=S.TEXT, va="baseline")
+
+# ---------------------------------------------------------------- (c) difference from the official constants
+KIND = {"fc2": ("FC2", "o", 0.16), "fc3": ("FC3", "s", -0.10), "fc4": ("FC4", "D", -0.36)}
+for c in rows:
+    r = ACC.get((c, "ours"))
+    if r is None:
         continue
-    has16 = cpu16 is not None
-    # bar positions: CPU 1-proc | CPU 16 workers (if any) | GPU
-    xs = [i - w, i, i + w] if has16 else [i - w / 2, None, i + w / 2]
-    axA.bar(xs[0], cpu, w, color=S.CPU, edgecolor=S.SURFACE, linewidth=0.8,
-            hatch="////" if stopped else None, zorder=2)
-    if stopped:
-        axA.annotate("", xy=(xs[0], cpu * 2.3), xytext=(xs[0], cpu * 1.08),
-                     arrowprops=dict(arrowstyle="-|>", color=S.CPU, lw=0.9,
-                                     mutation_scale=6), zorder=3)
-        axA.text(xs[0] - w * 0.62, cpu * 1.12, "stopped", fontsize=S.SMALL - 0.5,
-                 color=S.TEXT2, ha="right", va="bottom")
-    if has16:
-        axA.bar(xs[1], cpu16, w, color=S.CPU_LIGHT, edgecolor=S.SURFACE,
-                linewidth=0.8, zorder=2)
-    axA.bar(xs[2], gpu, w, color=S.GPU, edgecolor=S.SURFACE, linewidth=0.8, zorder=2)
-    sp = cpu / gpu
-    lab = (">" if stopped else "") + f"{sp:.0f}\u00d7"
-    top = cpu * (2.6 if stopped else 1.35)
-    axA.text(i, top, lab, ha="center", va="bottom", fontsize=S.FONT_SIZE,
-             fontweight="bold", color=S.GPU_DARK)
-    if has16:
-        axA.text(xs[1], cpu16 * 1.1, f"{cpu16 / gpu:.0f}\u00d7", ha="center",
-                 va="bottom", fontsize=S.SMALL - 0.5, color=S.TEXT2)
-    axA.text(xs[2], gpu * 1.12, f"{gpu:.0f}" if gpu >= 100 else f"{gpu:.1f}",
-             ha="center", va="bottom", fontsize=S.SMALL - 0.5, color=S.TEXT)
-axA.set_xticks(x, [r["method"] for r in dense])
-axA.tick_params(axis="x", length=0)
-pendA = cpu_pending(axA, dense, "cpu_1proc_s", "data/dense_timings.csv", 0.66)
-log_y(axA, *((8, 4e3) if pendA else (8, 4e4)))
-axA.set_ylabel("fit wall time (s)")
-S.ygrid(axA)
-S.title(axA, "Dense regime: MnIn$_2$Se$_4$, 4,536 \u00d7 3,678, float64")
-S.panel_label(axA, "a", x=-0.115, y=1.02, ha="left")
-hA = [Patch(color=S.GPU, label="pheasy-gpu, 1 \u00d7 RTX 3090")]
-if any(S.num(r["cpu_16workers_s"]) is not None for r in dense):
-    hA.insert(0, Patch(color=S.CPU_LIGHT, label="CPU, 16 worker processes"))
-if any(S.num(r["cpu_1proc_s"]) is not None for r in dense):
-    hA.insert(0, Patch(color=S.CPU, label="CPU, 1 process, idle node"))
-axA.legend(handles=hA,
-           loc="upper left", ncol=1, bbox_to_anchor=(0.0, 1.0))
+    for k, (name, mk, dy) in KIND.items():
+        v = S.num(r[k])
+        if v is None:
+            continue
+        axC.plot([v], [Y[c] + dy], mk, ms=4.4, color=S.GPU, mec=S.SURFACE, mew=0.6, zorder=3)
+        right = v < 1e-6
+        axC.text(v * (2.4 if right else 0.42), Y[c] + dy, f"{name} {S.sci(v)}", fontsize=S.SMALL - 0.5, color=S.TEXT,
+                 ha="left" if right else "right", va="center")
+for c in rows:
+    if CASES[c]["note_c"]:
+        axC.text(3e-17, Y[c] - 0.10, CASES[c]["note_c"].replace("|", "\n"),
+                 fontsize=S.SMALL - 1, color=S.TEXT2, ha="left", va="center", style="italic", linespacing=1.05)
+rows_axis(axC, 1e-17, 10, "relative difference from pheasy")
+axC.set_xticks([1e-15, 1e-10, 1e-5, 1])
+axC.text(0.115, TITLE_Y, "Difference in force constants", transform=axC.transAxes, fontsize=S.FONT_SIZE, color=S.TEXT, va="baseline")
+for ax, l, x in ((axA, "a", -0.63), (axB, "b", 0.0), (axC, "c", 0.0)):
+    ax.text(x, TITLE_Y, f"({l})", transform=ax.transAxes, fontsize=S.PANEL_LABEL_SIZE, fontweight="bold", color=S.TEXT,
+            ha="left", va="baseline")
 
-# ---------------------------------------------------------------- (b)
-w = 0.36
-for i, r in enumerate(itr):
-    cpu = S.num(r["cpu_s"])
-    gpu = S.num(r["gpu_s"])
-    if cpu is None:
-        axB.bar(i, gpu, w, color=S.GPU, edgecolor=S.SURFACE, linewidth=0.8, zorder=2)
-        axB.text(i, gpu * 1.08, f"{gpu:.1f}", ha="center", va="bottom", fontsize=S.SMALL,
-                 color=S.TEXT)
-        continue
-    axB.bar(i - w / 2, cpu, w, color=S.CPU, edgecolor=S.SURFACE, linewidth=0.8, zorder=2)
-    axB.bar(i + w / 2, gpu, w, color=S.GPU, edgecolor=S.SURFACE, linewidth=0.8, zorder=2)
-    axB.text(i, cpu * 2.2, f"{cpu / gpu:.0f}\u00d7" if cpu / gpu >= 10 else f"{cpu / gpu:.1f}\u00d7",
-             ha="center", va="bottom", fontsize=S.FONT_SIZE, fontweight="bold",
-             color=S.GPU_DARK)
-    axB.text(i + w / 2, gpu * 1.12, f"{gpu:.1f}", ha="center", va="bottom",
-             fontsize=S.SMALL - 0.5, color=S.TEXT)
-    axB.text(i - w / 2, cpu * 1.12, f"{cpu:.0f}" if cpu >= 100 else f"{cpu:.1f}",
-             ha="center", va="bottom", fontsize=S.SMALL - 0.5, color=S.TEXT)
-labels = [f"{r['label']}\n{S.formula(r['system'])}\n{r['shape'].replace(' x ', ' \u00d7 ')}"
-          for r in itr]
-axB.set_xticks(range(len(itr)), labels)
-axB.tick_params(axis="x", length=0)
-axB.set_xlim(-0.6, len(itr) - 0.4)
-pendB = cpu_pending(axB, itr, "cpu_s", "data/iterative_timings.csv", 0.62)
-log_y(axB, *((1, 1e2) if pendB else (1, 2e4)))
-axB.set_ylabel("wall time (s)")
-S.ygrid(axB)
-S.title(axB, "Iterative regime, identical penalty grids")
-S.panel_label(axB, "b", x=-0.17, y=1.02, ha="left")
-hB = [Patch(color=S.GPU, label="GPU (resident FISTA)")]
-if any(S.num(r["cpu_s"]) is not None for r in itr):
-    hB.insert(0, Patch(color=S.CPU, label="CPU (coordinate descent)"))
-axB.legend(handles=hB,
-           loc="upper left", bbox_to_anchor=(0.0, 1.0))
+shown = [p for p in PROG if any(k[1] == p for k in T)]
+fig.legend(handles=[Line2D([], [], marker=PROG[p][2], ls="", ms=4.8, color=PROG[p][1], mec=S.SURFACE, mew=0.6,
+                           label=PROG[p][0]) for p in shown],
+           loc="upper left", bbox_to_anchor=(0.115, 0.998), ncol=len(shown), columnspacing=1.6, handletextpad=0.3)
+if "gpu" not in shown:
+    fig.text(0.985, 0.978, "GPU times: DATA PENDING", fontsize=S.SMALL, color=S.PENDING, fontweight="bold", ha="right",
+             va="center")
 
-# ---------------------------------------------------------------- (c)
-rows = list(reversed(agree))
-FLOOR = 1e-18
-MARK = 2.2e-18
-y = np.arange(len(rows))
-for j, r in enumerate(rows):
-    v = S.num(r["rel_diff"])
-    if v == 0:
-        axC.plot([MARK], [j], marker="<", ms=5.5, color=S.GOOD, clip_on=False, zorder=3)
-        axC.text(MARK * 2.2, j, "bit-identical", va="center", ha="left",
-                 fontsize=S.SMALL, color=S.GOOD)
-    else:
-        axC.hlines(j, FLOOR, v, color=S.GRID, lw=1.0, zorder=1)
-        axC.plot([v], [j], "o", ms=5, color=S.GPU, mec=S.SURFACE, mew=0.8, zorder=3)
-        axC.text(v * 1.9, j, S.sci(v), va="center", ha="left",
-                 fontsize=S.SMALL, color=S.TEXT)
-axC.set_yticks(y, [r["check"] for r in rows])
-axC.tick_params(axis="y", length=0)
-axC.set_xscale("log")
-axC.set_xlim(FLOOR, 1e-12)
-axC.set_ylim(-1.3, len(rows) - 0.5)
-axC.set_xlabel("relative difference, GPU vs CPU reference")
-axC.axvspan(1.1e-16 * 0.5, 2.2e-16 * 1.0, color=S.SOFT_GRAY, zorder=0)
-axC.text(1.6e-16, -0.85, "float64 \u03b5", fontsize=S.SMALL - 0.5,
-         color=S.TEXT2, ha="center", va="center")
-axC.spines["left"].set_visible(False)
-S.title(axC, "Exact solvers reproduce the CPU path")
-S.panel_label(axC, "c", x=-0.62, y=1.02, ha="left")
+# ---------------------------------------------------------------- (d) stages
+STAGE = {"s": ("clusters (-s)", "#1b5fae"), "c": ("constraints (-c)", "#6fa6eb"), "d": ("sensing matrix (-d)", "#f47230"),
+         "f": ("fit (-f)", "#b4bac2")}
+bars = [(c, p) for c in ("MnIn2Se4", "SrTiO3-4A") for p in ("0.0.2", "dev", "ours") if (c, p) in T and total(T[c, p])]
+y, pos, last = 0.0, [], None
+for c, p in bars:
+    y += 1.0 if c == last else 1.75
+    pos.append(-y)
+    last = c
+big = max(total(T[b]) for b in bars)
+for (c, p), yy in zip(bars, pos):
+    x = 0.0
+    for k, (_, col) in STAGE.items():
+        v = S.num(T[c, p][k])
+        axD.barh(yy, v, 0.72, left=x, color=col, edgecolor=S.SURFACE, linewidth=0.6, zorder=2)
+        x += v
+    axD.text(x + big * 0.012, yy, f"{x:.0f} s", fontsize=S.SMALL, color=S.TEXT, ha="left", va="center")
+short = {"0.0.2": "0.0.2", "dev": "development", "ours": "pheasy-gpu"}
+axD.set_yticks(pos, [short[p] for _, p in bars])
+axD.tick_params(axis="y", length=0)
+for c in dict.fromkeys(c for c, _ in bars):
+    top = max(yy for (b, _), yy in zip(bars, pos) if b == c)
+    axD.text(big * 0.008, top + 0.80, CASES[c]["short"], fontsize=S.SMALL, color=S.TEXT2, ha="left", va="center")
+axD.set_xlim(0, big * 1.13)
+axD.set_ylim(min(pos) - 0.55, max(pos) + 1.2)
+axD.set_xlabel("wall time on the CPU (s)")
+S.xgrid(axD)
+S.title(axD, "Where the time goes")
+axD.legend(handles=[Patch(color=col, label=n) for n, col in STAGE.values()], loc="upper center",
+           bbox_to_anchor=(0.42, -0.25), ncol=4, columnspacing=0.8, handlelength=0.9, handletextpad=0.35, fontsize=S.SMALL - 0.7)
+S.panel_label(axD, "d", x=-0.27, y=1.03, ha="left")
 
-# ---------------------------------------------------------------- (d)
-nnz = np.array([S.num(r["nnz_pct"]) for r in lasso])
-rd = np.array([S.num(r["rel_diff"]) for r in lasso])
-axD.axhspan(1e-16, 5e-15, color=S.SOFT_GREEN, zorder=0)
-axD.text(50, 1.6e-15, "exact solvers, panel (c)", ha="center", va="center",
-         fontsize=S.SMALL, color=S.GOOD)
-axD.plot(nnz, rd, "-o", color=S.GPU, mec=S.SURFACE, mew=0.8, ms=5, zorder=3)
-offs = [(5, -7, "left"), (0, 8, "center"), (0, 8, "center"), (0, -10, "center"),
-        (2, 8, "right")]
-for (xv, yv), (dx, dy, ha) in zip(zip(nnz, rd), offs):
-    axD.annotate(S.sci(yv, 2), (xv, yv), xytext=(dx, dy), textcoords="offset points",
-                 ha=ha, va="center", fontsize=S.SMALL - 0.5, color=S.TEXT)
-axD.set_yscale("log")
-axD.set_ylim(1e-16, 1e-4)
-axD.yaxis.set_minor_formatter(NullFormatter())
-axD.set_xlim(-4, 104)
-axD.set_xlabel("nonzero LASSO coefficients (%)")
-axD.set_ylabel("|FISTA \u2212 CD| / |CD|")
-S.ygrid(axD)
-S.title(axD, "Raw LASSO at fixed penalty (no debias)")
-S.panel_label(axD, "d", x=-0.17, y=1.02, ha="left")
-axD.text(98, 1.5e-13, "two solvers' stopping\nerrors, ill-conditioned\nnear-OLS regime",
-         ha="right", va="bottom", fontsize=S.SMALL - 0.5, color=S.TEXT2)
+# ---------------------------------------------------------------- (e) selection
+CODE = {"pheasy-gpu": (S.GPU, "o"), "pheasy": (S.CPU, "D"), "hiPhive": ("#f47230", "^")}
+meth = list(dict.fromkeys(r["method"] for r in SEL))
+for i, m in enumerate(meth):
+    yy = len(meth) - 1 - i
+    pts = [r for r in SEL if r["method"] == m]
+    xs = [S.num(r["kappa_W_mK"]) for r in pts]
+    axE.hlines(yy, min(xs), max(xs), color=S.GRID, lw=1.4, zorder=1)
+    taken, same = [], len(set(xs)) < len(xs)
+    for q, (r, xv) in enumerate(sorted(zip(pts, xs), key=lambda q: q[1])):
+        col, mk = CODE[r["code"]]
+        if same:                                        # equal values: one above the other, one label
+            axE.plot([xv], [yy + 0.15 - 0.30 * q], mk, ms=5.2, color=col, mec=S.SURFACE, mew=0.6, zorder=3)
+            axE.text(xv + 1.0, yy, r["kept"], fontsize=S.SMALL - 0.5, color=S.TEXT2, ha="left", va="center")
+            continue
+        axE.plot([xv], [yy], mk, ms=5.2, color=col, mec=S.SURFACE, mew=0.6, zorder=3)
+        up = not (taken and xv - taken[-1] < 3.0)
+        axE.text(xv, yy + (0.30 if up else -0.33), r["kept"], fontsize=S.SMALL - 0.5, color=S.TEXT2, ha="center", va="center")
+        taken.append(xv if up else -1e9)
+axE.set_yticks(range(len(meth)), meth[::-1])
+axE.tick_params(axis="y", length=0)
+axE.spines["left"].set_visible(False)
+axE.set_ylim(-0.6, len(meth) - 0.4)
+axE.set_xlim(86, 119)
+axE.set_xlabel("$\\kappa$ of Si at 300 K (W m$^{-1}$ K$^{-1}$)")
+S.xgrid(axE)
+S.title(axE, "Selected coefficients (number kept)")
+S.panel_label(axE, "e", x=-0.38, y=1.03, ha="left")
+axE.legend(handles=[Line2D([], [], marker=mk, ls="", ms=4.8, color=col, mec=S.SURFACE, mew=0.6, label=n)
+                    for n, (col, mk) in CODE.items()], loc="upper center", bbox_to_anchor=(0.42, -0.25), ncol=3,
+           columnspacing=1.0, handletextpad=0.3)
 
 out = S.save(fig, HERE / "fig2_speed_agreement")
 print("\n".join(str(p) for p in out))
+for c in rows:
+    o = T.get((c, "ours"))
+    for p in ("0.0.2", "dev"):
+        r = T.get((c, p))
+        if r and o and total(r) and total(o):
+            print(f"{c}: {p} / pheasy-gpu (CPU) = {total(r) / total(o):.2f} in time, "
+                  f"{S.num(r['peak_GB']) / S.num(o['peak_GB']):.2f} in memory")

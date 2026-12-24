@@ -49,7 +49,7 @@ passes, `dev/test_cli_harmonic_chain.py --gpu` recovers the true Si fc2 to
 need a live device report `CUDA unavailable` on a CPU-only host). Re-record this
 count on the GPU host whenever `dev/` changes: the suite does not run in CI, so
 a stale count is worse than no count.
-LASSO/ALASSO default to debias (`PHEASY_LASSO_DEBIAS=1`): refit OLS on
+LASSO defaults to debias, ALASSO does not (since 24 December 2026, see README; `PHEASY_LASSO_DEBIAS=1/0` sets both): refit OLS on
 selected support, including full support; only empty support is skipped.
 `results["pre_debias_coef"]` preserves physical-coordinate coefficients before
 debias (without the final output threshold). Operator debias uses LSQR, with
@@ -177,7 +177,7 @@ The dense matrices are the limit of the second group: 52 GB each at p = 80,000.
 A product costs more than with a stored matrix that fits in memory: keep the stored matrix for small problems.
 Methods with cross-validation repeat the solve for every fold and penalty, whatever the operator.
 
-Always float64. Limits: displacements from `disp_matrix.pkl` (`--disp_file`), no `--fix_fc2`; other
+Always float64. Limits: displacements read from files (`--disp_file` or `--disp_matrix_file`), no `--fix_fc2`; other
 combinations are refused. Test: `python -m unittest dev.test_matrix_free` (every method against the stored
 matrix, on the CPU and on the cards).
 
@@ -186,6 +186,12 @@ rows of the normally built matrix and prints their time, speedup and peak card m
 counts asked for. For the naphthalene cell (200 configurations) a product and its adjoint take 4.7 s on one CPU
 thread and 1.6 s on four. CV folds that share one operator on a card take turns, so its transient buffers exist
 once.
+
+**Direct OLS for small stored matrices (`PHEASY_OLS_DIRECT`, on by default).** With at least as many rows as columns,
+2·m·n² ≤ 2 × 10¹² and enough memory, the matrix is formed and solved like a dense one (QR, SVD if rank deficient; on
+the card when the dense solver runs there). `PHEASY_OLS_DIRECT=0` keeps the iterative solver, and so does any of
+`PHEASY_OLS_RIDGE/JACOBI/ATOL/BTOL/MAXITER`, `PHEASY_GPU_OLS_RESIDENT`, `PHEASY_GPU_TSQR`, `PHEASY_GPU_DEVICES/NGPU`,
+`PHEASY_GPU_SM_DEVICES` or a checkpoint file name of your own. The log says which solver ran.
 
 **Interrupted OLS fits (`PHEASY_OLS_CHECKPOINT`).** `run_pheasy -f -l OLS` writes the state of the iterative
 solve to `ols_checkpoint.npz` every 10 minutes. After a time limit or a crash, start the same command in the
@@ -429,7 +435,7 @@ bounded column blocks whose size is ADAPTIVE (`_norm_block_budget`): a quarter o
 free VRAM, capped at 8 GiB and never below a 512 MiB floor
 (`PHEASY_GPU_NORM_WORKSPACE_MB` pins it instead); the earlier 64-column cap made
 them ~3.5x slower than CPU.
-The optional LASSO OLS-debias stage is reported separately as `debias_backend`
+The OLS-debias stage (on by default for LASSO, off for ALASSO) is reported separately as `debias_backend`
 and `postfit_backend`. Dense and densified-sparse debias solve the support
 least-squares on the GPU (`debias_backend="gpu_dense_lstsq"` via `gb.lstsq`);
 the resident TwoLevel path solves it with GPU CGLS on the retained operator
@@ -1156,7 +1162,7 @@ coordinate descent): pristine LASSO reported `execution_backend=None` with
 | OLS | `gpu_twolevel_tsqr` | - | metrics |
 | RIDGE | `gpu_resident_iterative` | - | metrics |
 | LASSO | `gpu_twolevel_resident` | debias `gpu_cgls` | metrics |
-| ALASSO | `gpu_twolevel_resident` | debias `gpu_cgls` | metrics |
+| ALASSO | `gpu_twolevel_resident` | none by default; debias `gpu_cgls` with `PHEASY_LASSO_DEBIAS=1` | metrics |
 | RFE | `gpu_rfe_resident_iterative` | `gpu_resident_iterative` | orchestration, ranking |
 | RFE-OLS-TSQR | `gpu_rfe_resident_iterative` | `gpu_resident_iterative` | orchestration, ranking |
 

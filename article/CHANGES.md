@@ -138,6 +138,27 @@ Main text about 2,800 words, Computational Methods 340, abstract 146 (limit 150)
 * The sensing matrix is now built for all configurations at once in sparse form. The draft and Fig 1a no longer
   call the stages before the fit unchanged, and the outlook no longer says that they dominate large calculations.
 
+## Eighth pass: the official pheasy as the baseline (24 December 2026)
+
+* **Fig 2, Table 2 and the speed and accuracy text are new.** They compare whole runs of the official examples (NaCl, Si,
+  SrTiO3) and of MnIn2Se4 with the official pheasy, version by version and stage by stage: time, memory, force constants.
+  The old panels (single fits on a shared host, GPU–CPU agreement) are gone; what is still valid is in the text and in
+  the lower half of Table 2. `dev/official_examples.py` repeats the comparison on any machine.
+* **Which coefficients a method keeps is now checked against other codes** (scikit-learn/hiPhive, the official adaptive
+  LASSO), with κ of silicon as the measure (Fig 2e).
+* **ALASSO is no longer refitted after the selection.** The refit lowered κ by about 8 % on silicon and moved it away
+  from the official pheasy, from hiPhive and from the known answer of a synthetic test. All ALASSO values made before
+  this change (MoS2, Fig 3) need a rerun: run R13. `PHEASY_LASSO_DEBIAS=1` gives the old behaviour.
+* **Sixth order was wrong before this pass.** A tolerance in the null-space step removed every free constant of a
+  sixth-order fit. Second to fifth order were not affected. `dev/test_high_order.py` covers it.
+* pheasy-gpu now reads the input files and options of the official examples unchanged.
+* **Three slow or large steps outside the solvers.** Writing `fc3.hdf5` and `fc4.hdf5` took most of the fit stage of
+  small systems; only the blocks that hold constants are now compressed, in threads. The ShengBTE text files are
+  formatted a block at a time. All files are identical to the ones before. The dense sensing matrix of a sparse product
+  no longer makes a dense copy of the null space, which had run out of 15 GB on the full SrTiO3 example,
+  and row blocks of a sparse matrix are views instead of copies (6.8 to 3.6 GB there)
+  (`dev/test_compact_fc3.py`, `dev/test_shengbte_text.py`, `dev/test_dense_product.py`).
+
 ## Corrections
 
 1. **pheasy-gpu extends pheasy's methods; it does not keep them.** The pheasy
@@ -151,7 +172,7 @@ Main text about 2,800 words, Computational Methods 340, abstract 146 (limit 150)
    138 × 138 × 1 mesh, κ2D = 100.8 W m⁻¹ K⁻¹.
 3. **Units.** Memory is quoted in GiB throughout, as in the figures.
 4. **Figure panels and captions** now match the new figures:
-   * Fig 2 has four panels: dense regime, iterative regime, exact agreement, fixed-α LASSO.
+   * Fig 2 compares with the official pheasy: time, memory, force constants, time per stage, selected coefficients.
    * Fig 3b now shows κ at the selected cutoff and Fig 3c the spread across methods.
 
 ## Open data question (in red on the notes page)
@@ -165,7 +186,7 @@ copies. See the sixth pass and run R13.
 
 * Authors, affiliations and e-mail.
 * The literature check on GPU regression in other codes.
-* The idle-node CPU baseline (run R11) and every speedup that depends on it.
+* GPU times on a host with idle cores (runs R5a and R11) and every GPU speedup.
 * Data-center GPU timings.
 * The force source for MnIn2Se4.
 * The naphthalene results (`RUNS_NEEDED.md`).

@@ -61,7 +61,7 @@
 #
 #  其它常用环境变量：
 #    PHEASY_EXECUTABLE=      拟合程序路径 (默认 pheasy-gpu)
-#    PHEASY_LASSO_DEBIAS=0   关闭 LASSO/ALASSO 去偏
+#    PHEASY_LASSO_DEBIAS=    选完系数后是否再做一次最小二乘：不设时 LASSO 做、ALASSO 不做；1/0 对两者都生效
 #    PHEASY_RFE_STEP=0.05    RFE 每轮删除比例
 #    PHEASY_RFE_MIN_FEATURES RFE 最小保留特征数
 #    PHEASY_RFE_1SE=1        RFE-OLS 取 CV 最小值一个标准误以内最稀疏的特征数 (0 = 取 CV 最小)

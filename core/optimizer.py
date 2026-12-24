@@ -1834,6 +1834,45 @@ def _should_densify_sparse(A):
     return True
 
 
+def dense_product(A, B, dtype):
+    """A @ B as a dense C-ordered array: sparse A (CSR), sparse or dense B, row blocks in
+    threads.  A sparse B stays sparse.  As a dense array it can be larger than A and the
+    result together (78,606 x 3,126 for SrTiO3 at sixth order), and if it is not
+    C-ordered SciPy copies it for every block.  PHEASY_DOT_THREADS sets the threads."""
+    from concurrent.futures import ThreadPoolExecutor
+    A = A.tocsr() if sp.issparse(A) else sp.csr_matrix(A)
+    B = B.tocsr().astype(dtype, copy=False) if sp.issparse(B) else np.ascontiguousarray(B, dtype=dtype)
+    out = np.empty((A.shape[0], B.shape[1]), dtype=dtype)
+    threads = int(os.environ.get("PHEASY_DOT_THREADS") or min(32, _avail_cores()))
+    step = max(1, -(-A.shape[0] // (8 * threads)))
+
+    def fill(i):
+        block = _rows(A, i, i + step) @ B
+        out[i:i + step] = block.toarray() if sp.issparse(block) else block
+
+    with ThreadPoolExecutor(threads) as pool:
+        list(pool.map(fill, range(0, A.shape[0], step)))
+    return out
+
+
+def _direct_ols(A):
+    """True when OLS on the stored two-level operator should form the matrix and
+    factorize it: it fits the dense budget above and the factorization takes at most
+    2e12 operations (tens of seconds).  Any explicit choice of an iterative solver or
+    of one of its options keeps the iterative solver."""
+    if type(A) is not TwoLevelSM or not os.environ.get("PHEASY_OLS_DIRECT", "1").strip().lower() in ("1", "true", "yes", "on"):
+        return False
+    if any(os.environ.get(k, "").strip() for k in (
+            "PHEASY_OLS_RIDGE", "PHEASY_OLS_JACOBI", "PHEASY_OLS_ATOL",
+            "PHEASY_OLS_BTOL", "PHEASY_OLS_MAXITER", "PHEASY_GPU_OLS_RESIDENT",
+            "PHEASY_GPU_TSQR", "PHEASY_GPU_DEVICES", "PHEASY_GPU_NGPU", "PHEASY_GPU_SM_DEVICES")):
+        return False
+    if os.environ.get("PHEASY_OLS_CHECKPOINT", "ols_checkpoint.npz") != "ols_checkpoint.npz":
+        return False                      # asked for by name, not run_pheasy's default
+    m, n = A.shape
+    return m >= n and 2.0 * m * n * n <= 2e12 and _should_densify_sparse(A)
+
+
 def _resident_lasso_requested():
     """Explicit opt-in for the resident two-level LASSO/ALASSO backend.
 
@@ -2143,7 +2182,7 @@ def _tsqr_qless(A, y, block_rows=40000, diag_floor=1e-12):
     stack = []  # list of (level, R, z)
     for i0 in range(0, m, block_rows):
         i1 = min(i0 + block_rows, m)
-        blk = A[i0:i1]
+        blk = _rows(A, i0, i1)
         blk = np.asarray(blk.toarray() if sp.issparse(blk) else blk, dtype=np.float64)
         Q, R = spla.qr(blk, mode="economic", check_finite=False)
         z = np.asarray(Q.T @ y64[i0:i1], dtype=np.float64)
@@ -2394,7 +2433,7 @@ def _gram_smprime(SM_prime, block_rows=None):
     _t0 = _t.time()
     _tlast = _t0
     for _b, i0 in enumerate(range(0, n, block_rows)):
-        B = np.asarray(SM_prime[i0:i0 + block_rows].toarray(), dtype=np.float64)
+        B = np.asarray(_rows(SM_prime, i0, i0 + block_rows).toarray(), dtype=np.float64)
         # P += B^T B in place.  The naive form materializes a second
         # mid x mid array (65 GB at mid=90108) on top of P, i.e. ~130 GB
         # peak, which segfaulted the 2+3 build; the panel form accumulates
@@ -3394,7 +3433,7 @@ def _ridge_normal_f64(A, y64, alpha, block_rows=20000):
     b = np.zeros(n, dtype=np.float64)
     for i0 in range(0, m, block_rows):
         i1 = min(i0 + block_rows, m)
-        B = A[i0:i1]
+        B = _rows(A, i0, i1)
         B = np.asarray(B.toarray() if sp.issparse(B) else B, dtype=np.float64)
         G = _sb.gram(B, G)
         b += B.T @ y64[i0:i1]
@@ -3994,7 +4033,10 @@ class TwoLevelSM(LinearOperator):
         return child
 
     def to_dense(self):
-        return _to_dense_f64(self)
+        """The product as a float64 array."""
+        if not (sp.isspmatrix_csr(self.SM_prime) and sp.issparse(self.NS)):
+            return _to_dense_f64(self)
+        return dense_product(self.SM_prime, self.NS, np.float64)
 
 
 
@@ -6007,6 +6049,11 @@ def _csr_row_view(M, i0, i1):
     blk.indices = ix[s0:s1]
     blk.data = dx[s0:s1]
     return blk
+
+
+def _rows(M, i0, i1):
+    """M[i0:i1]; for a CSR matrix without a copy."""
+    return _csr_row_view(M, i0, min(i1, M.shape[0])) if sp.isspmatrix_csr(M) else M[i0:i1]
 
 
 def _csr_with_index_type(M, itype):
@@ -9584,10 +9631,8 @@ class Optimizer(object):
         coef = np.asarray(coef, dtype=np.float64)
 
         # Relaxed LASSO / debias: L1 selects the support, then an unbiased OLS
-        # refit on that support removes the L1 shrinkage bias.  This is the
-        # standard practical way to obtain physical force constants from a
-        # LASSO fit (Meinshausen 2007; used by ALAMODE/phono3py).  Default on;
-        # disable with PHEASY_LASSO_DEBIAS=0.
+        # refit on that support removes the L1 shrinkage bias (Meinshausen 2007).
+        # On for LASSO, off for ALASSO: see _debias_enabled (PHEASY_LASSO_DEBIAS).
         self._results.pop("pre_debias_coef", None)
         # [FIX P46] alpha* pinned at the grid bottom => the CV curve never turned
         # up, i.e. the data supports no sparsity.  Ship the relaxed refit and say
@@ -9640,7 +9685,7 @@ class Optimizer(object):
                  else "alpha* sits at the grid bottom (CV curve still falling): no "
                  "sparsity is supported, so")
                 + " the L1 shrinkage bias is removed by the relaxed refit even "
-                "though PHEASY_LASSO_DEBIAS=0.")
+                "though that refit is off (PHEASY_LASSO_DEBIAS).")
         if (method in ("LASSO", "ALASSO") and not _alpha_zero
                 and (self._debias_enabled() or _edge_relaxed)):
             # Preserve physical-coordinate coefficients for paired evaluation.
@@ -10050,6 +10095,14 @@ class Optimizer(object):
                         self._results["execution_backend"] = "cpu_lsqr"
                         return coef, self._ols_lsmr_info["itn"]
                     self._results["execution_backend"] = "cpu_lsmr"
+        if _direct_ols(A):
+            # few enough elements to hold and factorize: seconds, exact, and the
+            # iteration count of LSMR (thousands when high orders are fitted) is moot
+            print("[OLS] %d x %d matrix solved directly (PHEASY_OLS_DIRECT=0 for the "
+                  "iterative solver)" % A.shape, flush=True)
+            dense = A.to_dense()
+            self._results["execution_backend"] = "gpu_dense" if _gpu_dense(dense) else "cpu_dense_lstsq"
+            return _solve_lstsq(dense, F, driver="gelsd"), None
         if _is_linear_operator(A):
             # LSMR only needs matvec/rmatvec; the two-level operator stays sparse.
             coef = self._ols_lsmr(A, F, maxiter=self._max_iter)
@@ -10071,9 +10124,19 @@ class Optimizer(object):
         coef = _solve_lstsq(A, F, driver="gelsd")
         return coef, None
 
-    @staticmethod
-    def _debias_enabled():
-        return os.environ.get("PHEASY_LASSO_DEBIAS", "1").lower() in ("1", "true", "yes")
+    def _debias_enabled(self):
+        """Least-squares refit on the selected columns: LASSO yes, ALASSO no.
+
+        The penalty is chosen for the error of the shrunken coefficients.  LASSO needs
+        the refit because it shrinks every coefficient by the same amount.  The adaptive
+        weights hardly shrink the large ones, so there is little to correct, while the
+        refit fits noise with every column that a penalty this small lets through, and
+        noise in FC3 lowers kappa (silicon, 8 configurations, known constants: kappa 10-12 %
+        low with the refit, 2-3 % without).  pheasy, hiPhive and ALAMODE (DEBIAS_OLS = 0)
+        do not refit either.  PHEASY_LASSO_DEBIAS=1/0 decides for both methods.
+        """
+        v = os.environ.get("PHEASY_LASSO_DEBIAS", "").strip().lower()
+        return v in ("1", "true", "yes") if v else str(self._method).upper() != "ALASSO"
 
     @staticmethod
     def _alpha_edge_relaxed_enabled():

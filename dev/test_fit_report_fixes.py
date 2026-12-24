@@ -606,19 +606,19 @@ class Float32IterativeAcceptanceTests(unittest.TestCase):
 
     def test_float32_iterative_ols_is_not_accepted(self):
         A, y, _ = self._problem(np.float32)
-        r = self._fit("OLS", A, y, PHEASY_EXACT_GRAM_GB="0")
+        r = self._fit("OLS", A, y, PHEASY_EXACT_GRAM_GB="0", PHEASY_OLS_DIRECT="0")
         self.assertEqual(r["float32_iterative_delivered"], ["LSMR"])
         self.assertFalse(r["fit_accepted"])
         self.assertEqual(r["status"], "fit_returned_not_accepted")
         self.assertIn("float32 iterative solve", r["not_accepted_reason"])
-        ok = self._fit("OLS", A, y, PHEASY_EXACT_GRAM_GB="0",
+        ok = self._fit("OLS", A, y, PHEASY_EXACT_GRAM_GB="0", PHEASY_OLS_DIRECT="0",
                        PHEASY_ACCEPT_FLOAT32_ITERATIVE="1")
         self.assertTrue(ok["fit_accepted"])
         self.assertTrue(ok["float32_iterative_override"])
 
     def test_float64_iterative_ols_is_still_accepted(self):
         A, y, _ = self._problem(np.float64)
-        r = self._fit("OLS", A, y, PHEASY_EXACT_GRAM_GB="0")
+        r = self._fit("OLS", A, y, PHEASY_EXACT_GRAM_GB="0", PHEASY_OLS_DIRECT="0")
         self.assertTrue(r["fit_accepted"])
         self.assertNotIn("float32_iterative_delivered", r)
 

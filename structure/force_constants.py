@@ -321,8 +321,15 @@ class ForceConstants(object):
             # [PATCH shengbte-fc2] ShengBTE 也读 2 阶: 头=单原子数格式的 FORCE_CONSTANTS_2ND
             shengbte.write_ifc2(self._ifcs[2], self._scell, clusters)
             if settings.Q2R or settings.Q2R_XML:
+                # matdyn.x adds the dipole-dipole part itself when the file holds the
+                # Born charges; these constants contain it already
+                if settings.NAC:
+                    logger.warning(
+                        "espresso.fc holds the total force constants, without Born charges: "
+                        "matdyn.x must not add the dipole-dipole part a second time (no LO-TO "
+                        "splitting from this file; phonopy with BORN gives it).")
                 qe_d3q.write_ifc2(
-                    self._ifcs[2], self._scell, clusters, settings.NAC, settings.Q2R_XML
+                    self._ifcs[2], self._scell, clusters, False, settings.Q2R_XML
                 )
             if settings.GPU_PBTE:
                 gpu_pbte.write_ifc2(self._ifcs[2], self._scell, clusters)

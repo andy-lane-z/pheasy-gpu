@@ -249,6 +249,8 @@ class ResidentNumericsTests(unittest.TestCase):
             self.assertTrue(info["converged"])
 
     def test_real_cuda_iterative_lstsq_residency_and_metadata(self):
+        if not torch.cuda.is_available():
+            self.skipTest("CUDA hardware required")
         A = opt.TwoLevelSM(sp.csr_matrix(np.random.default_rng(5).normal(size=(30, 5))), sp.eye(5, format="csr"))
         truth = np.array([1., -.5, .2, 0., 0.])
         y = np.asarray(A @ truth)

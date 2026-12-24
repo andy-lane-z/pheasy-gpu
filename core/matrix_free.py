@@ -14,7 +14,7 @@ cluster table (independent of the number of configurations) and the displacement
 The result is the same operator, not an approximation: only the order of the
 additions differs.
 
-Enable with PHEASY_MATRIX_FREE=1 (random displacements read from disp_matrix.pkl).
+Enable with PHEASY_MATRIX_FREE=1 (random displacements read from files).
 All methods accept it.  DisplacementSM is a TwoLevelSM whose first factor is
 evaluated instead of stored, so the solvers are the ones used with a stored matrix:
 OLS, RIDGE, LASSO, ALASSO and RFE-OLS need products only; ARDR and the exact Gram
@@ -67,8 +67,9 @@ def save_requested():
 def check_settings(settings):
     """Refuse the combinations this path does not cover instead of ignoring them."""
     why = []
-    if str(settings.MODE).upper() != "RANDOM" or not settings.DISP_FILE:
-        why.append("the displacements must come from disp_matrix.pkl (--disp_file)")
+    if str(settings.MODE).upper() != "RANDOM" or not (
+            settings.DISP_FILE or getattr(settings, "DISP_MATRIX_FILE", None)):
+        why.append("the displacements must come from files (--disp_file)")
     if settings.FIX_FC2:
         why.append("FIX_FC2 is not supported")
     if why:

@@ -1,8 +1,0 @@
-# Figure 2b. Iterative (matrix-free) solvers with identical penalty grids on both sides.
-# Rows 1-2: MnIn2Se4 c7, 9 configurations, 5,103 x 3,678 float32, identical alpha grid,
-#   CPU = scikit-learn coordinate descent, GPU = resident FISTA (one RTX 3090).   Source: GPU.md (certificate A/B table).
-# cpu_s is EMPTY: the load of the CPU host was not recorded, so the earlier times are withdrawn with those of
-#   Fig 2a; run R11 of article/RUNS_NEEDED.md fills it. An empty cell is drawn as DATA PENDING.
-label,system,shape,cpu_solver,cpu_s,gpu_solver,gpu_s,nnz_cpu,nnz_gpu,same_selection
-LASSO,MnIn2Se4,"5,103 x 3,678",coordinate descent,,resident FISTA,4.4,2065,2065,alpha+support+RMSE
-ALASSO,MnIn2Se4,"5,103 x 3,678",coordinate descent,,resident FISTA,4.1,336,338,alpha

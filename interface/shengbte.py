@@ -6,7 +6,6 @@
 __all__ = ["write_ifc2", "write_ifc3", "write_ifc4"]
 
 import itertools
-from io import StringIO
 
 import numpy as np
 
@@ -66,41 +65,7 @@ def write_ifc3(Phi, scell, clusters):
         Cluster space of 3rd-order force constants.
 
     """
-    f = StringIO()
-    fc3_num = 0
-    for idx, orbit in enumerate(clusters):
-        for cluster in orbit[1:]:
-            if 0 in cluster.s2u[:, 0]:
-                Gamma = cluster.get_crotation_tensor()
-                Phi_tmp = Gamma.dot(Phi[idx, :, :, :].flatten())
-                for _, at_idx in enumerate(cluster.permutations):
-                    if at_idx[0] in scell.pmap:  # first atom within central unit cell
-                        fc3_num += 1
-                        Rmat = get_permutation_tensor(
-                            cluster.atom_index, list(at_idx)
-                        ).reshape((27, 27))
-                        Phi_part = Rmat.dot(Phi_tmp)
-                        ind_map, cell_pos = _relative_cell_positions(
-                            at_idx, cluster, scell
-                        )
-                        f.write(f"\n{fc3_num}\n")
-                        for i in range(2):
-                            f.write(
-                                "".join(map(lambda x: f"{x:25.15f}", cell_pos[i]))
-                                + "\n"
-                            )
-                        f.write(
-                            "".join(map(lambda x: f"{cluster.s2u[x,1]+1:6d}", ind_map))
-                            + "\n"
-                        )
-                        for j, ind in enumerate(itertools.product([1, 2, 3], repeat=3)):
-                            f.write(
-                                f"{ind[0]:4d}{ind[1]:4d}{ind[2]:4d}{Phi_part[j]:25.15f}\n"
-                            )
-
-    with open("FORCE_CONSTANTS_3RD", "w") as fd:
-        fd.write(f"{fc3_num}\n")
-        fd.write(f.getvalue())
+    _write_blocks(Phi, scell, clusters, 3, "FORCE_CONSTANTS_3RD")
 
 
 def write_ifc4(Phi, scell, clusters):
@@ -117,41 +82,35 @@ def write_ifc4(Phi, scell, clusters):
         Cluster space of 4th-order force constants.
 
     """
-    f = StringIO()
-    fc4_num = 0
+    _write_blocks(Phi, scell, clusters, 4, "FORCE_CONSTANTS_4TH")
+
+
+def _write_blocks(Phi, scell, clusters, order, filename):
+    """One text block for each group of atoms that starts in the central unit cell."""
+    number = "%25.15f"
+    head = "\n%d\n" + (3 * number + "\n") * (order - 1) + order * "%6d" + "\n"
+    tensor = "".join("".join("%4d" % i for i in ind) + number + "\n"
+                     for ind in itertools.product([1, 2, 3], repeat=order))
+    central = set(np.asarray(scell.pmap).tolist())
+    text = []
     for idx, orbit in enumerate(clusters):
         for cluster in orbit[1:]:
             if 0 in cluster.s2u[:, 0]:
-                Gamma = cluster.get_crotation_tensor()
-                Phi_tmp = Gamma.dot(Phi[idx, :, :, :, :].flatten())
-                for _, at_idx in enumerate(cluster.permutations):
-                    if at_idx[0] in scell.pmap:  # first atom within central unit cell
-                        fc4_num += 1
-                        Rmat = get_permutation_tensor(
-                            cluster.atom_index, list(at_idx)
-                        ).reshape((81, 81))
-                        Phi_part = Rmat.dot(Phi_tmp)
-                        ind_map, cell_pos = _relative_cell_positions(
-                            at_idx, cluster, scell
-                        )
-                        f.write(f"\n{fc4_num}\n")
-                        for i in range(3):
-                            f.write(
-                                "".join(map(lambda x: f"{x:25.15f}", cell_pos[i]))
-                                + "\n"
-                            )
-                        f.write(
-                            "".join(map(lambda x: f"{cluster.s2u[x,1]+1:6d}", ind_map))
-                            + "\n"
-                        )
-                        for j, ind in enumerate(itertools.product([1, 2, 3], repeat=4)):
-                            f.write(
-                                f"{ind[0]:4d}{ind[1]:4d}{ind[2]:4d}{ind[3]:4d}{Phi_part[j]:25.15f}\n"
-                            )
-
-    with open("FORCE_CONSTANTS_4TH", "w") as fd:
-        fd.write(f"{fc4_num}\n")
-        fd.write(f.getvalue())
+                Phi_tmp = cluster.get_crotation_tensor().dot(Phi[idx].flatten()).reshape((3,) * order)
+                for at_idx in cluster.permutations:
+                    if at_idx[0] in central:
+                        # where each of these atoms stands in the cluster; equal atoms in their order
+                        left, axes = list(at_idx), [0] * order
+                        for i, atom in enumerate(cluster.atom_index):
+                            j = left.index(atom)
+                            axes[j], left[j] = i, -1
+                        ind_map, cell_pos = _relative_cell_positions(at_idx, cluster, scell)
+                        text.append(head % (len(text) + 1, *cell_pos.ravel().tolist(),
+                                            *(cluster.s2u[ind_map, 1] + 1).tolist()))
+                        text[-1] += tensor % tuple((Phi_tmp.transpose(axes).ravel() + 0.0).tolist())  # no -0.0
+    with open(filename, "w") as fd:
+        fd.write("%d\n" % len(text))
+        fd.writelines(text)
 
 
 def _relative_cell_positions(indices, cluster, scell):

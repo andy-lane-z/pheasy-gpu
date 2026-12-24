@@ -140,7 +140,8 @@ class ThreadedProduct(unittest.TestCase):
         S = sp.random(900, 160, density=.3, format="csr", random_state=3, data_rvs=r.standard_normal)
         N = sp.random(160, 90, density=.1, format="csr", random_state=4) + sp.eye(160, 90, format="csr")
         y = S @ (N @ r.standard_normal(90)) + 1e-3 * r.standard_normal(900)
-        env = {"PHEASY_EXACT_GRAM_GB": "0", "PHEASY_USE_GPU": "0", "PHEASY_PROGRESS_SECS": "1e-9"}
+        env = {"PHEASY_EXACT_GRAM_GB": "0", "PHEASY_OLS_DIRECT": "0", "PHEASY_USE_GPU": "0",
+               "PHEASY_PROGRESS_SECS": "1e-9"}
         coef, text = {}, {}
         for limit in (opt._MKL_NNZ_MAX, 10):
             A, out = opt.TwoLevelSM(S, sp.csr_matrix(N)), io.StringIO()

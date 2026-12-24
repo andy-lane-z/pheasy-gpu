@@ -6,6 +6,9 @@
 __all__ = ["read_ifc2", "write_ifc2", "write_ifc3", "write_ifc4"]
 
 import itertools
+import os
+import zlib
+from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 
@@ -207,30 +210,11 @@ def write_ifc3(Phi, scell, clusters, full=False):
         logger.error("The python-h5py needs to be installed: pip install h5py.")
         raise ModuleNotFoundError
 
+    # Compact output needs only the primitive representatives on its first axis.
     natoms = scell.get_global_number_of_atoms()
-    # Compact output needs only the primitive representatives on its first
-    # axis. Allocating the full supercell tensor first defeats compact mode.
     first_atoms = np.arange(natoms) if full else np.asarray(scell.pmap, dtype=int)
-    first_index = {int(atom): i for i, atom in enumerate(first_atoms)}
-    ifc3 = np.zeros((len(first_atoms), natoms, natoms, 3, 3, 3))
-
-    for idx, orbit in enumerate(clusters):
-        for cluster in orbit[1:]:
-            Gamma = cluster.get_crotation_tensor()
-            Phi_tmp = Gamma.dot(Phi[idx, :, :, :].flatten())
-            for _, at_idx in enumerate(
-                set(itertools.permutations(cluster.atom_index, 3))
-            ):
-                ia, ib, ic = at_idx
-                if ia not in first_index:
-                    continue
-                Rmat = get_permutation_tensor(cluster.atom_index, list(at_idx)).reshape(
-                    (27, 27)
-                )
-                ifc3[first_index[ia], ib, ic] = Rmat.dot(Phi_tmp).reshape((3, 3, 3))
-
     with h5py.File("fc3.hdf5", "w") as fd:
-        fd.create_dataset("fc3", data=ifc3, compression="gzip")
+        _write_blocks(fd, "fc3", Phi, clusters, 3, first_atoms, natoms)
         if not full:
             # [FIX FC3-COMPACT] phono3py's read_fc3_from_hdf5 validates the
             # compact first axis against its primitive cell with this table;
@@ -267,22 +251,48 @@ def write_ifc4(Phi, scell, clusters, full=False):
         raise ModuleNotFoundError
 
     natoms = scell.get_global_number_of_atoms()
-    ifc4 = np.zeros((natoms, natoms, natoms, natoms, 3, 3, 3, 3))
-
-    for idx, orbit in enumerate(clusters):
-        for cluster in orbit[1:]:
-            Gamma = cluster.get_crotation_tensor()
-            Phi_tmp = Gamma.dot(Phi[idx, :, :, :, :].flatten())
-            for _, at_idx in enumerate(
-                set(itertools.permutations(cluster.atom_index, 4))
-            ):
-                ia, ib, ic, id = at_idx
-                Rmat = get_permutation_tensor(cluster.atom_index, list(at_idx)).reshape(
-                    (81, 81)
-                )
-                ifc4[ia, ib, ic, id] = Rmat.dot(Phi_tmp).reshape((3, 3, 3, 3))
-    if not full:
-        ifc4 = ifc4[scell.pmap, :, :, :, :, :, :, :]
-
+    first_atoms = np.arange(natoms) if full else np.asarray(scell.pmap, dtype=int)
     with h5py.File("fc4.hdf5", "w") as fd:
-        fd.create_dataset("fc4", data=ifc4, compression="gzip")
+        _write_blocks(fd, "fc4", Phi, clusters, 4, first_atoms, natoms)
+
+
+def _write_blocks(fd, name, Phi, clusters, order, first_atoms, natoms):
+    """The dataset (first_atoms, natoms, ..., 3, 3, ...) with one gzip chunk per run of
+    the last atom.  Chunks without a cluster are not written: HDF5 returns zeros for
+    them.  Building the array first costs natoms**order * 3**order * 8 bytes, and
+    compressing its zeros more time than the fit of a small system."""
+    size = 3 ** order
+    shape = (len(first_atoms),) + (natoms,) * (order - 1) + (3,) * order
+    ds = fd.create_dataset(name, shape=shape, dtype="f8", compression="gzip",
+                           chunks=(1,) * (order - 1) + (natoms,) + (3,) * order)
+    pairs = [(idx, cluster) for idx, orbit in enumerate(clusters) for cluster in orbit[1:]]
+    if not pairs:
+        return
+    atoms = np.array([c.atom_index for _, c in pairs], dtype=np.int64)
+    values = np.array([c.get_crotation_tensor().dot(Phi[i].ravel()) for i, c in pairs])
+    values = values.reshape((-1,) + (3,) * order)
+    row = np.full(natoms, -1, dtype=np.int64)
+    row[first_atoms] = np.arange(len(first_atoms))
+    # a cluster fills every permutation of its atoms with the transposed tensor; where it
+    # holds an atom twice, permutations meet and the first one counts
+    perms = list(itertools.permutations(range(order)))[::-1]
+    use = [np.flatnonzero(row[atoms[:, p[0]]] >= 0) for p in perms]
+    key = [np.ravel_multi_index((row[atoms[k, p[0]]],) + tuple(atoms[k, q] for q in p[1:]),
+                                shape[:order]) for p, k in zip(perms, use)]
+    which = np.repeat(np.arange(len(perms)), [len(k) for k in use])
+    use, key = np.concatenate(use), np.concatenate(key)
+    chunk = key // natoms
+    by = np.argsort(chunk, kind="stable")
+    cut = np.flatnonzero(np.diff(chunk[by])) + 1
+
+    def pack(part):
+        block = np.zeros((natoms, size))
+        for j in np.unique(which[part]):         # ascending: the first permutation comes last
+            q = part[which[part] == j]
+            block[key[q] % natoms] = values[use[q]].transpose(
+                (0,) + tuple(a + 1 for a in perms[j])).reshape(-1, size)
+        return np.unravel_index(chunk[part[0]], shape[:order - 1]), zlib.compress(block.tobytes(), 4)
+
+    with ThreadPoolExecutor(min(8, os.cpu_count() or 1)) as pool:
+        for at, data in pool.map(pack, np.split(by, cut)):
+            ds.id.write_direct_chunk(at + (0,) * (order + 1), data)

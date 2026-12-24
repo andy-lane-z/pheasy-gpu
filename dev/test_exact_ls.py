@@ -114,7 +114,8 @@ class ExactLeastSquaresTests(unittest.TestCase):
         self.assertTrue(m.results["fit_accepted"])
         self.assertLess(rel(m.results["coef"], exact), 1e-8)
         # the iterative solver it replaces (PHEASY_EXACT_GRAM_GB=0) is not
-        old = fit("OLS", twolevel32(self.A), self.y, dict(self.env, PHEASY_EXACT_GRAM_GB="0"))
+        old = fit("OLS", twolevel32(self.A), self.y, dict(
+            self.env, PHEASY_EXACT_GRAM_GB="0", PHEASY_OLS_DIRECT="0"))
         self.assertNotEqual(old.results.get("execution_backend"), "cpu_gram_exact")
         self.assertGreater(rel(old.results["coef"], exact), 100 * rel(m.results["coef"], exact))
 

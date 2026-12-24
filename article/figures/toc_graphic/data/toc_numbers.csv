@@ -1,17 +1,18 @@
 # TOC graphic. Two headline advantages; sources in this repository.
-# time: LASSO wall time, MnIn2Se4 c7 (4536 x 3678, FP64): dev/speed_parallel_report.md
-#   (GPU: one RTX 3090). The CPU value is EMPTY until run R11 of article/RUNS_NEEDED.md; it is then drawn
-#   as a bar with the speedup. An empty value is drawn as DATA PENDING.
-# methods: fitting methods selectable from the command line. pheasy 0.0.2 (PyPI sdist,
-#   pheasy/basic_io.py, option -l/--model: choices OLS, LASSO) against pheasy-gpu
-#   (README.md, method list). in_pheasy = 1: also on the pheasy 0.0.2 command line.
+# time: LASSO, 20 penalties, 5 folds, MnIn2Se4 c7 (4536 x 3678, float64), median of three runs, each algorithm at its fastest
+#   layout on an exclusive node (2 x EPYC 9755): article/RUNS_NEEDED.md, run R11. official = scikit-learn coordinate descent,
+#   which the official pheasy calls. The GPU value is EMPTY until R11 is repeated on a host with idle cores (15.7 s on a
+#   shared host).
+# methods: fitting methods that work from the command line of the official pheasy, development version of December 2026
+#   (555e64a: OLS, LASSO, A-LASSO; the released 0.0.2 has OLS and LASSO), and of pheasy-gpu (README.md).
 panel,item,label,value,unit
-time,cpu,"CPU, idle node",,s
-time,gpu,"pheasy-gpu, 1 GPU",26.7,s
+time,official,"pheasy's algorithm",272.6,s
+time,cpu,"pheasy-gpu, same CPUs",20.4,s
+time,gpu,"one GPU",,s
 methods,OLS,OLS,1,in_pheasy
 methods,LASSO,LASSO,1,in_pheasy
+methods,ALASSO,ALASSO,1,in_pheasy
 methods,RIDGE,RIDGE,0,in_pheasy
-methods,ALASSO,ALASSO,0,in_pheasy
 methods,RFE-OLS,RFE-OLS,0,in_pheasy
 methods,RFE-OLS-TSQR,RFE-TSQR,0,in_pheasy
 methods,ARDR,ARDR,0,in_pheasy

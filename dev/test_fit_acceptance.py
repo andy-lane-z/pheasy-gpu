@@ -30,7 +30,7 @@ class FitAcceptanceTest(unittest.TestCase):
     def test_iteration_limited_ols_is_not_accepted(self):
         A, y = self._make_twolevel()
         opt = Optimizer("OLS", max_iter=1)
-        with warnings.catch_warnings():
+        with warnings.catch_warnings(), patch.dict(os.environ, PHEASY_OLS_DIRECT="0"):
             warnings.simplefilter("ignore")
             opt.fit(A, y)
         self.assertFalse(opt.results["fit_accepted"])

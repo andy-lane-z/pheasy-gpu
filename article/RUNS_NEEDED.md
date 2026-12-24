@@ -1,4 +1,46 @@
-# Runs needed for the naphthalene application
+# Runs needed for the article
+
+The official pheasy is the baseline of the article, for speed and for numerical accuracy: its own examples first
+(Fig 2, Table 2), then naphthalene as the case that it cannot hold in memory (Figs 4 and 5).
+
+## Official examples, on your machine (R5a: Fig 2, Table 2)
+
+The numbers now in Fig 2 were measured on an idle 4-core machine with 15 GB of memory and no GPU. The article needs them
+from the node that also runs the naphthalene fits, with the GPU column. One script runs everything, one program at a
+time, and compares the force constants:
+
+```bash
+git clone https://gitlab.com/cplin/pheasy pheasy-official
+```
+
+```bash
+git -C pheasy-official checkout 555e64a
+```
+
+```bash
+python dev/official_examples.py --examples pheasy-official/examples --out runs_official --repeat 3 --limit 7200 \
+    --case NaCl --case Si --case MnIn2Se4 --case SrTiO3-4A --case SrTiO3 \
+    --program dev=/path/to/dev-env/bin/pheasy \
+    --program 0.0.2=/path/to/002-env/bin/pheasy \
+    --program "ours=env PHEASY_GPU_MODE=cpu pheasy-gpu" \
+    --program "gpu=env PHEASY_GPU_MODE=required pheasy-gpu"
+```
+
+```bash
+python article/figures/fig2_speed_agreement/prepare_data.py "CPU model, cores used, GPU, date" runs_official
+```
+
+```bash
+python article/figures/build_all.py fig2
+```
+
+* Exclusive node, same number of cores for all programs (`taskset` or the scheduler, `OMP_NUM_THREADS` equal). A memory
+  limit through the scheduler, because the official version needs more than 15 GB for the full SrTiO3 example.
+* 0.0.2 needs `numpy<2`; it builds the sensing matrix on one core and may hit `--limit`. That is a result too.
+* The program that comes first (`dev`) is the reference of `accuracy.csv`.
+* Send back `runs_official/stages.csv` and `runs_official/accuracy.csv`.
+
+## The naphthalene application
 
 Crystalline naphthalene is the large-supercell application of the article. It replaces pentacene
 (and, before it, Mg4C60 and Mg2C60). The draft describes it as follows:
@@ -23,7 +65,7 @@ CSV has rows:
 python article/figures/build_all.py fig4 fig5
 ```
 
-## Why naphthalene, and why OLS
+### Why naphthalene, and why OLS
 
 * **Memory.** pheasy 0.0.2 forms SM′ and A as dense float64 arrays (`run_pheasy.py`:
   `SM_prime.toarray()`, then `SM_prime.dot(NS_full.toarray())`), 8·n·(pc + p) bytes. With
@@ -51,26 +93,16 @@ be measured with the code itself.
   preparation) adds adaptive LASSO and faster null-space and sensing-matrix stages. It lists RIDGE and PINV
   as options, but both stop with "Unknown linear model" in the fit. Both versions run on the CPU and hold SM′
   and A as dense float64 arrays.
-* **Same answer.** MnIn2Se4 (`test/MnIn2Se4`, 189 atoms, 45 configurations, c3 = 5.2 Å, 1303 free parameters),
-  OLS, 4 CPU cores, no GPU. The relative norm of the difference between pheasy-gpu and either official version
-  is 1.8 × 10⁻⁹ for FC2 and 1.4 × 10⁻⁷ for FC3 (pheasy-gpu used its iterative solver); the two official
-  versions differ by 1.6 × 10⁻¹⁰ and 3.4 × 10⁻¹⁰. RMSE 9.454 × 10⁻⁴ eV/Å in all three.
-* **Time per stage** of the same case (seconds, a shared 4-core machine; one run each, `-d` of the last two
-  columns the median of three; for orientation only, not for the paper):
-
-| Stage | official 0.0.2 | official development | pheasy-gpu on the CPU |
-|---|---|---|---|
-| `-s` cluster space | 12 | 11 | 19 |
-| `-c` null space | 24 | 31 | 6 |
-| `-d` sensing matrix | 250 (one thread) | 18.5 | 4.1 |
-| `-f` OLS fit | 47 (one thread) | 25 | 38 |
-
-  Both the development version and pheasy-gpu build the sensing matrix for all configurations in one batch;
-  pheasy-gpu does so directly in sparse form (it needed 114 s before that change). A number for the paper
-  needs an idle node. With `PHEASY_MATRIX_FREE=1` the stage is not needed.
-* **Running the development version on our inputs.** It reads `.npy` instead of `.pkl` matrices:
-  `--disp_file --disp_matrix_file disp_matrix.npy --force_matrix_file force_matrix.npy`; the other options are
-  the same.
+* **Measured on four CPU cores (15 GB, no GPU, 24 December 2026), all four stages, development version / pheasy-gpu.**
+  NaCl 6.7 / 6.8 s; Si 22 / 19 s; MnIn2Se4 54 / 26 s (0.0.2: 266 s); SrTiO3 with 4 Å cutoffs 318 / 50 s and 5.1 / 1.1 GB.
+  SrTiO3 with its own 6 Å cutoffs: the development version ran out of the 15 GB in `-c`; pheasy-gpu took 272 s and 3.6 GB.
+  Relative difference of the force constants: at most 2e-14 for NaCl and Si, 4e-10 for MnIn2Se4. For SrTiO3 (4 Å) it is
+  1.4e-2, 6.2e-3 and 0.16 (FC2, FC3, FC4), because scikit-learn 1.10 drops directions below 1e-6 of the largest singular
+  value; with the same cutoff it is 4e-14. All numbers: `figures/fig2_speed_agreement/data/`. Not measured yet: any GPU
+  time of these examples (run R5a).
+* **Same command lines.** The development version reads `.npy` instead of `.pkl` matrices: `--disp_file --disp_matrix_file
+  disp_matrix.npy --force_matrix_file force_matrix.npy`. pheasy-gpu now accepts the same options and the same
+  input files (`DISP.in.001` / `DISP.out.001`, `DISP.POSCAR.001` / `vasprun.xml.001`).
 
 ## Runs
 
@@ -83,11 +115,11 @@ on GPU and CPU.
 | R2 | OLS fit with 100 mirrored pairs on **one** RTX 3090 without a sensing matrix: `PHEASY_MATRIX_FREE=1`, `PHEASY_GPU_MODE=required`, `PHEASY_GPU_DEVICES=0`. Run it twice, with `PHEASY_GPU_MF_CACHE_GB=auto` (time) and `=0` (smallest memory). Sample the memory of the card with `nvidia-smi`. Optional: the same fit with the stored matrix on four cards | `fit_manifest.json`, `[OLS GPU matrix-free]` line, wall time, peak memory | `fit_times.csv` (device = gpu), `memory.csv` (kind = gpu), Tables 1 and 2 |
 | R3 | The same fit on the CPU node with pinned cores, with the same matrix-free operator (`PHEASY_MATRIX_FREE=1`, `PHEASY_USE_GPU=0`) and once with the stored sparse matrix. The ratio GPU/CPU uses the matrix-free pair. CPU and GPU use different Krylov solvers (LSMR, CGLS): compare iterations, seconds per iteration, solve time, RMSE and force constants, and quote the core count with every ratio | `[OLS LSMR]` line, wall time, host memory | `fit_times.csv` (device = cpu), Table 2, Fig 4a |
 | R4 | Force error on configurations that no fit used: 20 new mirrored pairs (40 configurations) from another random seed, forces from the same MTP, predicted with the written `fc2.hdf5` and `fc3.hdf5`. No refit | relative force error per fit | `holdout.csv`, Fig 4b |
-| R5 | The official pheasy on the same inputs with `-l OLS`, all four stages: the development version (commit `555e64a`) and, if time allows, 0.0.2 from PyPI, under `/usr/bin/time -v`, with a memory limit through the scheduler so that it cannot take down the node. See "Official pheasy" below | peak resident memory and how it stopped | `memory.csv` (kind = upstream, measured = 1, note), the memory paragraph |
+| R5b | The official pheasy on the naphthalene inputs with `-l OLS`, all four stages: the development version (commit `555e64a`) and, if time allows, 0.0.2 from PyPI, under `/usr/bin/time -v`, with a memory limit through the scheduler so that it cannot take down the node. See "Official pheasy" above | peak resident memory and how it stopped | `memory.csv` (kind = upstream, measured = 1, note), the memory paragraph |
 | R6 | Wigner κ at 300 K from the fitted FC2 and FC3: first 3 × 5 × 3 as a check, then 9 × 13 × 9. Also write the mode-resolved κP and κC | κ tensors, `kappa-*.hdf5` | `fig5…/data/kappa_sources.csv`, `cumulative.csv`, Table 3, Figs 5a and 5c |
 | R7 | The fit and κ with 200 and 400 pairs (not fewer than 100, see below), on one RTX 3090 with the settings of R2 (the memory hardly depends on the number of configurations). `cs.pkl`, the null-space files and their `.meta.json` files are the ones of the 100-pair fit; only `disp_matrix.pkl`, `force_matrix.pkl` and `--ndata` change, and only the `-f` stage runs | κP, κC, wall time, peak memory | `kappa_vs_nconf.csv`, `fit_times.csv`, `memory.csv`, `holdout.csv`, Figs 4a, 4b and 5b |
-| R11 | CPU baseline for the MnIn2Se4 fits of Figs 2a and 2b with `dev/idle_baseline.py`, on a node allocated exclusively. The script pins cores, tries several process × thread layouts, takes the median of three runs, refuses a busy host and also times a plain NumPy `lstsq`. Run it with the same code version on the GPU | `cpu.json`, `gpu.json` | `fig2…/data/dense_timings.csv`, `fig2…/data/iterative_timings.csv`, `fig1…/data/key_numbers.csv`, `toc_graphic/data/toc_numbers.csv`, Tables 1 and 2, abstract, introduction, summary |
-| R13 | Repeat the MoS2 method screen (Fig 3): seven methods × five FC3 cutoffs (2nd to 6th neighbour: 3.54, 4.49, 5.24, 5.86, 6.50 Å; AutoZT `fit-fc-thermal` S3_sweep) on the existing 36 configurations, each with its own `fit_manifest.json` (`metrics.re`, number of nonzero coefficients). In the archived benchmark six methods share one identical `cutoff_scan.json`, so their force errors are not their own. First report the displacement amplitude and whether the configurations come in mirrored pairs (u, −u) | force error, nonzeros and κ per method and cutoff | `fig3…/data/mos2_scan.csv`, Fig 3c, abstract, MoS2 paragraph |
+| R11 | Fit stage alone, MnIn2Se4, 4,536 × 3,678, with `dev/idle_baseline.py`. The CPU half is done (table below). Open: the same script and code version on the GPU, on a host whose cores are idle | `gpu.json` | `fig2…/data/single_fits.csv`, Table 2 (lower half), `fig1…/data/key_numbers.csv` |
+| R13 | Repeat the MoS2 method screen (Fig 3): seven methods × five FC3 cutoffs (2nd to 6th neighbour: 3.54, 4.49, 5.24, 5.86, 6.50 Å; AutoZT `fit-fc-thermal` S3_sweep) on the existing 36 configurations, all with the current code (ALASSO is no longer refitted, so its archived κ are out of date), each with its own `fit_manifest.json` (`metrics.re`, number of nonzero coefficients). In the archived benchmark six methods share one identical `cutoff_scan.json`, so their force errors are not their own. First report the displacement amplitude and whether the configurations come in mirrored pairs (u, −u) | force error, nonzeros and κ per method and cutoff | `fig3…/data/mos2_scan.csv`, Fig 3c, abstract, MoS2 paragraph |
 | R9 (optional) | RIDGE cross-validation in float32 on the GPU and in float64 on the CPU, same grid | selected penalty, fold-error path | the paragraph on agreement |
 
 **Dataset.** Unpaired random displacements of 0.03 Å are not usable for a joint FC2 + FC3 fit of a
@@ -114,7 +146,7 @@ on its own configurations but missed the third-order force of new ones by 40 %, 
 modes below 6 THz (100 pairs: 0.4 % and 15 %); κP was 0.0000 on the 3 × 5 × 3 mesh. The pheasy-gpu fit of
 50 pairs gives the same κP. A check on configurations of the fit cannot show this; use the ones of R4.
 
-**What Fig 2a can say.** Clean CPU times (dual EPYC 9755, 256 cores, exclusive node, fastest layout) and
+**What Table 2 can say about single fits (R11).** Fit stage only, MnIn2Se4, 4,536 × 3,678. Clean CPU times (dual EPYC 9755, 256 cores, exclusive node, fastest layout) and
 the best GPU times so far (one RTX 3090; to be repeated on idle host cores, see the rules):
 
 | Row | CPU (s) | Layout | GPU (s) |
@@ -130,7 +162,7 @@ the best GPU times so far (one RTX 3090; to be repeated on idle host cores, see 
 
 With the same algorithm one consumer card is as fast as a 256-core node or up to 3 times faster on this
 small matrix. The larger factors for LASSO are mostly the change of algorithm. Two comparisons are fair and
-both belong in the figure:
+both belong in the table:
 
 * *against the algorithm of the original pheasy*: OLS there is scikit-learn `LinearRegression`, that is
   LAPACK `gelsd` (row LSTSQ), LASSO is scikit-learn coordinate descent in one process (row LASSO, 1 × N);
@@ -141,19 +173,19 @@ speedup only if penalty, nonzeros and RMSE agree (LASSO solvers stop at a tolera
 CPU fit that does not finish within `--cap` is a lower bound. GPU rows need an idle card and idle
 host cores for the process that drives it: on shared cores LASSO took 44.5 s instead of 15.7 s, with a
 spread of only 0.4 %. The script now picks the least used cores and marks the row if they are not idle. Result files of short jobs can be combined. The dropped 6000 × 256 test measured a path that RFE
-no longer takes.
+no longer takes. ALASSO is no longer refitted after the selection (24 December 2026); its solve, and so its time, is
+the same to within the refit.
 
 GPU times from before the QR / eigendecomposition solvers (OLS 23.1 s, RIDGE 135.2 s) can be quoted as
 the gain of the new solvers, not as a baseline. RFE-OLS GPU times from before `PHEASY_RFE_GRAM_DEVICE`
 existed (18.5 s, 43 to 91 s on a busy host) are host timings and must not be used. The agreement values
-of Fig 2c were made with the SVD; `idle_baseline.py agree` replaces them. Result on the Fig 2a matrix
+of the text were made with the SVD; `idle_baseline.py agree` replaces them. Result on the same matrix
 (condition number 5873): OLS coefficients 9.8e-14 and forces 9.0e-15 against NumPy lstsq; RIDGE
 cross-validation errors 3.0e-16 and coefficients 5.9e-14 against the CPU SVD, same penalty; RFE-OLS same
 support, coefficients 4.5e-15.
 
-The draft must change with these numbers: "every exact solve agrees with the CPU to 10^-15" becomes
-10^-13 for coefficients, and "debiased LASSO and ALASSO are bit-identical" does not hold on this matrix
-(same penalty, nonzeros equal to within one, RMSE within 0.03 %).
+The draft now quotes these values (10⁻¹³ for coefficients; for LASSO and ALASSO the same penalty, nonzeros equal to
+within one and RMSE within 0.03 %).
 
 ## Running it with AutoZT
 
@@ -163,12 +195,12 @@ The draft must change with these numbers: "every exact solve agrees with the CPU
 * **Wigner κ (R6, R7).** `fit-fc-thermal` S2_kappa does not expose a Wigner option. Run
   phono3py with `--wigner`, or phono3py-gpu, on the fitted `fc2.hdf5` and `fc3.hdf5` on a
   cluster.
-* **CPU baseline (R3) and the official pheasy (R5).** These are timing and failure runs. They need
+* **CPU baseline (R3) and the official pheasy (R5b).** These are timing and failure runs. They need
   an idle node and a memory limit, which belong in the submit script, not in the fit settings.
 
 ## After the runs
 
-1. Fill the CSVs and rerun `python article/figures/build_all.py fig4 fig5` (after R11: `fig1 fig2 toc`).
+1. Fill the CSVs and rerun `python article/figures/build_all.py fig4 fig5` (after R5a: `fig2 toc`; after R11: `fig1`).
 2. Replace the red placeholders in the draft with the numbers; each placeholder names what it
    needs. The abstract, the introduction, Table 1, Table 2 and the summary quote the same memory and
    speedup values, so keep them identical.

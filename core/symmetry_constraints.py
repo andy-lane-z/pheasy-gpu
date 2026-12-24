@@ -273,7 +273,7 @@ class SymmetryConstraints(object):
                     else:
                         # Wide B: project ns onto orthogonal complement of row-space
                         _, s, Vh = _np.linalg.svd(B, full_matrices=False)
-                        tol = eps * float(s[0]) if len(s) > 0 else eps
+                        tol = eps * max(float(s[0]), 1.0) if len(s) > 0 else eps
                         r = int(_np.sum(s > tol))
                         if r > 0:
                             Vh_r = Vh[:r, :].astype(_np.float64, copy=False)  # (r, n)
@@ -407,13 +407,23 @@ class SymmetryConstraints(object):
                     _eliminated = 0
                     _skipped = 0
                     for _ci, _cm in enumerate(cons_asr):
+                        # all rows of the block at once, again after each elimination:
+                        # most rows hold already and need no product of their own
+                        _prod = None
                         for _ri in range(_cm.shape[0]):
-                            _row = _cm.getrow(_ri)
-                            _b = _row.dot(ns_mat)
+                            if _prod is None:
+                                _prod = _cm.dot(ns_mat).tocsr()
+                                _open = _np.asarray(
+                                    abs(_prod).max(axis=1).todense()).ravel() >= self._eps
+                            if not _open[_ri]:
+                                _skipped += 1
+                                continue
+                            _b = _prod[_ri]
                             _n_before = ns_mat.shape[1]
                             ns_mat = _eliminate_row(ns_mat, _b, self._eps)
                             if ns_mat.shape[1] == _n_before - 1:
                                 _eliminated += 1
+                                _prod = None
                             elif ns_mat.shape[1] == _n_before:
                                 _skipped += 1
                             if ns_mat.shape[1] == 0:

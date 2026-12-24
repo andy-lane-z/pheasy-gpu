@@ -98,11 +98,11 @@ for i, s in enumerate(["-s   cluster space", "-c   symmetry + invariance: NS",
     text(bx[0][0] + 0.12, ya1 - 0.34 - 0.155 * i, s, ha="left", size=S.SMALL - 0.5)
 text(cx[1], ya1 - 0.13, "pheasy-gpu fit engine", size=S.FONT_SIZE, weight="bold",
      color=S.GPU_DARK)
-# pheasy 0.0.2 exposes OLS and LASSO on its command line; the rest are added here
-for i, (s, c) in enumerate([("OLS \u00b7 LASSO   (pheasy 0.0.2)", S.TEXT2),
-                            ("+ RIDGE \u00b7 ALASSO \u00b7 RFE-OLS", S.GPU_DARK),
-                            ("+ RFE-OLS-TSQR \u00b7 ARDR", S.GPU_DARK),
-                            ("grouped CV \u00b7 debias \u00b7 acceptance gate", S.TEXT)]):
+# the development version of pheasy (555e64a) offers OLS, LASSO and adaptive LASSO; the rest are added here
+for i, (s, c) in enumerate([("OLS \u00b7 LASSO \u00b7 ALASSO   (pheasy)", S.TEXT2),
+                            ("+ RIDGE \u00b7 ARDR", S.GPU_DARK),
+                            ("+ RFE-OLS \u00b7 RFE-OLS-TSQR", S.GPU_DARK),
+                            ("grouped CV \u00b7 exact refit \u00b7 acceptance gate", S.TEXT)]):
     text(cx[1], ya1 - 0.31 - 0.14 * i, s, size=S.SMALL - 0.5, color=c)
 text(cx[2], ya1 - 0.13, "the same output files", size=S.SMALL, weight="bold",
      color="#1d6b33")
@@ -155,7 +155,7 @@ text(x0 + 1.14 + (x1 - 0.12 - x0 - 1.14) / 2, 0.84,
 have = all(K[k] for k in ("dense_speedup_min", "dense_speedup_max", "cpu_threads"))
 callout(x0, x1, yc0, yc1,
         f"{K['dense_speedup_min']}\u2013{K['dense_speedup_max']}\u00d7" if have else "[S\u00d7]",
-        (f"vs {K['cpu_threads']} CPU threads" if have else "pending: idle CPU node")
+        ("vs the solver of pheasy" if have else "pending: GPU vs pheasy")
         + f"\nMnIn$_2$Se$_4$, {int(K['dense_rows']):,} \u00d7 {int(K['dense_cols']):,}",
         pending=not have)
 

@@ -33,11 +33,22 @@ share one copy of the cluster space, so more of them do not need more memory.
 time limit and it goes on from there, on the CPU and on the cards (`PHEASY_OLS_CHECKPOINT` and
 `PHEASY_FIT_CHECKPOINT` in [`GPU.md`](GPU.md)).
 
+**Small OLS fits are solved directly:** a fit whose matrix fits in memory and takes at most 2 × 10¹²
+operations is factorized instead of iterated. 3600 × 538 with constants up to sixth order: 2 s instead of 140 s
+on four cores. `PHEASY_OLS_DIRECT=0`, or any setting of the iterative solver, keeps the iterative one.
+
 This is a separate package named `pheasy_gpu` and a separate console command
 `pheasy-gpu`, so it can be installed alongside the original `pheasy` without
 touching it.
 
 Force-constant extraction from finite-displacement / AIMD data.
+
+**Same inputs as pheasy:** `--disp_file` reads `disp_matrix.pkl` / `force_matrix.pkl` if they are there, otherwise
+one file per configuration as pheasy does: `DISP.POSCAR.001` / `vasprun.xml.001`, or `DISP.in.001` / `DISP.out.001`
+with `--qe`. `--disp_matrix_file` and `--force_matrix_file` name `.npy` or `.pkl` files. The examples of the pheasy
+repository run with the same command lines (LASSO and ALASSO derive their penalties from the data; `--no-alpha_auto`
+uses `--alpha_min` and `--alpha_max` as pheasy does); `python -m unittest dev.test_high_order` checks the parts of them that need
+no download.
 
 ## Install
 
@@ -77,7 +88,7 @@ unless `PHEASY_ALLOW_UNACCEPTED_FIT=1` is set.
 |---|---|
 | `OLS` | ordinary least squares (LSMR / QR, SVD if rank deficient) |
 | `LASSO` | L1 with cross-validated alpha, then debias refit |
-| `ALASSO` | adaptive LASSO (Zou 2006) |
+| `ALASSO` | adaptive LASSO (Zou 2006), no refit (`PHEASY_LASSO_DEBIAS=1` adds one) |
 | `RFE-OLS` (alias `RFE`) | recursive feature elimination, OLS base; feature count by grouped CV + 1-SE |
 | `RFE-OLS-TSQR` | the same elimination with a Q-less tall-skinny QR base solver; feature count by AIC (`PHEASY_TSQR_CRITERION=aic\|bic\|cv`) |
 | `RIDGE` | L2 with cross-validated alpha |
@@ -107,6 +118,39 @@ With `--fix_fc2` the fit sees only the anharmonic residual forces (total minus t
 `fit_manifest.json` records the effective state under `harm_dense`
 (`enabled`, `source` env|default, `applied`, `harmonic_columns`).
 See `dev/test_harm_dense.py` for the contract.
+
+### How coefficients are removed, compared with other codes
+
+| | this package | others |
+|---|---|---|
+| RFE, what goes first | smallest \|coefficient\| × column norm | the same in hiPhive (scikit-learn `RFECV` on standardized columns) |
+| RFE, how many per round | 5 % of those still present | hiPhive: 4 % of the original number |
+| RFE, when to stop | `RFE-OLS`: fewest within one standard error of the lowest CV error, folds of whole configurations (`PHEASY_RFE_1SE=0`: the lowest). `RFE-OLS-TSQR`: AIC | hiPhive: lowest CV error, folds of single force components |
+| ALASSO weights | 1/\|coefficient\|, once, from a ridge fit | once from OLS: ALAMODE and the pheasy paper; repeated until they stop changing: hiPhive and pheasy's code |
+| After the selection | RFE and LASSO: OLS on what is left. ALASSO: nothing | RFE in hiPhive: OLS. LASSO and adaptive LASSO: nothing in pheasy and hiPhive, optional in ALAMODE (`DEBIAS_OLS`, off) |
+| Second-order constants | never removed (`PHEASY_HARM_DENSE=0`: like the others) | treated like the others |
+
+With the same number removed per round, `RFE-OLS` leaves exactly the columns that scikit-learn's `RFE` leaves
+(`python -m unittest dev.test_selection`). The rules that differ change how many are kept, not the ranking.
+
+**ALASSO is no longer refitted.** Before 24 December 2026 the columns it selected were fitted again by OLS.
+Tested on pheasy's silicon example (4 × 4 × 4, FC3 to 7.2 Å, 716 constants, 8 of the 10 configurations, κ at 300 K on a
+9 × 9 × 9 mesh, W/m·K):
+
+| | forces from known constants, κ = 103.3 | forces from known constants, κ = 85.2 | DFT forces |
+|---|---|---|---|
+| ALASSO, now | 99.9 | 83.8 | 101.0 |
+| ALASSO with the refit (before) | 93.0 | 75.1 | 92.7 |
+| RFE-OLS | 90.7 | 70.1 | 93.1 |
+| RFE-OLS-TSQR | 78.2 | 71.3 | 87.7 |
+| OLS | 76.5 | 67.7 | 85.2 |
+| pheasy, A-LASSO | | | 103.3 |
+| hiPhive, adaptive LASSO | | | 103.6 |
+| hiPhive, RFE | | | 95.5 |
+
+The known-constant forces carry random noise as large as the misfit of the DFT forces. With few configurations every
+least-squares fit puts part of it into FC3, and that lowers κ: compare κ for more configurations before trusting an
+OLS or RFE value. For LASSO the refit stays on: it shrinks all coefficients alike and κ comes out too high without it.
 
 ## Cross-validation on large fits (alpha-resolved CV)
 
@@ -345,6 +389,13 @@ pheasy-gpu --dim 3 3 3 -w 3 -f --c3 5.2 --ndata 45 -l OLS --full_ifc --hdf5
 
 ## Notes
 
+- Polar crystals: `--nac` reads `BORN`, or `born.fmt` (pheasy's name). `--nac -3` is `--nac 3 --lr`. When all
+  pairs of the supercell are fitted, subtracting the dipole-dipole forces first gives the same total constants
+  (checked on pheasy's NaCl example to 1e-15), so the total is fitted and written; `--lr` together with `--c2` is
+  refused.
+- Orders five and six: versions before this one could end with no free sixth-order constant at all, because
+  rounding noise in the constraint matrix (729 columns) counted as constraints. Orders two to five were not
+  affected. The counts and the space of allowed constants now equal pheasy's for SrTiO3 up to sixth order.
 - `--fc3_compact` writes `fc3.hdf5` (and `fc4.hdf5`) in the phono3py compact
   layout `(n_patom, natoms, natoms, 3, 3, 3)` with a `p2s_map` dataset, even
   together with `--full_ifc` (which then only applies to fc2).  The full fc3

@@ -184,7 +184,30 @@ class InputParser(argparse.ArgumentParser):
             action="store_true",
             default=False,
             help="""Only valid when MODE='RANDOM'. With this option, the code
-                    will read displaced configrations from files.""",
+                    will read displaced configurations from files:
+                    disp_matrix.pkl and force_matrix.pkl if they are there,
+                    otherwise DISP.POSCAR.001 / vasprun.xml.001 and so on
+                    (DISP.in.001 / DISP.out.001 with --qe).""",
+        )
+        self.add_argument(
+            "--disp_matrix_file",
+            dest="DISP_MATRIX_FILE",
+            action="store",
+            default=None,
+            type=str,
+            help="""Only valid when MODE='RANDOM'. A NumPy (.npy) or pickle
+                    (.pkl) file with the displacements in angstrom, shape
+                    (nsample, natoms, 3). Implies --disp_file.""",
+        )
+        self.add_argument(
+            "--force_matrix_file",
+            dest="FORCE_MATRIX_FILE",
+            action="store",
+            default=None,
+            type=str,
+            help="""Only valid when MODE='RANDOM'. A NumPy (.npy) or pickle
+                    (.pkl) file with the forces in eV/angstrom, shape
+                    (nsample, natoms, 3) or (nsample * natoms, 3).""",
         )
         self.add_argument(
             "-w",
