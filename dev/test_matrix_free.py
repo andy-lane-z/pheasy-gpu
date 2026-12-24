@@ -13,6 +13,7 @@ import os
 from pathlib import Path
 import sys
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 import unittest
 from unittest import mock
@@ -192,6 +193,17 @@ class MatrixFree(unittest.TestCase):
             with self.subTest(method):
                 self.compare(method, PHEASY_USE_GPU="0", PHEASY_GPU_MODE="cpu")
 
+    def test_folds_in_parallel_on_the_cpu(self):
+        """CV folds share one operator and its threads: same numbers, no deadlock."""
+        X = mf.DisplacementSM(self.cs, self.u, self.NS[:, :24], threads=3)
+        env = dict(PHEASY_USE_GPU="0", PHEASY_GPU_MODE="cpu")
+        for method in ("RIDGE", "LASSO", "RFE-OLS"):
+            with self.subTest(method):
+                want = self.fit(method, X, **env)[0]
+                with mock.patch.object(opt, "_avail_cores", return_value=4):
+                    got = self.fit(method, X, PHEASY_N_JOBS="4", **env)[0]
+                self.same(got, want, 1e-10)
+
     def test_exact_gram_solves(self):
         """The options that solve from p x p Gram matrices read rows of the operator."""
         for method in ("OLS", "RIDGE", "LASSO", "RFE-OLS"):
@@ -210,8 +222,28 @@ class MatrixFree(unittest.TestCase):
                     mf.GpuDisplacementOperator, "matvec",
                     lambda op, v: seen.append(op._n_shards) or real(op, v)):
                 self.compare(method, PHEASY_USE_GPU="1", PHEASY_GPU_MODE="required",
-                             PHEASY_GPU_DEVICES=ids)
+                             PHEASY_GPU_DEVICES=ids, PHEASY_N_JOBS="2")
             self.assertTrue(seen or method == "ARDR", method)       # ARDR: Gram matrix only
+
+    @unittest.skipUnless(CUDA, "needs CUDA")
+    def test_threads_share_a_card(self):
+        """Folds that call one operator at the same time get the right products, and the
+        transient buffers exist once."""
+        X = self.op()
+        with mock.patch.dict(os.environ, PHEASY_GPU_MF_CACHE_GB="0"):
+            G = gb.GpuTwoLevelOperator(X, device_ids=list(range(min(2, torch.cuda.device_count()))))
+        v, r = (torch.as_tensor(z, device=G.device) for z in (self.v, self.r))
+        peak = []
+        for n in (1, 6):
+            torch.cuda.reset_peak_memory_stats(G.device)
+            base = torch.cuda.memory_allocated(G.device)
+            with ThreadPoolExecutor(n) as pool:
+                out = list(pool.map(lambda _k: (G.matvec(v).cpu(), G.rmatvec(r).cpu()), range(4 * n)))
+            peak.append(torch.cuda.max_memory_allocated(G.device) - base)
+            for f, z in out:
+                self.same(f.numpy(), self.A @ self.v)
+                self.same(z.numpy(), self.A.T @ self.r)
+        self.assertLessEqual(peak[1], 1.5 * peak[0])
 
     @unittest.skipUnless(CUDA, "needs CUDA")
     def test_ridge_and_ardr_on_the_cards(self):

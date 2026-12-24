@@ -510,6 +510,8 @@ class GpuDisplacementOperator(GpuTwoLevelOperator):
 
     Every card holds the cluster tables and its own configurations; per product only
     the force-constant vector (p numbers) and the forces cross between cards.
+    CV folds may call one operator from several threads: products take turns, so the
+    transient buffers exist once per card however many folds run.
     """
 
     def __init__(self, A, device_id=None, extra_workspace_bytes=0, host_factors=None,
@@ -526,7 +528,7 @@ class GpuDisplacementOperator(GpuTwoLevelOperator):
         self._devs = self._devs[:max(1, min(len(self._devs), A.nconf))]
         self._n_shards = len(self._devs)
         self.device, self.shape = self._devs[0], A.shape
-        self._value_dtype, self._norma = t.float64, None
+        self._value_dtype, self._norma, self._turn = t.float64, None, threading.Lock()
         self.natoms, self.nconf = A.natoms, A.nconf
         self.estimated_peak_bytes = A.device_bytes(self._n_shards) + int(extra_workspace_bytes)
         self.scale = t.ones(A.shape[1], dtype=t.float64, device=self.device)
@@ -567,24 +569,28 @@ class GpuDisplacementOperator(GpuTwoLevelOperator):
         return self.torch.sparse.mm(M, v[:, None]).flatten()
 
     def matvec(self, v):
-        x = self._spmv(self.ns, v / (self.scale * self.input_scale))
-        out = []
-        for p in self.parts:                    # queued on every card before any result is read
-            with self.torch.cuda.device(p.dev):
-                out.append(p.forward(x if p.dev == self.device else x.to(p.dev)))
-        F = self.torch.cat([f if f.device == self.device else f.to(self.device) for f in out], dim=2)
-        return F.permute(2, 0, 1).reshape(-1)
+        t = self.torch
+        with self._turn, t.cuda.device(self.device):
+            x = self._spmv(self.ns, v / (self.scale * self.input_scale))
+            out = []
+            for p in self.parts:                # queued on every card before any result is read
+                with t.cuda.device(p.dev):
+                    out.append(p.forward(x if p.dev == self.device else x.to(p.dev)))
+            F = t.cat([f if f.device == self.device else f.to(self.device) for f in out], dim=2)
+            return F.permute(2, 0, 1).reshape(-1)
 
     def rmatvec(self, u):
-        R = u.reshape(self.nconf, self.natoms, 3).permute(1, 2, 0)
-        out = []
-        for p in self.parts:
-            with self.torch.cuda.device(p.dev):
-                out.append(p.adjoint(R[:, :, p.c0:p.c1].contiguous().to(p.dev)))
-        z = out[0]
-        for part in out[1:]:
-            z = z + part.to(self.device)
-        return self._spmv(self.ns_t, z) / (self.scale * self.input_scale)
+        t = self.torch
+        with self._turn, t.cuda.device(self.device):
+            R = u.reshape(self.nconf, self.natoms, 3).permute(1, 2, 0)
+            out = []
+            for p in self.parts:
+                with t.cuda.device(p.dev):
+                    out.append(p.adjoint(R[:, :, p.c0:p.c1].contiguous().to(p.dev)))
+            z = out[0]
+            for part in out[1:]:
+                z = z + part.to(self.device)
+            return self._spmv(self.ns_t, z) / (self.scale * self.input_scale)
 
     def col_norms(self):
         """Exact, from the displacements on the CPU, for the current scaling."""
