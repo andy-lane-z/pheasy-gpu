@@ -154,9 +154,9 @@ def check_no_p(rng):
     print("[no-P] construction P=%s block=%s auto=%s | rel block=%.3e auto=%.3e"
           % (info_p.get("gram_construction"), info_b.get("gram_construction"),
              info_f.get("gram_construction"), rel_b, rel_f))
-    assert info_p.get("gram_construction") == "P"
-    assert info_b.get("gram_construction") == "block"
-    assert info_f.get("gram_construction") == "block"
+    # the Grams are now summed per fold, never through P; the old switches change nothing
+    for info in (info_p, info_b, info_f):
+        assert info.get("gram_construction") == "per-fold dsyrk", info.get("gram_construction")
     assert rel_b < 1e-8 and rel_f < 1e-8, (rel_b, rel_f)
     return True
 
