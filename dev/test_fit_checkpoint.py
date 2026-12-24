@@ -42,9 +42,9 @@ ENV = dict(PHEASY_USE_GPU="0", PHEASY_GPU_MODE="cpu", PHEASY_EXACT_GRAM_GB="0", 
            PHEASY_LSQR_ATOL="1e-10", PHEASY_LSQR_BTOL="1e-10")
 
 
-def sparse_problem():
+def sparse_problem(spread=1):
     """problem() with forces from every fourth coefficient, which the selecting methods find."""
-    cs, u, SM, NS, _ = problem(p=40)
+    cs, u, SM, NS, _ = problem(p=40, spread=spread)
     X, rng = (SM @ NS).toarray(), np.random.default_rng(5)
     x = np.where(np.arange(40) % 4 == 0, 1 + .1 * np.arange(40), 0) / np.linalg.norm(X, axis=0)
     y = X @ x
@@ -369,10 +369,13 @@ class FitCheckpoint(unittest.TestCase):
     def on_the_cards(self, method, make, cards=2, **kw):
         ids = ",".join(str(n) for n in range(min(cards, gb._torch().cuda.device_count())))
         close = lambda a, b: np.testing.assert_allclose(a, b, rtol=1e-6, atol=1e-8)
+        # Products on a card repeat only to rounding.  Equal columns and a tight tolerance make
+        # the result independent of it; a loose one lets two uninterrupted fits differ by 1e-3.
+        self.cs, self.u, self.SM, self.NS, self.y = sparse_problem(spread=0)
         kw["options"] = dict({"nalpha": 3, "tol": 1e-4}, **kw.get("options", {}))
         with self.subTest(method, operator=make.__name__, cards=ids):
             self.compare(method, make, check=close, PHEASY_USE_GPU="1", PHEASY_GPU_MODE="required",
-                         PHEASY_GPU_DEVICES=ids, PHEASY_LSQR_ATOL="1e-5", PHEASY_LSQR_BTOL="1e-5",
+                         PHEASY_GPU_DEVICES=ids, PHEASY_LSQR_ATOL="1e-11", PHEASY_LSQR_BTOL="1e-11",
                          **dict({"PHEASY_CV_OLS_MAX_ITER": "100"}, **kw))
 
     @unittest.skipUnless(CUDA, "needs a CUDA device")

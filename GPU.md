@@ -236,6 +236,10 @@ bit for bit on the CPU, and within the reproducibility of the products on a card
 
 Test: `python -m unittest dev.test_fit_checkpoint`.
 
+On a card, sparse products repeat only to rounding, so two fits of the same data differ slightly, interrupted or
+not.  The difference is set by the solver tolerance: with rounding noise added to the products of a small RIDGE
+problem, two uninterrupted fits differed by up to 4e-3 at `PHEASY_LSQR_ATOL=1e-5` and 4e-6 at the default 1e-8.
+
 CGLS stopping tests use `normar <= atol * norma * normr` or
 `normr <= btol * normb + atol * norma * normx`. `norma` is a deterministic
 10-step matrix-free spectral estimate of the effective operator, not SciPy's
@@ -322,6 +326,11 @@ once the recurrence has been caught lying. Measured on the c7 operator
 - with the repair, both configurations converge in 3-516 iterations, `normr`
   matches the float64 run digit for digit, and the relative coefficient
   difference against float64 is 1.7e-7 to 2.7e-5.
+
+An accepted x is judged by one recomputed residual. It used to be recomputed once
+more after the loop, and near the floor of float32 the second value, a few per cent
+larger, turned correct solves into `true_residual_check_failed`. A `precision_floor`
+is still measured twice; the larger value is reported, under the same cap of 1e-3.
 
 The recurrence residual was measured optimistic against the recomputed one by 8x
 at alpha=1e-2, 48x at 1e-4 and 370x at 1e-6, and the true achievable relative

@@ -37,14 +37,15 @@ class Stopped(BaseException):
     """The end of the job: nothing in the fit may catch it."""
 
 
-def problem(seed=1, natoms=7, nconf=11, p=60):
-    """Displacements, clusters, null space and noisy forces; columns of unequal size."""
+def problem(seed=1, natoms=7, nconf=11, p=60, spread=1):
+    """Displacements, clusters, null space and noisy forces; columns of unequal size (by
+    10**spread either way)."""
     rng = np.random.default_rng(seed)
     cs, u = cluster_space(natoms, 4), rng.normal(0, .3, (nconf, natoms, 3))
     SM = sp.vstack([build_sensing_matrix(cs, x) for x in u]).tocsr()
     m = SM.shape[1]
     NS = (sp.random(m, p, density=.05, random_state=2, format="csr") + sp.eye(m, p, format="csr")) \
-        @ sp.diags(10. ** rng.uniform(-1, 1, p))
+        @ sp.diags(10. ** rng.uniform(-spread, spread, p))
     y = SM @ (NS @ rng.standard_normal(p)) + .1 * rng.standard_normal(SM.shape[0])
     return cs, u, SM, sp.csr_matrix(NS), y
 
@@ -63,7 +64,8 @@ class OlsCheckpoint(unittest.TestCase):
         return mf.DisplacementSM(self.cs, self.u, self.NS)
 
     def fit(self, A, y=None, stop=None, checkpoint=True, **env):
-        """(coefficients, solver info, output); stop: end the job right after that save."""
+        """(coefficients, solver info, output); stop: end the job right after that
+        save, or after the first one whose scalars it accepts."""
         env = dict({"PHEASY_EXACT_GRAM_GB": "0", "PHEASY_OLS_ATOL": "1e-13", "PHEASY_OLS_BTOL": "1e-13",
                     "PHEASY_OLS_CHECKPOINT": self.file if checkpoint else "0",
                     "PHEASY_OLS_CHECKPOINT_SECS": "0" if stop else "1e9"}, **env)
@@ -73,7 +75,7 @@ class OlsCheckpoint(unittest.TestCase):
         def counted(this, *state):
             save(this, *state)
             count.append(state[1])
-            if len(count) == stop:
+            if stop(state[2]) if callable(stop) else len(count) == stop:
                 raise Stopped
         out = io.StringIO()
         with mock.patch.dict(os.environ, env), mock.patch.object(ck.Checkpoint, "save", counted), \
@@ -138,8 +140,10 @@ class OlsCheckpoint(unittest.TestCase):
                     whole, info, _ = self.fit(make(), checkpoint=False, **env)
                     coef, again = self.interrupted(make, **env)
                     self.assertEqual(again["resumed_solver"], "CGLS")
-                    np.testing.assert_allclose(coef, whole, rtol=1e-8, atol=1e-10)
-                    self.assertLessEqual(abs(again["itn"] - info["itn"]), 3)
+                    np.testing.assert_allclose(coef, whole, rtol=1e-8, atol=1e-9)
+                    # Products on a card repeat only to rounding.  That alone moves the count of
+                    # an uninterrupted fit by 1 without and 16 with unscaled columns (490).
+                    self.assertLessEqual(abs(again["itn"] - info["itn"]), 3 + info["itn"] // 10)
                     self.assertTrue(again["converged"])
                     self.model.discard_checkpoint()
 
@@ -148,14 +152,23 @@ class OlsCheckpoint(unittest.TestCase):
         """float32: the solve ends through its re-checked residuals, whose history is saved too."""
         env = dict(PHEASY_GPU_MODE="required", PHEASY_USE_GPU="1", PHEASY_GPU_OLS_RESIDENT="1",
                    PHEASY_OLS_ATOL="1e-9", PHEASY_OLS_BTOL="1e-9", PHEASY_CGLS_VERIFY_EVERY="3",
-                   PHEASY_CGLS_PROBE_START="15", PHEASY_OLS_MAXITER="400")
+                   PHEASY_OLS_MAXITER="400")
         make = lambda: self.stored(np.float32)
-        whole, info, _ = self.fit(make(), checkpoint=False, **env)
-        _, saves, _ = self.fit(make(), stop=max(2, info["itn"] - 5), **env)
-        coef, again, _ = self.fit(make(), **env)
-        self.assertEqual(again["resumed_from"], saves[-1])
-        self.assertEqual(again["stop_reason"], info["stop_reason"])
-        np.testing.assert_allclose(coef, whole, rtol=1e-3, atol=1e-4)
+        for probes, stop in (("15", lambda s: s["probe_count"] >= 8), ("400", lambda s: s["honest_only"])):
+            with self.subTest(probes=probes):
+                env["PHEASY_CGLS_PROBE_START"] = probes
+                whole, info, _ = self.fit(make(), checkpoint=False, **env)
+                _, saves, _ = self.fit(make(), stop=stop, **env)
+                coef, again, _ = self.fit(make(), **env)
+                self.model.discard_checkpoint()
+                self.assertEqual(again["resumed_from"], saves[-1])
+                for q in (info, again):                     # which of the two is up to rounding
+                    self.assertIn(q["stop_reason"], ("converged_on_true_residual", "precision_floor"))
+                    self.assertTrue(q["converged"])
+                    if probes == "400":
+                        self.assertEqual(q["honest_residual_check"], "recurrence_replaced")
+                self.assertGreaterEqual(again["probe_count"], 8 if probes == "15" else 0)
+                np.testing.assert_allclose(coef, whole, rtol=1e-3, atol=1e-3)
 
     @unittest.skipUnless(CUDA, "needs a CUDA device")
     def test_from_the_cards_to_the_cpu_and_back(self):

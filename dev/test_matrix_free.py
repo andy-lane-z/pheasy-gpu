@@ -14,6 +14,7 @@ from pathlib import Path
 import sys
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 from types import SimpleNamespace
 import unittest
 from unittest import mock
@@ -231,16 +232,23 @@ class MatrixFree(unittest.TestCase):
     @unittest.skipUnless(CUDA, "needs CUDA")
     def test_threads_share_a_card(self):
         """Folds that call one operator at the same time get the right products, and the
-        transient buffers exist once."""
+        transient buffers exist once.  (cuBLAS keeps 8 MB of workspace for every thread;
+        the first round of calls allocates it.)"""
         X = self.op()
         with mock.patch.dict(os.environ, PHEASY_GPU_MF_CACHE_GB="0"):
             G = gb.GpuTwoLevelOperator(X, device_ids=list(range(min(2, torch.cuda.device_count()))))
         v, r = (torch.as_tensor(z, device=G.device) for z in (self.v, self.r))
         peak = []
         for n in (1, 6):
-            torch.cuda.reset_peak_memory_stats(G.device)
-            base = torch.cuda.memory_allocated(G.device)
+            together = Barrier(n)
+
+            def first(_k):
+                together.wait(60)                          # every thread takes one call
+                return G.matvec(v).cpu(), G.rmatvec(r).cpu()
             with ThreadPoolExecutor(n) as pool:
+                list(pool.map(first, range(n)))
+                torch.cuda.reset_peak_memory_stats(G.device)
+                base = torch.cuda.memory_allocated(G.device)
                 out = list(pool.map(lambda _k: (G.matvec(v).cpu(), G.rmatvec(r).cpu()), range(4 * n)))
             peak.append(torch.cuda.max_memory_allocated(G.device) - base)
             for f, z in out:

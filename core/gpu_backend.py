@@ -3975,6 +3975,7 @@ def _iterative_lstsq_tensor(A, y, atol=1e-8, btol=1e-8, maxiter=5000, x0=None,
     report_every = float(os.environ.get("PHEASY_PROGRESS_SECS", "600"))
     t_start = time.time()
     next_report = t_start + min(60.0, report_every) if report_every > 0 else float("inf")
+    verified = False           # x has passed the test on y - A x
     for it in range(start, int(maxiter)):
         if n_iter > start and time.time() >= next_report:
             next_report = time.time() + report_every
@@ -4019,7 +4020,7 @@ def _iterative_lstsq_tensor(A, y, atol=1e-8, btol=1e-8, maxiter=5000, x0=None,
             residual_norm = torch.linalg.vector_norm(true_r)
             normal_norm = torch.linalg.vector_norm(A.rmatvec(true_r))
             if meets_tolerance():
-                converged = True
+                converged = verified = True
                 stop_reason = "converged_on_true_residual" if honest_only else "converged"
                 break
             if best_true is not None and bool((residual_norm > 10.0 * rhs_norm).item()):
@@ -4105,11 +4106,19 @@ def _iterative_lstsq_tensor(A, y, atol=1e-8, btol=1e-8, maxiter=5000, x0=None,
         # the other endings keep the last regular save: x and r no longer belong together
         checkpoint.save_last(*_state())
     # Certify the delivered coefficients, not only the recursively updated residual.
+    # A verified x is not measured again: products on a card repeat only to rounding, and
+    # near the precision floor the second value, a few per cent off, refused correct solves.
     recurrence_converged = bool(converged)
-    true_r = y - A.matvec(x)
-    residual_norm = torch.linalg.vector_norm(true_r)
-    normal_norm = torch.linalg.vector_norm(A.rmatvec(true_r))
-    certified = meets_tolerance()
+    if not verified:
+        true_r = y - A.matvec(x)
+        residual_norm = torch.linalg.vector_norm(true_r)
+        normal_norm = torch.linalg.vector_norm(A.rmatvec(true_r))
+        again = float((normal_norm / (norma * residual_norm)).item())
+        if recurrence_converged and stop_reason == "precision_floor" and again <= floor_cap:
+            # the best x, measured twice: the floor is the larger value, under the same cap
+            measured_floor = max(measured_floor, again)
+            atol_eff = max(atol_eff, min(measured_floor * (1.0 + _CGLS_FLOOR_MARGIN), floor_cap))
+    certified = verified or meets_tolerance()
     _denom_end = float((norma * residual_norm).item())
     _rel_end = ((float(normal_norm.item()) / _denom_end) if _denom_end > 0
                 else float("inf"))
@@ -4498,12 +4507,13 @@ def _fista_twolevel(A, y, alpha, x0, max_iter, tol, lipschitz, rows=None, penalt
                 break
     if state is not None and stop_reason == "iteration_limit":
         state.save_last(*running())
-    certificate = kkt(x)
-    value = float(certificate.item())
+    # x has just passed: the value it passed with, not a second one that differs by rounding
+    value = cert if converged else float(kkt(x).item())
     if stop_reason == "converged_measured_floor":
-        # Certify against the measured floor (the re-derived certificate is the
-        # same deterministic quantity, with _FISTA_FLOOR_MARGIN headroom for the
-        # +-2 % kernel-accumulation spread the CGLS valve documents).
+        # Certify against the measured floor.  The certificate of best_x is derived a
+        # second time and differs by rounding; the larger value is the floor.
+        if value <= _floor_max:
+            measured_floor, tol_eff = max(measured_floor, value), max(tol_eff, value)
         converged = bool(np.isfinite(value) and value <= tol_eff)
         if not converged:
             stop_reason = "stall_above_floor"
