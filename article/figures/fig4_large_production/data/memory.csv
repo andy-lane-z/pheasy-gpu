@@ -1,4 +1,4 @@
-# Figure 4d. Memory of the production problem (bytes). RUNS_NEEDED.md R1 and R5.
+# Figure 4c. Memory of the production problem (bytes). RUNS_NEEDED.md R1 and R5.
 # kind = upstream : what pheasy 0.0.2 forms (run_pheasy.py: SM_prime.toarray(), then
 #                   SM_prime.dot(NS_full.toarray())), float64: n_rows * n_cluster * 8 and
 #                   n_rows * n_free * 8; measured = 1 if the run was attempted (note: outcome)

@@ -4,6 +4,19 @@
 for the authors, to be deleted before submission. All figures are rebuilt from
 `figures/` (see `figures/README.md`).
 
+## Seventh pass: naphthalene is the large supercell
+
+* **System.** Pentacene is replaced by crystalline naphthalene (C10H8, P2₁/c, 36 atoms per cell) in a
+  2 × 3 × 2 supercell (432 atoms), on the 9 × 13 × 9 mesh of refs 17 and 25. Pentacene would need about
+  170 GB in sparse form (estimate).
+* **OLS only.** The production fit uses OLS; the seven methods are compared on MoS2.
+* **Figures.** Fig 4 now has three panels (time, error on unseen configurations, memory). Fig 5a compares
+  the fit with the finite-difference result instead of the methods. Table 3 has the same rows.
+* **Filled in.** SM′ is 259,200 × 103,950 with 2.7 × 10⁹ nonzeros, 201 GiB in dense float64 (8·n·pc).
+  Reference κP 0.328, κC 0.090, κ 0.418 W/m·K and 140,022 displaced supercells (ref 25).
+* **Still open.** p, the FC2 cutoff, all times, the resident memory and the κ of the fits.
+* The run list is rewritten for naphthalene (R1–R7); the MoS2 rerun is now R13.
+
 ## Sixth pass: RVM removed, copied MoS2 errors withdrawn
 
 * RVM is removed from pheasy-gpu (it ran on the CPU only and needs the full Gram matrix), so the paper
@@ -12,7 +25,7 @@ for the authors, to be deleted before submission. All figures are rebuilt from
 * Withdrawn: "all methods fit the forces equally well", "equal force error" and the error curve of
   Fig 3c. Six methods of the MoS2 benchmark share one identical `cutoff_scan.json`, so the errors were
   copied. The κ values differ per method and stay; their spread is unchanged (7 % to 28 %).
-  Run R12 replaces the errors.
+  Run R13 replaces the errors.
 * The large fit is no longer said to run with every method, or on one card: placeholders [N] cards
   and [methods run at production size].
 
@@ -99,7 +112,7 @@ in `RUNS_NEEDED.md`.
 | Memory, as a scaling | pheasy needs 8·n·(pc + p) bytes; pheasy-gpu needs only the nonzeros of SM′ and NS | introduction, Fig 1c |
 | Drop-in use | inputs, scripts and the first three pheasy stages unchanged; GPU errors raise instead of falling back silently; every fit certified by a manifest | Fig 1a, text |
 | Method choice needs fast fits | MoS2: κ differs by up to 28 % between fits of equal force error | abstract, Fig 3, text |
-| Pentacene (576 atoms): memory, production speedup, κ | **pending**: see `RUNS_NEEDED.md` | abstract, Fig 4, Fig 5, Tables 2–3 |
+| Naphthalene (432 atoms): memory, production speedup, κ | **pending**: see `RUNS_NEEDED.md` | abstract, Fig 4, Fig 5, Tables 2–3 |
 
 Main text about 2,800 words, Computational Methods 340, abstract 146 (limit 150).
 
@@ -124,7 +137,7 @@ Main text about 2,800 words, Computational Methods 340, abstract 146 (limit 150)
 In AutoZT-benchmark `MoS2/pheasy-gpu_8methods`, six methods (OLS, RIDGE,
 LASSO, ALASSO, RFE-OLS, RFE-OLS-TSQR) report the same in-sample fit error, to
 all 16 digits, at every cutoff. Answer: their `cutoff_scan.json` files are byte-identical
-copies. See the sixth pass and run R12.
+copies. See the sixth pass and run R13.
 
 ## Placeholders still open
 
@@ -133,8 +146,7 @@ copies. See the sixth pass and run R12.
 * The idle-node CPU baseline (run R11) and every speedup that depends on it.
 * Data-center GPU timings.
 * The force source for MnIn2Se4.
-* All pentacene results, and the structure, potential, supercells and κ of
-  Legenstein et al. that they depend on (`RUNS_NEEDED.md`).
+* The naphthalene results (`RUNS_NEEDED.md`).
 * Acknowledgments and Supporting Information contents.
 * License, release version and DOI.
 * The references marked with an asterisk.

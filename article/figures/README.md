@@ -30,7 +30,7 @@ To refresh the Fig 3 data from the raw results (not needed to redraw):
 python article/figures/fig3_mos2_screening/prepare_data.py <AutoZT-benchmark checkout>
 ```
 
-Figures 4 and 5 are templates for the 576-atom pentacene supercell that is
+Figures 4 and 5 are templates for the 432-atom naphthalene supercell that is
 still being computed (`article/RUNS_NEEDED.md`). Each `data/*.csv` there has its header and
 a comment block that says what to put in every column. A panel whose file has
 no rows yet is drawn as a frame with a red "DATA PENDING" note, so the layout
@@ -40,11 +40,11 @@ and caption can be read now; fill the rows and rerun the script.
 
 | Folder | Panels | Source of the data |
 |---|---|---|
-| `fig1_architecture` | (a) drop-in workflow; (b) resident dense solves; (c) matrix-free SM′·NS operator with row-view folds; (d) nonzero-balanced shards and the shared fold queue. The callouts give the speed-up of (b) (**pending**, run R11) and the memory scaling of (c) and (d); (a) marks the six methods that pheasy 0.0.2 does not offer on its command line | `data/key_numbers.csv`: each row names its source (`dev/speed_parallel_report.md`) |
+| `fig1_architecture` | (a) drop-in workflow; (b) resident dense solves; (c) matrix-free SM′·NS operator with row-view folds; (d) nonzero-balanced shards and the shared fold queue. The callouts give the speed-up of (b) (**pending**, run R11) and the memory scaling of (c) and (d); (a) marks the five methods that pheasy 0.0.2 does not offer on its command line | `data/key_numbers.csv`: each row names its source (`dev/speed_parallel_report.md`) |
 | `fig2_speed_agreement` | (a) dense regime, MnIn2Se4 (4536 × 3678): GPU times, **CPU times pending**; (b) iterative regime: LASSO and ALASSO on the shared 5103-row grid (resident FISTA), **CPU times pending**; (c) GPU–CPU agreement of every path; (d) fixed-α LASSO, FISTA vs coordinate descent against support density | `dev/speed_parallel_report.md`, `GPU.md` |
 | `fig3_mos2_screening` | (a) κ2D of monolayer MoS2 vs FC3 cutoff for all seven methods; (b) κ2D at each method's selected cutoff, with the LASSO debias correction; (c) spread of κ across methods by cutoff, **fit error of each method pending** | AutoZT-benchmark, `MoS2/pheasy-gpu_8methods` (see `prepare_data.py`) |
-| `fig4_large_production` | **pentacene, template, data pending.** (a) GPU wall time of each method vs number of configurations; (b) GPU vs CPU at production size; (c) grouped-holdout force error per method; (d) memory: what pheasy 0.0.2 would form, dense A and AᵀA, vs what pheasy-gpu keeps resident, against one card | runs R1–R5 of `article/RUNS_NEEDED.md` |
-| `fig5_large_wigner` | **pentacene, template, data pending.** (a) κP + κC for every method against a reference; (b) κ vs number of training configurations; (c) cumulative κP and κC vs frequency | runs R6–R7 of `article/RUNS_NEEDED.md` |
+| `fig4_large_production` | **naphthalene (432 atoms), template, data pending.** (a) OLS wall time vs number of configurations, GPU and CPU; (b) force error on unseen configurations; (c) memory: what pheasy 0.0.2 would form, dense A and AᵀA, vs what pheasy-gpu keeps resident, against one card | runs R1–R5 and R7 of `article/RUNS_NEEDED.md` |
+| `fig5_large_wigner` | **naphthalene; the finite-difference reference is filled, the fits are pending.** (a) κP + κC from the fit and from finite differences; (b) κ vs number of training configurations; (c) cumulative κP and κC vs frequency | runs R6–R7 of `article/RUNS_NEEDED.md`; Legenstein et al., npj Comput. Mater. 11, 29 (2025) |
 | `toc_graphic` | LASSO time (CPU value **pending**) and the fitting methods on the command line, pheasy 0.0.2 (2) vs pheasy-gpu (7) | `dev/speed_parallel_report.md`; pheasy 0.0.2 `basic_io.py` (`-l/--model` choices) |
 
 Numbers that the scripts derive rather than read (speed-up ratios, the share

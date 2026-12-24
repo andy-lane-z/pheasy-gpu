@@ -2,7 +2,7 @@
 # pheasy-gpu fits (7 methods x 6 FC3 cutoffs); phono3py 3.24.0 RTA, 18x18x1 q-mesh, isotope on.
 # kappa_2d = in-plane kappa at 300 K normalized to a layer thickness d = 6.7177 A (factor 3.721503).
 # fit_rel_err = in-sample relative force error over all 36 frames (pheasy metrics.re).
-# fit_rel_err is empty for six methods: the benchmark holds one file copied under their names (rerun R12).
+# fit_rel_err is empty for six methods: the benchmark holds one file copied under their names (rerun R13).
 # Source: AutoZT-benchmark MoS2/pheasy-gpu_8methods (step5_fc/fit_metrics_by_cutoff.csv,
 #   step6_kappa/kappa_vs_cutoff_all.csv). Regenerate with prepare_data.py.
 method,cutoff_A,free_ifcs,fit_rel_err,kappa_2d_300K,kappa_inplane_300K,plateau_ok,is_chosen_cutoff

@@ -40,7 +40,7 @@ hdr = ("# Figure 3a/3c. Monolayer MoS2, 5x5x1 supercell (75 atoms), 36 PBEsol DF
        "# pheasy-gpu fits (7 methods x 6 FC3 cutoffs); phono3py 3.24.0 RTA, 18x18x1 q-mesh, isotope on.\n"
        "# kappa_2d = in-plane kappa at 300 K normalized to a layer thickness d = 6.7177 A (factor 3.721503).\n"
        "# fit_rel_err = in-sample relative force error over all 36 frames (pheasy metrics.re).\n"
-       "# fit_rel_err is empty for six methods: the benchmark holds one file copied under their names (rerun R12).\n"
+       "# fit_rel_err is empty for six methods: the benchmark holds one file copied under their names (rerun R13).\n"
        "# Source: AutoZT-benchmark MoS2/pheasy-gpu_8methods (step5_fc/fit_metrics_by_cutoff.csv,\n"
        "#   step6_kappa/kappa_vs_cutoff_all.csv). Regenerate with prepare_data.py.\n")
 with open(HERE / "data" / "mos2_scan.csv", "w", newline="", encoding="utf-8") as fh:

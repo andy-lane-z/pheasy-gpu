@@ -1,9 +1,9 @@
-# Figure 4 / Figure 5 / Table 2. Pentacene, 2x2x2 supercell of the 72-atom P-1 cell (replaces Mg4C60). Fill every value
+# Figure 4 / Figure 5 / Table 2. Naphthalene, 2x3x2 supercell of the 36-atom P2_1/c cell. Fill every value
 # from the production run (fit_manifest.json and the pheasy log); leave a value empty until
 # it is measured. See article/RUNS_NEEDED.md, runs R1-R3.
-# name        : short label used in the figure, e.g. pentacene (or the formula)
-# formula     : formula as plotted (digits become subscripts), e.g. C22H14
-# supercell   : e.g. 2x2x2
+# name        : short label used in the figure, e.g. naphthalene (or the formula)
+# formula     : formula as plotted (digits become subscripts), e.g. C10H8
+# supercell   : e.g. 2x3x2
 # n_atom      : atoms in the supercell
 # n_conf      : configurations in the production fit
 # c2_A, c3_A  : FC2 and FC3 cutoffs (Angstrom)
@@ -12,14 +12,14 @@
 # n_cluster   : columns of SM' (cluster parameters before the null-space projection)
 # gpu         : card model used for the GPU fits, e.g. RTX 3090 (24 GiB)
 key,value
-name,pentacene
-formula,C22H14
-supercell,2x2x2
-n_atom,576
-n_conf,
+name,naphthalene
+formula,C10H8
+supercell,2x3x2
+n_atom,432
+n_conf,200
 c2_A,
-c3_A,
-n_rows,
+c3_A,5.2
+n_rows,259200
 n_free,
-n_cluster,
+n_cluster,103950
 gpu,RTX 3090 (24 GiB)

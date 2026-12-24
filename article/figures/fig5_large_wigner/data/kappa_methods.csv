@@ -1,7 +1,0 @@
-# Figure 5a / Table 3. Wigner RTA kappa at T_K (W m^-1 K^-1, trace/3) from the force
-# constants of each method at the production size and cutoff. RUNS_NEEDED.md R6.
-# method    : one of OLS RIDGE LASSO ALASSO RFE-OLS RFE-OLS-TSQR ARDR, or "reference"
-# support   : nonzero anharmonic coefficients / total (empty for dense methods)
-# source    : for the reference row, where it comes from (finite-difference FC3 with the
-#             same forces, or a citation); empty otherwise
-method,support,kappa_P,kappa_C,kappa,source

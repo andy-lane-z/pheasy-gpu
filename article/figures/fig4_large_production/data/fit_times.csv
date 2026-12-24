@@ -1,4 +1,4 @@
-# Figure 4a,b / Table 2. Fit-stage wall time (sensing matrix loaded), one row per measured run.
+# Figure 4a / Table 2. Fit-stage wall time (sensing matrix loaded), one row per measured run.
 # device    : gpu or cpu
 # n_dev     : GPUs used (gpu) or CPU cores of the pinned, otherwise idle node (cpu)
 # wall_s    : median of the repeats; lo_s / hi_s: min / max of the repeats
