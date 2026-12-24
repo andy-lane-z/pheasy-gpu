@@ -29,8 +29,9 @@ python article/figures/build_all.py fig4 fig5
   `SM_prime.toarray()`, then `SM_prime.dot(NS_full.toarray())`), 8·n·(pc + p) bytes. With
   n = 259,200 and pc = 103,950, SM′ alone takes 201 GiB. The sparse SM′ has 2.7 × 10⁹
   nonzeros (32 GB, and as much for its transpose). pheasy-gpu can also evaluate it from the displacements
-  (`PHEASY_OLS_MATRIX_FREE=1`): for 200 configurations at c2 = 7.5 Å and c3 = 5.2 Å its tables take 0.15 GB, and
-  0.16 GB for 800 configurations (counted from the arrays; the peak on a real card is run R2).
+  (`PHEASY_OLS_MATRIX_FREE=1`): for 200 configurations at c2 = 7.5 Å and c3 = 5.2 Å its tables and the
+  null space take 0.38 GB, and 0.39 GB for 800 configurations (counted from the arrays; the peak on a real
+  card, with the 1 GB workspace, is run R2).
 * **A checked answer.** The same potential gives published κP and κC, so the fit can be judged by κ and
   not only by its force error.
 * **Pentacene is left out.** It would need roughly 1.4 × 10¹⁰ nonzeros, 170 GB in sparse form (estimate). The

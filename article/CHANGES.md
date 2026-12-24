@@ -7,7 +7,8 @@ for the authors, to be deleted before submission. All figures are rebuilt from
 ## Code change after the seventh pass: OLS without a sensing matrix
 
 * `PHEASY_OLS_MATRIX_FREE=1` evaluates SM′ from the displacements instead of storing it (`core/matrix_free.py`,
-  `GPU.md`). For naphthalene the stored sparse matrix and its transpose take about 60 GB, the tables 0.15 GB.
+  `GPU.md`). For naphthalene the stored sparse matrix and its transpose take about 60 GB, the tables 0.4 GB
+  (null space included).
 * The runs R2, R3 and R7 now use it, on one RTX 3090. The draft text still describes the stored two-level
   operator; it changes when R2 has numbers from a real card.
 

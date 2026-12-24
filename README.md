@@ -16,7 +16,7 @@ and correctness checks.
 sensing matrix. The products are evaluated from the displacements, so the memory
 hardly depends on the number of configurations: for 200 configurations of a
 432-atom cell the stored sparse matrix and its transpose take about 60 GB, the
-tables of this mode 0.15 GB. It is the same least-squares problem in float64. See
+tables of this mode, null space included, 0.4 GB. It is the same least-squares problem in float64. See
 "OLS without a sensing matrix" in [`GPU.md`](GPU.md).
 
 This is a separate package named `pheasy_gpu` and a separate console command

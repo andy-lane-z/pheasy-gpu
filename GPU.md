@@ -145,7 +145,8 @@ product of displacements, so SM' repeats the same table once per configuration. 
 stores the cluster table and the displacements and evaluates `SM' x` and `SM'^T r` from them
 (`core/matrix_free.py`); it is the same operator, not an approximation. The memory per card no longer
 grows with the number of nonzeros: 200 configurations of a 432-atom naphthalene cell (2.7e9 nonzeros,
-64 GB for SM' and its transpose) fit one 24 GB card. The `-d` stage builds nothing and `sm_prime.npz` is not
+64 GB for SM' and its transpose) need 0.4 GB of tables and the workspace below (counted from the arrays; not
+yet measured on a real card). The `-d` stage builds nothing and `sm_prime.npz` is not
 needed; set the variable for `-d` and `-f` alike.
 
 * `PHEASY_GPU_DEVICES=0,1,...` splits the configurations between cards (one card is enough for memory).
