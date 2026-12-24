@@ -280,7 +280,7 @@ class DisplacementSM(TwoLevelSM):
     """SM'(u) @ NS, evaluated on the CPU from the displacements (nconf, natoms, 3)."""
 
     matrix_free = True
-    _BLOCK = 32                       # configurations per block: keeps the products in cache
+    _BLOCK_BYTES = 32e6               # products of one atom held at a time, per thread
 
     def __init__(self, cluster_space, u, NS=None, threads=None):
         u = np.ascontiguousarray(u, dtype=np.float64)
@@ -342,8 +342,13 @@ class DisplacementSM(TwoLevelSM):
             w = (w[:, :, None] * U[rest[:, t]][:, None]).reshape(len(rest), 3 ** (t + 1), c1 - c0)
         return w.reshape(-1, c1 - c0)
 
-    def _blocks(self):
-        return [(c, min(c + self._BLOCK, self.nconf)) for c in range(0, self.nconf, self._BLOCK)]
+    def _blocks(self, width):
+        """Blocks of configurations for `width` products per configuration.
+
+        Few large blocks: threads then spend their time in BLAS, not in Python.
+        """
+        step = int(np.clip(self._BLOCK_BYTES // (8 * max(1, width)), 16, 256))
+        return [(c, min(c + step, self.nconf)) for c in range(0, self.nconf, step)]
 
     def forward(self, x):
         """SM' @ x, x over the force constants of the representative clusters."""
@@ -351,17 +356,16 @@ class DisplacementSM(TwoLevelSM):
         phi = []
         for t in self.terms:
             P = (t.E @ x).reshape((t.ncl,) + (3,) * t.order)
-            V = np.concatenate([np.moveaxis(P, s + 1, 1).reshape(t.ncl, 3, t.q)
-                                for s in range(t.order)])
-            phi.append(V[t.perm])
+            phi.append(np.concatenate([np.moveaxis(P, s + 1, 1).reshape(t.ncl, 3, t.q)
+                                       for s in range(t.order)]))
 
         def job(i):
             for t, V in zip(self.terms, phi):
                 a, b = t.start[i], t.start[i + 1]
                 if a == b:
                     continue
-                Vi = V[a:b].transpose(1, 0, 2).reshape(3, -1)
-                for c0, c1 in self._blocks():
+                Vi = V[t.perm[a:b]].transpose(1, 0, 2).reshape(3, -1)
+                for c0, c1 in self._blocks((b - a) * t.q):
                     F[i, :, c0:c1] += Vi @ self._products(t.rest[a:b], c0, c1)
         self.tables.map(job, range(self.natoms))
         return F.transpose(2, 0, 1).ravel()
@@ -372,19 +376,17 @@ class DisplacementSM(TwoLevelSM):
         grads = [np.zeros((len(t.perm), 3, t.q)) for t in self.terms]
 
         def job(i):
-            for t, G in zip(self.terms, grads):
+            for t, D in zip(self.terms, grads):
                 a, b = t.start[i], t.start[i + 1]
                 if a == b:
                     continue
                 g = np.zeros((3, (b - a) * t.q))
-                for c0, c1 in self._blocks():
+                for c0, c1 in self._blocks((b - a) * t.q):
                     g += R[i, :, c0:c1] @ self._products(t.rest[a:b], c0, c1).T
-                G[a:b] = g.reshape(3, b - a, t.q).transpose(1, 0, 2)
+                D[t.perm[a:b]] = g.reshape(3, b - a, t.q).transpose(1, 0, 2)
         self.tables.map(job, range(self.natoms))
         z = 0.0
-        for t, ET, G in zip(self.terms, self.ET, grads):
-            D = np.empty_like(G)
-            D[t.perm] = G
+        for t, ET, D in zip(self.terms, self.ET, grads):
             P = sum(np.moveaxis(D[s * t.ncl:(s + 1) * t.ncl].reshape((t.ncl,) + (3,) * t.order),
                                 1, s + 1) for s in range(t.order))
             z = z + ET @ P.ravel()
@@ -474,7 +476,8 @@ class DisplacementSM(TwoLevelSM):
             def job(i):
                 total = np.zeros(self.shape[1])
                 w = [np.concatenate([self._products(t.rest[t.start[i]:t.start[i + 1]], c0, c1)
-                                     for t in self.terms]) for c0, c1 in self._blocks()]
+                                     for t in self.terms])
+                     for c0, c1 in self._blocks(self.shape[1])]
                 for R in self.tables.atom_rows(i):
                     cols, L = _used_columns(R @ self.NS)
                     for W in w:

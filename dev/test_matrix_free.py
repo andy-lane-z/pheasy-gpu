@@ -101,7 +101,10 @@ class MatrixFree(unittest.TestCase):
 
     def test_configuration_blocks(self):
         X = self.op()
-        X._BLOCK = 3
+        for width in (1, 10 ** 9):                     # any width: every configuration once
+            self.assertEqual([c for c0, c1 in X._blocks(width) for c in range(c0, c1)],
+                             list(range(X.nconf)))
+        X._blocks = lambda _width: [(c, min(c + 3, X.nconf)) for c in range(0, X.nconf, 3)]
         self.same(X @ self.v, self.A @ self.v)
         self.same(X.T @ self.r, self.A.T @ self.r)
 

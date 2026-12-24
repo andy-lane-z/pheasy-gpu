@@ -178,6 +178,12 @@ Always float64. Limits: displacements from `disp_matrix.pkl` (`--disp_file`), no
 combinations are refused. Test: `python -m unittest dev.test_matrix_free` (every method against the stored
 matrix, on the CPU and on the cards).
 
+`dev/bench_matrix_free.py`, run in the directory of a fit, checks the products on the machine at hand against
+rows of the normally built matrix and prints their time, speedup and peak card memory for the thread and card
+counts asked for. For the naphthalene cell (200 configurations) a product and its adjoint take 4.7 s on one CPU
+thread and 1.6 s on four. CV folds that share one operator on a card take turns, so its transient buffers exist
+once.
+
 CGLS stopping tests use `normar <= atol * norma * normr` or
 `normr <= btol * normb + atol * norma * normx`. `norma` is a deterministic
 10-step matrix-free spectral estimate of the effective operator, not SciPy's
