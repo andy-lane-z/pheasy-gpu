@@ -69,6 +69,10 @@ exceed the MTP radius (5.0 Å); 5.2 Å leaves 0.15 % of the third-order force ou
 give κ about 26 % below the reference, 200 pairs 19 % and 400 pairs 14 %. The article must show this
 curve (Fig 5b) and must not call the 100-pair κ converged.
 
+**Seeds.** All training sets use `mtp_dataset.py --mirror --seed 1` and the 40 test configurations of R4
+`--seed 2`. With one seed the smaller set is the beginning of the larger one: 100, 200 and 400 pairs are then
+nested, and a training set made with seed 2 would contain all 40 test configurations.
+
 **Smallest number of pairs.** In mirrored pairs only F(u) + F(−u) contains FC3, so a pair gives
 3 × 432 − 3 = 1293 equations for FC3, half of what the row count suggests. The 72,883 free FC3 parameters
 at 5.2 Å need at least 57 pairs. With 50 pairs OLS fits its own configurations (R² = 0.9999998) and

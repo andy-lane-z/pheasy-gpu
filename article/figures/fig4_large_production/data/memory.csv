@@ -3,7 +3,13 @@
 #                   SM_prime.dot(NS_full.toarray())), float64: n_rows * n_cluster * 8 and
 #                   n_rows * n_free * 8; measured = 1 if the run was attempted (note: outcome)
 # kind = dense    : dense A in float32 (n_rows * n_free * 4) and the Gram matrix (n_free^2 * 8)
-# kind = gpu      : resident CUDA CSR factors SM' + NS as reported by pheasy-gpu, and the
-#                   peak device memory sampled with nvidia-smi during the fit
+# kind = gpu      : peak memory of one card during the matrix-free OLS fit (nvidia-smi, no other
+#                   process on the card)
 # kind = device   : capacity of one card
 item,label,bytes,kind,measured,note
+sm_prime,"SM' dense, float64",215550720000,upstream,0,"n_rows * n_cluster * 8; formed by pheasy 0.0.2"
+a_dense,"A dense, float64",187803878400,upstream,0,"n_rows * n_free * 8; formed by pheasy 0.0.2"
+gram,"Gram matrix",65621950088,dense,0,"n_free^2 * 8"
+gpu_auto,"pheasy-gpu, cache",9070182400,gpu,1,"one RTX 3090; nvidia-smi 8650 MiB, allocator reserved 8.41 GB (PHEASY_GPU_MF_CACHE_GB=auto)"
+gpu_min,"pheasy-gpu, no cache",2660237312,gpu,1,"one RTX 3090; nvidia-smi 2537 MiB, allocator reserved 2.21 GB (PHEASY_GPU_MF_CACHE_GB=0)"
+card,"RTX 3090",25769803776,device,1,""

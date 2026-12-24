@@ -3,3 +3,4 @@
 # heldout_rel_l2 : ||F_pred - F||_2 / ||F||_2 on the held-out configurations
 # nnz_pct        : nonzero share of the anharmonic coefficients (100 for OLS/RIDGE)
 method,n_conf,heldout_rel_l2,nnz_pct
+OLS,200,5.99e-4,100

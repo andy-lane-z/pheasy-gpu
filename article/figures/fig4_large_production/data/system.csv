@@ -17,9 +17,9 @@ formula,C10H8
 supercell,2x3x2
 n_atom,432
 n_conf,200
-c2_A,
+c2_A,none
 c3_A,5.2
 n_rows,259200
-n_free,
+n_free,90569
 n_cluster,103950
 gpu,RTX 3090 (24 GiB)

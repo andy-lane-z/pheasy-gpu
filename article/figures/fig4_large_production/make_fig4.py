@@ -113,7 +113,8 @@ if bars:
                  hatch="////" if r["kind"] != "gpu" else None, edgecolor=S.SURFACE,
                  lw=0.8, zorder=2)
         axC.text(g * 1.15, yy, f"{g:,.1f} GiB" if g < 100 else f"{g:,.0f} GiB",
-                 va="center", ha="left", fontsize=S.SMALL, color=S.TEXT)
+                 va="center", ha="left", fontsize=S.SMALL, color=S.TEXT, zorder=4,
+                 bbox=dict(fc=S.SURFACE, ec="none", pad=0.8))
     axC.set_yticks(y, [r["label"] for r in bars])
     axC.tick_params(axis="y", length=0)
     axC.set_xscale("log")
