@@ -30,10 +30,11 @@ import zipfile
 import numpy as np
 import scipy.sparse as sp
 
-__all__ = ["load_csr", "read_index_dtype", "canonical_format", "canonicalize"]
+__all__ = ["load_csr", "make_csr", "read_index_dtype", "canonical_format", "canonicalize"]
 
 _MODE_ENV = "PHEASY_SM_INDEX_DTYPE"
 _CHUNK_ELEMS = 1 << 24
+_INT32_MAX = np.iinfo(np.int32).max
 _MEMBERS = ("data", "indices", "indptr", "shape")
 
 
@@ -181,6 +182,36 @@ def load_csr(path, index_dtype=None, chunk_elems=_CHUNK_ELEMS):
     return matrix
 
 
+def _narrow_csr(shape, data, indices, indptr):
+    """CSR that keeps int32 `indices` next to an int64 `indptr`.
+
+    Direct assignment is deliberate: csr_matrix((data, indices, indptr))
+    re-derives a COMMON index dtype from max(nnz, n_rows) (scipy
+    _get_index_dtype) and would upcast the int32 indices straight back to
+    int64, which is the 26.6 GiB layout this module exists to avoid.
+    """
+    matrix = sp.csr_matrix(shape, dtype=data.dtype)
+    matrix.data = data
+    matrix.indices = indices
+    matrix.indptr = indptr
+    return matrix
+
+
+def make_csr(shape, data, indices, indptr):
+    """CSR from arrays that are sorted and free of duplicates, without copying the values.
+
+    The index layout is the one load_csr() gives: scipy's own while the number of
+    nonzeros fits int32, int32 indices with an int64 indptr beyond that
+    (PHEASY_SM_INDEX_DTYPE=int64 keeps scipy's).
+    """
+    if len(data) > _INT32_MAX and read_index_dtype() == "int32":
+        matrix = _narrow_csr(shape, data, indices, indptr)
+    else:
+        matrix = sp.csr_matrix((data, indices, indptr), shape=shape)
+    matrix.has_canonical_format = True
+    return matrix
+
+
 def _load_narrow(path, chunk_elems):
     dtype = np.dtype(np.int32)
     limit = int(np.iinfo(dtype).max)
@@ -206,15 +237,7 @@ def _load_narrow(path, chunk_elems):
         _stream(zf, "data", data, chunk_elems)
         indices = np.empty(nnz, dtype=dtype)
         _stream(zf, "indices", indices, chunk_elems, limit=n_cols - 1)
-    matrix = sp.csr_matrix((n_rows, n_cols), dtype=data.dtype)
-    # Direct assignment is deliberate: csr_matrix((data, indices, indptr))
-    # re-derives a COMMON index dtype from max(nnz, n_rows) (scipy
-    # _get_index_dtype) and would upcast the int32 indices straight back to
-    # int64, which is the 26.6 GiB layout this loader exists to avoid.  The
-    # checks below then compute the format flags from THESE arrays.
-    matrix.data = data
-    matrix.indices = indices
-    matrix.indptr = indptr
+    matrix = _narrow_csr((n_rows, n_cols), data, indices, indptr)
     if not canonical_format(matrix, chunk_elems):
         # sum_duplicates()/sort_indices() reorder through compressed C kernels
         # that require indptr and indices to share ONE dtype, so the mixed

@@ -25,101 +25,13 @@ from pheasy_gpu.core.displacements import (
     move_atoms_simple,
     generate_displacements_from_file,
     generate_displacements_from_aimd,
-    build_sensing_matrix,
 )
-from joblib import Parallel, delayed
-
-# ===================================================================
-# [PATCH] sparse-in-worker wrapper
-# 让并行 worker 直接返回 CSR (默认 float32), 避免主进程累积大量 dense f64.
-# 拟合结果完全等价于原始路径; 下游代码无需修改.
-# [FIX] 精度由 get_sm_dtype() 决定, 不再硬编码 float32.
-# ===================================================================
-def _build_sensing_matrix_sparse(CS_full, u):
-    """Worker-side: build dense sensing block then immediately convert to CSR
-    inside the worker, so the dense f64 block (~1.3 GB) is freed before
-    pickling back to the main process.
-
-    [FIX P14-regression] the cast used to HARDCODE float32, so
-    PHEASY_SM_DTYPE=float64 was silently ignored whenever PHEASY_N_JOBS>1
-    (the parallel path): SM_prime stayed float32 and the later
-    .astype(_sm_dtype()) upcast it losslessly into a float64 *container*,
-    hiding the bug. Now it honours get_sm_dtype(); float32 is still the
-    default so the memory win is unchanged, and a float64 run pays the
-    pickle cost it asked for."""
-    import numpy as _np
-    import scipy.sparse as _sp
-    from pheasy_gpu.core.utilities import get_sm_dtype as _get_sm_dtype
-    _dt = _get_sm_dtype()
-    _mat = build_sensing_matrix(CS_full, u)
-    if _sp.issparse(_mat):
-        return _mat.tocsr().astype(_dt, copy=False)
-    return _sp.csr_matrix(_mat.astype(_dt, copy=False))
-
-
-def _build_sensing_chunk(CS_full, u_chunk):
-    """Worker-side batch wrapper: build several configs in one task.
-
-    joblib re-pickles the task args per task, and CS_full's pickle is ~100 MB,
-    so a per-config task granularity made the parent's serial pickling the
-    wall-clock bottleneck -- measured 239 s for 8 configs vs ~121 s serial
-    (Parallel ~2x SLOWER). Batching configs into contiguous chunks pickles
-    CS_full once per worker instead of once per configuration.
-    """
-    return [_build_sensing_matrix_sparse(CS_full, u) for u in u_chunk]
-
 from pheasy_gpu.core.forces import read_interatomic_forces, read_interatomic_forces_aimd
 try:  # [PATCH sm-dtype]
     from .core.utilities import get_sm_dtype as _sm_dtype
 except ImportError:
     from pheasy_gpu.core.utilities import get_sm_dtype as _sm_dtype
 
-
-
-def _cap_n_jobs_by_memory(n_jobs, cs_full, n_configs=0, per_config_bytes=0):
-    """[FIX P04] Cap joblib workers so the pickled cluster space fits in RAM.
-
-    Each worker receives its own copy of ``cs_full``; on a memory-tight node
-    that silently triggers the OOM killer and joblib reports nothing useful.
-    Override the safety margin with ``PHEASY_SM_MEM_FRACTION`` (default 0.6)
-    or bypass entirely with ``PHEASY_N_JOBS_NO_CAP=1``.
-    """
-    import os as _os
-    import pickle as _pk
-
-    if n_jobs in (0, 1):
-        return 1
-    if _os.environ.get("PHEASY_N_JOBS_NO_CAP", "").lower() in ("1", "true", "yes"):
-        return n_jobs
-    # MemAvailable (+ cgroup headroom), not MemFree: the same helper the
-    # solvers size themselves by ([FIX MEMAVAIL] in core/optimizer.py)
-    from pheasy_gpu.core.optimizer import _available_memory_bytes
-    avail = _available_memory_bytes()
-    if avail is None:
-        return n_jobs
-    try:
-        per_worker_cs = len(_pk.dumps(cs_full, protocol=_pk.HIGHEST_PROTOCOL))
-    except Exception:
-        return n_jobs
-    if per_worker_cs <= 0:
-        return n_jobs
-    # x3: pickle buffer in the parent + unpickled object in the child + slack
-    per_worker_cs *= 3.0
-    _chunk_size = max(1, int(np.ceil(n_configs / max(1, n_jobs))))
-    per_worker = per_worker_cs + _chunk_size * max(0, per_config_bytes)
-    if per_worker <= 0:
-        return n_jobs
-    frac = float(_os.environ.get("PHEASY_SM_MEM_FRACTION", "0.6"))
-    budget = max(1, int(avail * frac / per_worker))
-    n_cpu = _os.cpu_count() or 1
-    capped = max(1, min(n_jobs if n_jobs > 0 else n_cpu, budget, n_cpu))
-    if capped < n_jobs:
-        logger.warning(
-            "- PHEASY_N_JOBS=%d would need ~%.1f GB for the cluster-space copies + chunk results "
-            "but only %.1f GB is available; capping to %d worker(s).",
-            n_jobs, n_jobs * per_worker / 1e9, avail / 1e9, capped,
-        )
-    return capped
 
 
 class WorkFlow(object):
@@ -542,6 +454,27 @@ class WorkFlow(object):
                     settings.MAX_ORDER
                 )
 
+    def _build_sensing_matrix(self, u_vecs):
+        """SM_prime as CSR for the displacements (configurations, atoms, 3)."""
+        from pheasy_gpu.core.matrix_free import DisplacementSM
+        start = datetime.datetime.now()
+        # PHEASY_N_JOBS=N: N threads; not set: the cores of the job.  At most 16: part of
+        # the work holds the interpreter lock, and more threads mostly wait for it.
+        n_jobs = int(os.environ.get("PHEASY_N_JOBS", "").strip() or 0)
+        op = DisplacementSM(self.CS_full, np.asarray(u_vecs, dtype=np.float64),
+                            threads=n_jobs if n_jobs > 0 else None)
+        op.tables.threads = min(op.tables.threads, 16)
+        dtype = np.dtype(_sm_dtype())
+        logger.info("- Sensing matrix: %d configurations at once, %d thread(s), at most %d "
+                    "nonzeros (%.2f GB)." % (op.nconf, op.tables.threads, op.explicit_nnz(),
+                                             op.explicit_nnz() * (dtype.itemsize + 4) / 1e9))
+        matrix = op.stored(dtype)
+        logger.info("- Sensing matrix: shape %s, %d nonzeros, %.2f GB (%s CSR), %.1f s."
+                    % (matrix.shape, matrix.nnz,
+                       (matrix.data.nbytes + matrix.indices.nbytes + matrix.indptr.nbytes) / 1e9,
+                       dtype.name, (datetime.datetime.now() - start).total_seconds()))
+        return matrix
+
     def run_sensing_matrix(self):
         """Create displaced configurations and construct sensing matrix."""
         settings = self.settings
@@ -578,78 +511,17 @@ class WorkFlow(object):
                 file_format = "vasp"
                 filename_pattern = "DISP.POSCAR.{{0:0{0}d}}".format(3)
 
-            sensing_mat_list = deque()
-
             if settings.MODE.upper() == "RANDOM":
                 if settings.DISP_FILE:
                     logger.info("Reading displaced configurations from file.")
                     with open("disp_matrix.pkl", "rb") as file:
                          u_matrix = pickle.load(file)
-                    _n_jobs = int(os.environ.get("PHEASY_N_JOBS", "1"))
-                    _ndata = min(settings.NDATA, u_matrix.shape[0])
-                    _u_list = [u_matrix[n, :, :] for n in range(_ndata)]
-                    # [FIX P04] joblib 会把整个 CS_full pickle 给每个 worker
-                    # (大体系可达 GB 级/进程)。原代码既不限并发也不捕获 worker
-                    # 被 OOM-killer 干掉的情况, 日志停在 "N workers." 之后什么
-                    # 都没有, 看起来像卡死。这里: 先按可用内存压 n_jobs, 再对
-                    # worker 崩溃做串行回退。
-                    # [C1] per-config block estimate: n_rows x n_cols x
-                    # (8+4 bytes/nnz) x 0.1 density (conservative; observed
-                    # ~0.055 for 2+3-body SM). Feeds the chunk-aware cap.
-                    try:
-                        _per_cfg_bytes = int(
-                            u_matrix.shape[1] * 3
-                            * self.CS_full.total_number_of_ifcs()
-                            * 12 * 0.1)
-                    except Exception:
-                        _per_cfg_bytes = int(64e6)
-                    _n_jobs = _cap_n_jobs_by_memory(
-                        _n_jobs, self.CS_full, len(_u_list), _per_cfg_bytes)
-                    if _n_jobs != 1:
-                        logger.info(
-                            "- Parallel sensing matrix construction: {} workers.".format(_n_jobs)
-                        )
-                        try:
-                            # [FIX] joblib re-pickles task args per task; CS_full's
-                            # pickle is ~100 MB, so per-config granularity made the
-                            # parent's serial pickling dominate (Parallel measured
-                            # ~2x SLOWER than serial for 8 configs). Batch configs
-                            # into contiguous chunks: CS_full pickled once per
-                            # worker instead of once per configuration.
-                            # [C2] np.array_split gives exactly _n_jobs balanced chunks
-                            # (ceil() can strand workers: ndata=10, n_jobs=8 -> 5 chunks).
-                            _chunks = [list(c) for c in np.array_split(
-                                np.asarray(_u_list, dtype=object), _n_jobs)
-                                if len(c)]
-                            _results = Parallel(n_jobs=_n_jobs)(
-                                delayed(_build_sensing_chunk)(self.CS_full, _chunk)
-                                for _chunk in _chunks
-                            )
-                            for _res in _results:
-                                sensing_mat_list.extend(_res)
-                            del _results, _res
-                        except Exception as _e:
-                            logger.error(
-                                "- Parallel sensing-matrix workers failed (%s: %s). "
-                                "This is almost always the OOM killer: every worker "
-                                "holds its own copy of the cluster space. Falling back "
-                                "to serial construction; set PHEASY_N_JOBS=1 to skip "
-                                "this attempt next time.",
-                                type(_e).__name__, _e,
-                            )
-                            sensing_mat_list.clear()
-                            _n_jobs = 1
-                    if _n_jobs == 1:
-                        for _i, _u in enumerate(_u_list):
-                            sensing_mat = build_sensing_matrix(self.CS_full, _u)
-                            sensing_mat_list.append(sensing_mat)
-                            if (_i + 1) % 10 == 0 or (_i + 1) == len(_u_list):
-                                logger.info("- Sensing matrix: {} / {} configurations."
-                                            .format(_i + 1, len(_u_list)))
+                    u_vecs_list = u_matrix[:settings.NDATA]
                 else:
                     logger.info(
                         "Displacing atoms randomly by {} A.".format(settings.U_VAL)
                     )
+                    u_vecs_list = []
                     for n in range(settings.NDATA):
                         filename = filename_pattern.format(n + 1)
                         disp_scell = move_atoms_simple(
@@ -657,14 +529,12 @@ class WorkFlow(object):
                             seed=None if settings.RAND_SEED is None
                             else int(settings.RAND_SEED) + n)
                         disp_scell.automatic_write(filename, file_format)
-                        u_vecs = disp_scell.get_atomic_displacements()
+                        u_vecs_list.append(disp_scell.get_atomic_displacements())
                         logger.info(
                             "- Generating displaced configuration {} of {}.".format(
                                 n + 1, settings.NDATA
                             )
                         )
-                        sensing_mat = build_sensing_matrix(self.CS_full, u_vecs)
-                        sensing_mat_list.append(sensing_mat)
 
             elif settings.MODE.upper() == "AIMD":
                 logger.info("Reading displaced configurations from AIMD trajectories.")
@@ -688,20 +558,6 @@ class WorkFlow(object):
                 u_vecs_list = deque(
                     map(lambda x: x.get_atomic_displacements(), disp_scell_list)
                 )
-                _n_jobs = int(os.environ.get("PHEASY_N_JOBS", "1"))
-                if _n_jobs != 1:
-                    logger.info(
-                        "- Parallel sensing matrix construction: {} workers.".format(_n_jobs)
-                    )
-                    _results = Parallel(n_jobs=_n_jobs)(
-                        delayed(_build_sensing_matrix_sparse)(self.CS_full, _u)
-                        for _u in u_vecs_list
-                    )
-                    sensing_mat_list.extend(_results)
-                else:
-                    for u_vecs in u_vecs_list:
-                        sensing_mat = build_sensing_matrix(self.CS_full, u_vecs)
-                        sensing_mat_list.append(sensing_mat)
 
                 F_mean = deque()
                 force_list = deque(map(lambda x: x.get_forces(), disp_scell_list))
@@ -712,37 +568,7 @@ class WorkFlow(object):
                     self.ForceMatrixFile, F=F_mat, mean=np.array(F_mean)
                 )
 
-            # FIX: avoid 577 GiB dense vstack. Stream-convert each dense
-            # block (~1.34 GB) to CSR float32 (~0.06 GB), pop as we go to
-            # release dense memory, then sparse-vstack at the end.
-            import time as _t_sm
-            print(f'[SM] streaming dense->sparse {np.dtype(_sm_dtype()).name} conversion of '
-                  f'{len(sensing_mat_list)} blocks...', flush=True)
-            _t0 = _t_sm.time()
-            _sparse_blocks = []
-            # [PATCH] worker 已返回 CSR f32, 跳过转换; 仅做格式/精度校验
-            while sensing_mat_list:
-                _b = sensing_mat_list.popleft()
-                if spmat.issparse(_b):
-                    if _b.format != 'csr':
-                        _b = _b.tocsr()
-                    if _b.dtype != np.dtype(_sm_dtype()):   # [FIX P06]
-                        _b = _b.astype(_sm_dtype())
-                else:
-                    # 串行 fallback 路径仍可能给 dense
-                    _b = spmat.csr_matrix(_b, dtype=_sm_dtype())
-                _sparse_blocks.append(_b)
-            print(f'[SM] blocks converted in {_t_sm.time()-_t0:.1f}s, vstacking...',
-                  flush=True)
-            _t0 = _t_sm.time()
-            self.SM_prime = spmat.vstack(_sparse_blocks, format='csr')
-            del _sparse_blocks
-            _mem = (self.SM_prime.data.nbytes
-                    + self.SM_prime.indices.nbytes
-                    + self.SM_prime.indptr.nbytes) / 1e9
-            print(f'[SM] vstack done in {_t_sm.time()-_t0:.1f}s: '
-                  f'shape={self.SM_prime.shape}, nnz={self.SM_prime.nnz}, '
-                                  f'mem={_mem:.2f} GB ({self.SM_prime.dtype} sparse CSR)', flush=True)
+            self.SM_prime = self._build_sensing_matrix(u_vecs_list)
             # [FIX save-speed] compressed=npz runs zlib on 30+ GB of SM data;
             # on a loaded shared box that takes hours. Store uncompressed
             # (load_npz handles both; the fit re-materializes the same CSR).

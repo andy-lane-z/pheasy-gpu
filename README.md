@@ -22,6 +22,12 @@ OLS, RIDGE, LASSO, ALASSO and RFE-OLS need nothing else of that size; ARDR and R
 also need dense matrices that grow with the square of the number of force constants. See
 "Fits without a sensing matrix in memory" in [`GPU.md`](GPU.md).
 
+**Fast sensing matrix (`-d`):** the matrix is built for all configurations at once, directly in
+sparse form, instead of configuration by configuration. 45 configurations of a 189-atom cell take
+1 s instead of 84 s on one core, 450 take 3 s; the matrix is the same to rounding (1e-16).
+`PHEASY_N_JOBS` sets the number of threads (default: the cores of the job, at most 16). The threads
+share one copy of the cluster space, so more of them do not need more memory.
+
 **Interrupted fits continue:** every method saves its progress every 10 minutes (OLS to
 `ols_checkpoint.npz`, the others to `fit_checkpoint/`). Start the same command again after a
 time limit and it goes on from there, on the CPU and on the cards (`PHEASY_OLS_CHECKPOINT` and

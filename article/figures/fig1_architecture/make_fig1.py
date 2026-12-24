@@ -92,7 +92,7 @@ box(*bx[0][:1], ya0, bx[0][1], ya1, S.SOFT_GRAY, GRAY_EDGE)
 box(bx[1][0], ya0, bx[1][1], ya1, S.SOFT_BLUE, BLUE_EDGE, lw=1.6)
 box(bx[2][0], ya0, bx[2][1], ya1, S.SOFT_GREEN, GREEN_EDGE)
 cx = [(a + b) / 2 for a, b in bx]
-text(cx[0], ya1 - 0.13, "pheasy, on the CPU (unchanged)", size=S.SMALL, weight="bold")
+text(cx[0], ya1 - 0.13, "pheasy stages, on the CPU", size=S.SMALL, weight="bold")
 for i, s in enumerate(["-s   cluster space", "-c   symmetry + invariance: NS",
                        "-d   sensing factor SM\u2032"]):
     text(bx[0][0] + 0.12, ya1 - 0.34 - 0.155 * i, s, ha="left", size=S.SMALL - 0.5)

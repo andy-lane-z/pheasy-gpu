@@ -138,6 +138,52 @@ class MatrixFree(unittest.TestCase):
             self.same(Y @ self.v, self.A[rows] @ self.v)
             self.same(Y.T @ self.r[rows], self.A[rows].T @ self.r[rows])
 
+    def test_stored_matrix_of_all_configurations(self):
+        """stored() against build_sensing_matrix() of each configuration, stacked."""
+        for dtype, tol in ((np.float64, 1e-13), (np.float32, 1e-7)):
+            for threads in (1, 3):
+                M = self.op(threads=threads).stored(dtype)
+                self.assertEqual((M.dtype, M.shape, M.nnz),
+                                 (np.dtype(dtype), self.SM.shape, self.SM.nnz))
+                self.assertEqual((M.indices.dtype, M.indptr.dtype), (np.int32, np.int32))
+                M.has_canonical_format = False             # look at the arrays, not the flag
+                del M._has_canonical_format, M._has_sorted_indices
+                self.assertTrue(M.has_canonical_format)
+                self.same(M.toarray(), self.SM.toarray(), tol)
+        X = self.op()                                      # several blocks of configurations
+        X._blocks = lambda _width: [(c, min(c + 3, X.nconf)) for c in range(0, X.nconf, 3)]
+        self.same(X.stored().toarray(), self.SM.toarray())
+
+    def test_stored_matrix_with_atoms_at_rest(self):
+        """Zeros are not stored: one displaced atom per cell, a cell at rest."""
+        u = np.zeros((self.NCONF, self.N, 3))
+        for c in range(self.NCONF - 1):
+            u[c, c % self.N, c % 3] = .03
+        SM = sp.vstack([build_sensing_matrix(self.cs, x) for x in u]).tocsr()
+        SM.eliminate_zeros()
+        with mock.patch.object(mf.DisplacementSM, "_fill", autospec=True,
+                               side_effect=mf.DisplacementSM._fill) as fill:
+            M = mf.DisplacementSM(self.cs, u, self.NS).stored()
+        self.assertEqual(fill.call_count, 1)
+        self.assertEqual((M.shape, M.nnz), (SM.shape, SM.nnz))
+        self.same(M.toarray(), SM.toarray())
+        self.assertLess(M.nnz, self.SM.nnz / 3)
+
+    def test_layout_beyond_int32_nonzeros(self):
+        """int32 columns with an int64 indptr, as load_csr() gives, or scipy's layout."""
+        from core import sparse_io
+        for mode, want in (("auto", np.int32), ("int64", None)):
+            with mock.patch.object(sparse_io, "_INT32_MAX", 10), \
+                    mock.patch.dict(os.environ, PHEASY_SM_INDEX_DTYPE=mode), \
+                    mock.patch.object(sparse_io, "_narrow_csr",
+                                      side_effect=sparse_io._narrow_csr) as narrow:
+                A = sparse_io.make_csr((2, 40), np.arange(1., 13), np.arange(12, dtype=np.int32),
+                                       np.array([0, 5, 12]))
+            self.assertEqual(narrow.called, want is not None)
+            if want is not None:
+                self.assertEqual((A.indices.dtype, A.indptr.dtype), (np.int32, np.int64))
+            self.assertEqual((A @ np.ones(40)).tolist(), [15, 63])
+
     def test_the_file_is_the_stored_matrix(self):
         with tempfile.TemporaryDirectory() as d:
             for dtype in (np.float64, np.float32):

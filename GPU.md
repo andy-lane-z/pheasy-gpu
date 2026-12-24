@@ -156,6 +156,9 @@ card). `PHEASY_OLS_MATRIX_FREE=1`, the first name of the switch, still works.
 
 The dense matrices are the limit of the second group: 52 GB each at p = 80,000.
 
+* Without the switch, the `-d` stage builds the stored matrix from the same tables (`DisplacementSM.stored`): one
+  pass over the atoms, every configuration at once, written straight into the final CSR arrays. Displacements
+  that are zero store nothing.
 * The `-d` stage writes `sm_prime.npz` a few configurations at a time, equal to the normally built file, and
   never holds it in memory. The fit does not read it. `PHEASY_SM_SAVE=0` skips the file. Set the switch for `-d`
   and `-f` alike.

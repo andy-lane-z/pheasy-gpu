@@ -20,7 +20,10 @@ evaluated instead of stored, so the solvers are the ones used with a stored matr
 OLS, RIDGE, LASSO, ALASSO and RFE-OLS need products only; ARDR and the exact Gram
 solves read rows of SM' a few configurations at a time, and their p x p Gram
 matrices are then what limits the size.  The -d stage still writes sm_prime.npz,
-one configuration after the other; the fit does not read it.  Settings:
+one configuration after the other; the fit does not read it.
+
+Without the switch the -d stage builds the stored matrix from the same tables,
+DisplacementSM.stored().  Settings:
 
     PHEASY_SM_SAVE               0 = do not write sm_prime.npz
     PHEASY_GPU_DEVICES           cards; the configurations are split between them
@@ -45,6 +48,7 @@ from scipy.sparse.linalg import LinearOperator
 
 from .gpu_backend import GpuTwoLevelOperator
 from .optimizer import TwoLevelSM, _row_slice_op
+from .sparse_io import make_csr
 
 
 def _on(name, default="0"):
@@ -189,7 +193,7 @@ class _Tables:
         self.offset = np.cumsum([0] + [len(t.perm) * t.q for t in self.terms])
         self.threads = threads
         self._blas, self._pool = _OneBlasThread(), None
-        self._lock, self._pattern = threading.Lock(), None
+        self._lock, self._pattern, self._columns = threading.Lock(), None, None
 
     def map(self, job, items):
         """[job(i) for i in items] on the threads of the operator, one pool for all users."""
@@ -215,19 +219,24 @@ class _Tables:
         return [sp.vstack([t.E[m[:, a].ravel()] for t, m in zip(self.terms, pick)], format="csr")
                 for a in range(3)]
 
-    def nnz(self):
-        """Nonzeros of the rows of one configuration, without keeping their places."""
+    def columns(self):
+        """(indptr, columns) of the nonzeros of one configuration, the same for all."""
         if self._pattern is not None:
-            return int(self._pattern[0][-1])
-        return int(sum(self.map(
-            lambda i: sum(np.count_nonzero(np.bincount(R.indices, minlength=1))
-                          for R in self.atom_rows(i)), range(self.natoms))))
+            return self._pattern[:2]
+        if self._columns is None:
+            rows = [c for part in self.map(
+                lambda i: [np.flatnonzero(np.bincount(R.indices, minlength=1)).astype(np.int32)
+                           for R in self.atom_rows(i)], range(self.natoms)) for c in part]
+            ptr = np.concatenate([[0], np.cumsum([len(c) for c in rows])]).astype(np.int64)
+            self._columns = ptr, np.concatenate(rows)
+        return self._columns
+
+    def nnz(self):
+        """Nonzeros of the rows of one configuration."""
+        return int(self.columns()[0][-1])
 
     def pattern(self):
-        """(indptr, columns, M) of the rows of one configuration, values = M @ products.
-
-        The places of the nonzeros are the same for every configuration.
-        """
+        """columns() and M with values = M @ products, for rows of a few configurations."""
         def job(i):
             out = []
             where = np.concatenate([o + np.arange(t.start[i] * t.q, t.start[i + 1] * t.q)
@@ -434,6 +443,48 @@ class DisplacementSM(TwoLevelSM):
             (np.concatenate(data), np.tile(cols, len(configs)),
              np.concatenate([[0]] + [ptr[1:] + n * nnz for n in range(len(configs))])),
             shape=(3 * self.natoms * len(configs), self.NS.shape[0]))
+
+    def _fill(self, out):
+        """Values of all configurations into out (configurations, nonzeros of one).
+
+        One pass over the atoms: the three rows of an atom are a small matrix times the
+        displacement products, and that matrix is the same for every configuration.
+        """
+        ptr = self.tables.columns()[0]
+
+        def job(i):
+            rows = [_used_columns(R)[1].T.tocsr() for R in self.tables.atom_rows(i)]
+            rest = [t.rest[t.start[i]:t.start[i + 1]] for t in self.terms]
+            for c0, c1 in self._blocks(rows[0].shape[1]):
+                w = np.concatenate([self._products(r, c0, c1) for r in rest])
+                for n, L in enumerate(rows, 3 * i):
+                    out[c0:c1, ptr[n]:ptr[n + 1]] = (L @ w).T
+        self.tables.map(job, range(self.natoms))
+
+    def stored(self, dtype=np.float64):
+        """SM' of all configurations as CSR: build_sensing_matrix() of each, stacked."""
+        ptr, cols = self.tables.columns()
+        nnz, rows = int(ptr[-1]), 3 * self.natoms
+        if self.U.all():
+            data = np.empty((self.nconf, nnz), dtype=dtype)
+            self._fill(data)
+            data, cols = data.ravel(), np.tile(cols, self.nconf)
+            ends = (np.arange(self.nconf)[:, None] * nnz + ptr[1:]).ravel()
+        else:
+            # atoms at rest (one displaced atom per cell, say): most values are zero, and
+            # keeping them would store the full pattern for every configuration
+            done, step = [], int(max(1, 1e9 // (8 * max(1, nnz))))
+            for c in range(0, self.nconf, step):
+                part = self.configurations(slice(c, c + step))
+                v = np.empty((part.nconf, nnz), dtype=dtype)
+                part._fill(v)
+                for x in v:
+                    keep = np.flatnonzero(x)
+                    done.append((x[keep], cols[keep], np.diff(np.searchsorted(keep, ptr))))
+            data, cols, count = (np.concatenate(z) for z in zip(*done))
+            ends = np.cumsum(count)
+        return make_csr((rows * self.nconf, self.NS.shape[0]), data, cols,
+                        np.concatenate([[0], ends]).astype(np.int64))
 
     def save_npz(self, path, dtype=np.float64):
         """Write SM' as scipy.sparse.save_npz would, a few configurations at a time."""

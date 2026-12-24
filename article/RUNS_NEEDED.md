@@ -55,19 +55,19 @@ be measured with the code itself.
   OLS, 4 CPU cores, no GPU. The relative norm of the difference between pheasy-gpu and either official version
   is 1.8 × 10⁻⁹ for FC2 and 1.4 × 10⁻⁷ for FC3 (pheasy-gpu used its iterative solver); the two official
   versions differ by 1.6 × 10⁻¹⁰ and 3.4 × 10⁻¹⁰. RMSE 9.454 × 10⁻⁴ eV/Å in all three.
-* **Time per stage** of the same case (seconds, one run each, a shared 4-core machine; for orientation only,
-  not for the paper):
+* **Time per stage** of the same case (seconds, a shared 4-core machine; one run each, `-d` of the last two
+  columns the median of three; for orientation only, not for the paper):
 
 | Stage | official 0.0.2 | official development | pheasy-gpu on the CPU |
 |---|---|---|---|
 | `-s` cluster space | 12 | 11 | 19 |
 | `-c` null space | 24 | 31 | 6 |
-| `-d` sensing matrix | 250 (one thread) | 24 | 114 |
+| `-d` sensing matrix | 250 (one thread) | 18.5 | 4.1 |
 | `-f` OLS fit | 47 (one thread) | 25 | 38 |
 
-  The development version builds the sensing matrix for all configurations in one batch and is about five
-  times faster than pheasy-gpu in that stage. Do not claim a faster sensing-matrix stage in the paper.
-  With `PHEASY_MATRIX_FREE=1` the stage is not needed.
+  Both the development version and pheasy-gpu build the sensing matrix for all configurations in one batch;
+  pheasy-gpu does so directly in sparse form (it needed 114 s before that change). A number for the paper
+  needs an idle node. With `PHEASY_MATRIX_FREE=1` the stage is not needed.
 * **Running the development version on our inputs.** It reads `.npy` instead of `.pkl` matrices:
   `--disp_file --disp_matrix_file disp_matrix.npy --force_matrix_file force_matrix.npy`; the other options are
   the same.

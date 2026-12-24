@@ -121,7 +121,7 @@ in `RUNS_NEEDED.md`.
 | Same answer as the CPU | exact solves agree to 10⁻¹⁵; LASSO selects the same penalty, support and RMSE | Fig 2c, 2d, text |
 | More methods | 7 against 2 (OLS, LASSO) in the released pheasy 0.0.2 and 3 (with adaptive LASSO) in its development version | abstract, introduction, Fig 1a, TOC |
 | Memory, as a scaling | pheasy needs 8·n·(pc + p) bytes; pheasy-gpu needs only the nonzeros of SM′ and NS | introduction, Fig 1c |
-| Drop-in use | inputs, scripts and the first three pheasy stages unchanged; GPU errors raise instead of falling back silently; every fit certified by a manifest | Fig 1a, text |
+| Drop-in use | inputs and scripts unchanged; GPU errors raise instead of falling back silently; every fit certified by a manifest | Fig 1a, text |
 | Method choice needs fast fits | MoS2: κ differs by up to 28 % between fits of equal force error | abstract, Fig 3, text |
 | Naphthalene (432 atoms): memory, production speedup, κ | **pending**: see `RUNS_NEEDED.md` | abstract, Fig 4, Fig 5, Tables 2–3 |
 
@@ -135,6 +135,8 @@ Main text about 2,800 words, Computational Methods 340, abstract 146 (limit 150)
   December 2026 (commit `555e64a`). The adaptive LASSO of the latter is no longer presented as missing.
 * Agreement and time per stage against both versions: `RUNS_NEEDED.md`, "Official pheasy".
 * Table 3 has the measured values of the 100-pair fit.
+* The sensing matrix is now built for all configurations at once in sparse form. The draft and Fig 1a no longer
+  call the stages before the fit unchanged, and the outlook no longer says that they dominate large calculations.
 
 ## Corrections
 
