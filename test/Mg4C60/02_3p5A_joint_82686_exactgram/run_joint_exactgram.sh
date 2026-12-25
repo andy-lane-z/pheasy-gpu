@@ -1,8 +1,8 @@
 #!/bin/bash
 set -u
-T=<gpu-host>:/data/taskflow/work/Mg4C60_c3scan_ols/Mg4C60_joint_3p50_exactgram
+T=${WORK:?set WORK to the directory of the fits}/Mg4C60_joint_3p50_exactgram
 cd "$T" || exit 1
-source <gpu-host>:/home/miniconda3/etc/profile.d/conda.sh
+source "${CONDA_SH:-$HOME/miniconda3/etc/profile.d/conda.sh}"
 conda activate mace-gpu
 
 # ---------------------------------------------------------------------------

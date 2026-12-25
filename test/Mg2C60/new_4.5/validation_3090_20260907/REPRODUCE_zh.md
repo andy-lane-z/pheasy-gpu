@@ -6,7 +6,7 @@
 ## 环境与数据
 
 测试服务器 Python 环境：`wc`，PyTorch 2.6.0+cu124，六张 RTX 3090。
-隔离目录：`/home/wangchaoyue852/software/pheasy-gpu-validation/20260906_mg2c60`。
+隔离目录：`<software>/pheasy-gpu-validation/20260906_mg2c60`。
 其 `src/pheasy_gpu` 是源码快照，`data` 是准备好的数据与缓存。
 运行时把 `src` 加入 `PYTHONPATH`，确认 `import pheasy_gpu; print(pheasy_gpu.__file__)`
 指向此副本。

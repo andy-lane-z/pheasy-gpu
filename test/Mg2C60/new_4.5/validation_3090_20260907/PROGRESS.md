@@ -23,7 +23,7 @@
 - 压缩力常数已取回 tmp/resume_3090_evidence/exports/，本地逐块回读也通过；无需下载 60 GB 缓存。
 
 远端隔离目录：
-`/home/wangchaoyue852/software/pheasy-gpu-validation/20260906_mg2c60`
+`<software>/pheasy-gpu-validation/20260906_mg2c60`
 
 进度/结果文件：`large_fit.out`、`full_validation/resources.jsonl`、
 `full_validation/result.json`、`holdout_validation/result.json`。

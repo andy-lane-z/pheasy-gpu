@@ -9,7 +9,7 @@
 [OK] self-check: same-frame re agrees with pheasy (rel diff 3.62e-10 <= 1e-3)
 [self-check/fix_fc2] hiphive re=0.00776: RMSE 与参考联合拟合一致（相差 0.846%）
 [OK] cutoff_scan.json（1 档，mode=single）
-<gpu-host>:/home/miniconda3/envs/mace-gpu/lib/python3.11/site-packages/seekpath/hpkot/__init__.py:172: DeprecationWarning: dict interface is deprecated. Use attribute interface instead
+<conda>/envs/mace-gpu/lib/python3.11/site-packages/seekpath/hpkot/__init__.py:172: DeprecationWarning: dict interface is deprecated. Use attribute interface instead
   conv_lattice = dataset["std_lattice"]
 [OK] min_freq(no-NAC)=-0.000 THz; imag_policy=pass/noise; imag_policy min=-0.0000 THz (-0.00 cm-1); fc2 symmetry spread=1.63e-13 THz over 4 ops (tol 1e-03) -> no significant imaginary frequency
 [FAIL] a fit-quality gate flagged this run -- see the log above

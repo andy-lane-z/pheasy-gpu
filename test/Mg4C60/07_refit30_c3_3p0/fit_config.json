@@ -1,7 +1,7 @@
 {
   "engine": "pheasy",
-  "dataset_dir": "<gpu-host>:/data/taskflow/work/Mg4C60_thermal/step4_disp",
-  "dataset_dir_abs": "<gpu-host>:/data/taskflow/work/Mg4C60_thermal/step4_disp",
+  "dataset_dir": "<work>/Mg4C60_thermal/step4_disp",
+  "dataset_dir_abs": "<work>/Mg4C60_thermal/step4_disp",
   "dataset_signature": "arrays",
   "supercell": "2 2 1",
   "supercell_matrix": [
@@ -98,6 +98,6 @@
   "pheasy_symprec": "1e-3",
   "fix_fc2": "fc.hdf5",
   "fc2_fmt": "PHONOPY",
-  "fix_fc2_reference_manifest": "<gpu-host>:/data/taskflow/work/Mg4C60_c3scan_ols/Mg4C60_joint_3p50_exactgram/fit_manifest.json",
+  "fix_fc2_reference_manifest": "<work>/Mg4C60_c3scan_ols/Mg4C60_joint_3p50_exactgram/fit_manifest.json",
   "fix_fc2_rmse_tol": 0.01
 }

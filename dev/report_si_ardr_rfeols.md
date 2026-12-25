@@ -1,6 +1,6 @@
 # Si 测试报告：RFE-OLS / ARDR 的加入与验证
 
-日期：2026-09-22   工作树：/home/wangchao/software/pheasy-gpu（未提交）
+日期：2026-09-22   工作树：<software>/pheasy-gpu（未提交）
 文献：E. Fransson, F. Eriksson, P. Erhart, *Efficient construction of linear
 models in materials modeling and applications to force constant expansions*,
 npj Comput. Mater. 6, 135 (2020), arXiv:1902.01271。

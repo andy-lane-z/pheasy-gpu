@@ -1,12 +1,12 @@
 # Mg4C60 不同截断半径拟合报告（ARDR / fast-RVM / OLS）
 
-日期：2026-09-22 工作树：/home/wangchao/software/pheasy-gpu（未提交）
+日期：2026-09-22 工作树：<software>/pheasy-gpu（未提交）
 
 ## 1. 数据与设置
 
 - 材料：MgC_512（即 Mg4C60 / Mg8C120 家族），原胞 Mg8C120（128 原子），
   dim 2 2 1 -> 512 原子超胞，296 个真实位移/力构型
-  （取自远端 /home/wangchaoyue852/software/pheasy/MgC_512）。
+  （取自远端 <software>/pheasy/MgC_512）。
 - 二阶截断扫描：c2 = 3.0 / 4.0 / 5.0 / 6.0 A（-w 2，仅二阶）。
 - 每个截断重建 cluster -> constraints -> sensing（本地，float64）：
   自由 IFC 数 p = 1675 / 3778 / 7918 / 13672。
@@ -87,9 +87,9 @@ O(kp)/步后，理论上快了，但 k~p 时仍然不划算。）
 - 分块 G 的公式已本地验证（rel 2e-16）：G[:,blk] = NS.T @ (P @ NS[:,blk].toarray())；
   早期草稿误写成 NS[:,blk].T @ ...，会在 10 h P 构建之后才报广播错，已在重启前修掉。
 - 作业 PID 3547467（block_rows=30000，PHEASY_GRAM_SMPRIME_BLOCK_ROWS），
-  工作目录 /home/wangchaoyue852/software/ardr_work/；日志 ardr23b.log；
+  工作目录 <software>/ardr_work/；日志 ardr23b.log；
   产物：gram23_P.npy、gram23_G.npy、gram23_b.npy、gram23_coef.npy、ardr23.json。
-- 监控：ssh wangchao_3090 "tail -3 /home/wangchaoyue852/software/ardr_work/ardr23b.log; ls -la /home/wangchaoyue852/software/ardr_work/gram23_*.npy 2>/dev/null; cat /home/wangchaoyue852/software/ardr_work/ardr23.json 2>/dev/null"。
+- 监控：ssh <gpu-host> "tail -3 <software>/ardr_work/ardr23b.log; ls -la <software>/ardr_work/gram23_*.npy 2>/dev/null; cat <software>/ardr_work/ardr23.json 2>/dev/null"。
 - 若进程被踢，重跑 ardr23_remote2.py 会从 gram23_P.npy / gram23_G.npy 续跑。
 
 
@@ -105,7 +105,7 @@ O(kp)/步后，理论上快了，但 k~p 时仍然不划算。）
 | 4.0 | 90108 | 22066 | 47421 | 69487 | 9.0 GB (r80) |
 | 4.5 | 146943 | 22066 | 96078 | 118144 | 15.3 GB |
 
-（路径：/home/wangchaoyue852/software/pheasy-gpu/userfit_Mg8C120_c2_7.0_c3_*/(exp_ols)）
+（路径：<software>/pheasy-gpu/userfit_Mg8C120_c2_7.0_c3_*/(exp_ols)）
 这正好是判定"2+3 阶下 ARDR 是否出现特征数平台"的截断扫描。
 
 运行记录（共享机器要串行，并行会 OOM）：

@@ -24,9 +24,9 @@
 #SBATCH --output=queue_a800.out
 #SBATCH --error=queue_a800.err
 set -u
-CASE=${CASE:-/fs0/home/wangcch/taskflow/work/Mg2C60_joint_5p00}
+CASE=${CASE:?set CASE to the directory of this fit}
 cd "$CASE" || exit 1
-source /fs0/home/wangcch/miniconda3/etc/profile.d/conda.sh
+source "${CONDA_SH:-$HOME/miniconda3/etc/profile.d/conda.sh}"
 conda activate mace
 unset PYTHONPATH
 

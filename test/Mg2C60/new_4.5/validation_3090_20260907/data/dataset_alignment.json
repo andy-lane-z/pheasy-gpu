@@ -1,5 +1,5 @@
 {
-  "source": "/home/wangchao/software/pheasy-gpu/test/Mg2C60/new_4.5",
+  "source": "<software>/pheasy-gpu/test/Mg2C60/new_4.5",
   "input_shape": [
     700,
     496,

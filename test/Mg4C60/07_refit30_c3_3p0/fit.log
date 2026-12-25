@@ -960,7 +960,7 @@ _/        _/    _/  _/_/_/_/  _/    _/  _/_/_/        _/
 [SM] vstack done in 36.2s: shape=(454656, 95625), nnz=964027008, mem=7.71 GB (float32 sparse CSR)
 [2026-11-18 02:42:43,671] Construction of sensing (displacement) matrix finished, time cost: 0:20:03.810007.
 [2026-11-18 02:42:43,751] Finalize Pheasy, total time cost: 0:20:11.604412.
-<gpu-host>:/home/miniconda3/envs/mace-gpu/lib/python3.11/site-packages/joblib/externals/loky/process_executor.py:782: UserWarning: A worker stopped while some jobs were given to the executor. This can be caused by a too short worker timeout or by a memory leak.
+<conda>/envs/mace-gpu/lib/python3.11/site-packages/joblib/externals/loky/process_executor.py:782: UserWarning: A worker stopped while some jobs were given to the executor. This can be caused by a too short worker timeout or by a memory leak.
   warnings.warn(
 [FIX_FC2] RFE plan: n=454656 p=10540 SM=19.2 GB Gram(8.0 GB raw) avail=101.8 GB GRAM_GB=9
 [FIX_FC2] PHEASY_RFE_GRAM_GB auto = 9 (ceil(72*p^2/1e9)+1)
@@ -1017,7 +1017,7 @@ _|        _|    _|  _|_|_|_|  _|    _|  _|_|_|        _|  0.0.2
 [RFE] argmin: n_active=8155, CV=6.940289e-03
 [RFE] selected: n_active=7360, CV=6.949743e-03 (+-1.56e-05)
 [RFE] final refit: direct least-squares solve (dense QR/SVD) on 7360 features
-<gpu-host>:/home/miniconda3/envs/mace-gpu/lib/python3.11/site-packages/torch/cuda/__init__.py:716: UserWarning: Can't initialize NVML
+<conda>/envs/mace-gpu/lib/python3.11/site-packages/torch/cuda/__init__.py:716: UserWarning: Can't initialize NVML
   warnings.warn("Can't initialize NVML")
 [GPU] PHEASY_GPU_DEVICE unset: auto-selected cuda:2 (most free VRAM: 23.43 GiB of 5 visible)
 [2026-11-18 03:47:11,216] [fix_fc2] relative force error: 7.758263e-03 of the total forces (9.197470e-02 of the anharmonic residual the fit saw)

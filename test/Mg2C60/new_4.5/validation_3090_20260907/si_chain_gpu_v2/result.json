@@ -1,7 +1,7 @@
 {
-  "checkout": "/home/wangchaoyue852/software/pheasy-gpu-validation/20260906_mg2c60/src/pheasy_gpu",
-  "python": "/home/wangchaoyue852/miniconda3/envs/wc/bin/python",
-  "workdir": "/home/wangchaoyue852/software/pheasy-gpu-validation/20260906_mg2c60/si_chain_gpu_v2",
+  "checkout": "<software>/pheasy-gpu-validation/20260906_mg2c60/src/pheasy_gpu",
+  "python": "<conda>/envs/wc/bin/python",
+  "workdir": "<software>/pheasy-gpu-validation/20260906_mg2c60/si_chain_gpu_v2",
   "gpu_requested": true,
   "gpu_calls": [
     {

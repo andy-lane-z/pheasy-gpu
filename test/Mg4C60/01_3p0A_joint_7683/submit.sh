@@ -20,7 +20,7 @@ cd $SLURM_SUBMIT_DIR
 if [ -n "mace-gpu" ] && [ -x "mace-gpu/bin/python" ]; then
     source "mace-gpu/bin/activate"
 else
-    source <gpu-host>:/home/miniconda3/etc/profile.d/conda.sh
+    source "${CONDA_SH:-$HOME/miniconda3/etc/profile.d/conda.sh}"
     conda activate mace-gpu
 fi
 

@@ -44,7 +44,7 @@ export BLIS_NUM_THREADS=$OMP_NUM_THREADS
 export AOCL_ENABLE_INSTRUCTIONS=AVX512
 
 # ---- 库路径 ----
-export LD_LIBRARY_PATH=/public/home/wangchao/software/aocl-gcc/5.0.0/gcc/lib_LP64:$CONDA_PREFIX/lib:$LD_LIBRARY_PATH
+export LD_LIBRARY_PATH=${AOCL_LIB:?set AOCL_LIB to the lib_LP64 directory of AOCL}:$CONDA_PREFIX/lib:$LD_LIBRARY_PATH
 unset MKL_NUM_THREADS MKL_DEBUG_CPU_TYPE I_MPI_PMI_LIBRARY
 ulimit -s unlimited
 
@@ -64,7 +64,7 @@ mpirun -n $SLURM_NTASKS \
     -x OMP_NUM_THREADS -x OMP_PROC_BIND -x OMP_PLACES \
     -x BLIS_NUM_THREADS -x AOCL_ENABLE_INSTRUCTIONS \
     -x LD_LIBRARY_PATH \
-    /public/home/wangchao/software/sousaw-shengbte-aocl/ShengBTE \
+    ${SHENGBTE:-ShengBTE} \
     > shengbte.log 2>&1
 
 echo "结束: $(date)"

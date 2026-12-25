@@ -18,7 +18,7 @@
     "PHEASY_RFE_ONE_SE": "1",
     "PHEASY_RFE_RIDGE_ALPHA": "1e-11",
     "PHEASY_RFE_STEP": "0.1",
-    "PHEASY_RFE_SUPPORT_NPY": "<gpu-host>:/data/taskflow/work/Mg4C60_c3scan_ols/_backup_20261023/6260_3p50_rfe_support.npy",
+    "PHEASY_RFE_SUPPORT_NPY": "<work>/Mg4C60_c3scan_ols/_backup_20261023/6260_3p50_rfe_support.npy",
     "PHEASY_RFE_TWOLEVEL": "1",
     "PHEASY_RFE_WARM_START": "1",
     "PHEASY_SM_DTYPE": "float32",

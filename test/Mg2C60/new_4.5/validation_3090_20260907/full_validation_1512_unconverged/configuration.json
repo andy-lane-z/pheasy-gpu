@@ -1,7 +1,7 @@
 {
   "mode": "full",
-  "data": "/home/wangchaoyue852/software/pheasy-gpu-validation/20260906_mg2c60/data",
-  "source": "/home/wangchaoyue852/software/pheasy-gpu-validation/20260906_mg2c60/src/pheasy_gpu/core/optimizer.py",
+  "data": "<software>/pheasy-gpu-validation/20260906_mg2c60/data",
+  "source": "<software>/pheasy-gpu-validation/20260906_mg2c60/src/pheasy_gpu/core/optimizer.py",
   "torch_version": "2.6.0+cu124",
   "cuda_visible_devices": "0,1,2,3,4,5",
   "environment": {

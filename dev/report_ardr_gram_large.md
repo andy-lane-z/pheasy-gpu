@@ -1,6 +1,6 @@
 # ARDR 大体系路径报告：Gram（矩阵无关）+ 可选 GPU
 
-日期：2026-09-22  工作树：/home/wangchao/software/pheasy-gpu（未提交）
+日期：2026-09-22  工作树：<software>/pheasy-gpu（未提交）
 目标：回答"ARDR 是不是都在 GPU 上求解"，并为 ARDR 增加大体系能力，评估 Mg4C60。
 
 ---
