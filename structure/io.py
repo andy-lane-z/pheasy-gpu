@@ -10,6 +10,7 @@ import ase.io as aseio
 
 from pheasy_gpu.structure.atoms import Atoms
 from pheasy_gpu.basic_io import logger
+from pheasy_gpu.interface.espresso import read_espresso_in
 
 
 def read_dielectrics(filename="BORN"):
@@ -74,7 +75,7 @@ def read_cell(filename=None, settings=None, format=None, supercell=False):
         if filename is None:
             if format == "espresso-in":
                 try:
-                    cell_ase = aseio.read("pw.in", format=format)
+                    cell_ase = read_espresso_in("pw.in")
                 except FileNotFoundError:
                     logger.error(
                         "Cannot find QE input file containing crystal structure."
@@ -90,31 +91,32 @@ def read_cell(filename=None, settings=None, format=None, supercell=False):
                 logger.error("Unknown format %s for read_cell." % format)
                 raise ValueError
         else:
-            cell_ase = aseio.read(filename, format=format)
+            cell_ase = (read_espresso_in(filename) if format == "espresso-in"
+                        else aseio.read(filename, format=format))
     else:
         if settings.QE:
             if supercell:
                 if filename is None:
                     try:
-                        cell_ase = aseio.read("supercell.in", format="espresso-in")
+                        cell_ase = read_espresso_in("supercell.in")
                     except FileNotFoundError:
                         logger.error(
                             "Cannot find file supercell.in containing crystal structure."
                         )
                         raise FileNotFoundError
                 else:
-                    cell_ase = aseio.read(settings.SCELL_FILENAME, format="espresso-in")
+                    cell_ase = read_espresso_in(settings.SCELL_FILENAME)
             else:
                 if filename is None:
                     try:
-                        cell_ase = aseio.read("pw.in", format="espresso-in")
+                        cell_ase = read_espresso_in("pw.in")
                     except FileNotFoundError:
                         logger.error(
                             "Cannot find file pw.in containing crystal structure."
                         )
                         raise FileNotFoundError
                 else:
-                    cell_ase = aseio.read(settings.PCELL_FILENAME, format="espresso-in")
+                    cell_ase = read_espresso_in(settings.PCELL_FILENAME)
         else:
             if supercell:
                 if filename is None:

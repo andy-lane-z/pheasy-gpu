@@ -45,7 +45,9 @@ Force-constant extraction from finite-displacement / AIMD data.
 
 **Same inputs as pheasy:** `--disp_file` reads `disp_matrix.pkl` / `force_matrix.pkl` if they are there, otherwise
 one file per configuration as pheasy does: `DISP.POSCAR.001` / `vasprun.xml.001`, or `DISP.in.001` / `DISP.out.001`
-with `--qe`. `--disp_matrix_file` and `--force_matrix_file` name `.npy` or `.pkl` files. The examples of the pheasy
+with `--qe`. `--disp_matrix_file` and `--force_matrix_file` name `.npy` or `.pkl` files. `--scell FILE` reads the
+supercell from that file (`--read_scell`: from `SPOSCAR` or `supercell.in`), and Quantum ESPRESSO input may give the
+lattice by `ibrav`, which ASE itself no longer reads. The examples of the pheasy
 repository run with the same command lines; `python -m unittest dev.test_high_order` checks the parts of them that need
 no download.
 
@@ -62,6 +64,7 @@ or `--offset` as in pheasy) and OLS agree to rounding. What differs:
   penalized (`PHEASY_HARM_DENSE=0`: they are), the constants that LASSO keeps are fitted again
   (`PHEASY_LASSO_DEBIAS=0`: they are not), and the L1 norm depends on the basis of the free constants, which the two
   programs choose differently. With both variables set and the same basis the constants agree to 1e-11.
+- `--is_magnetic` works here, for collinear and noncollinear moments; pheasy stops at the check of `--magmom`.
 - Not here at all: phonons and thermodynamics, self-consistent phonons, SSCHA, multipoles beyond the dipole.
 
 ## Install
