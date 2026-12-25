@@ -229,6 +229,9 @@ class SymmetryConstraints(object):
             """Construct whole null space matrix of each order."""
             logger.info("- Calculating null space.")
             ns_mat = block_diag_sparse(null_space[order], order)
+            if ns_mat.shape[1] == 0:
+                raise ValueError("Symmetry allows no force constant of order %d inside this cutoff. "
+                                 "Increase the cutoff, or lower the highest order." % order)
             if self._asr:
                 import os as _os
                 import numpy as _np

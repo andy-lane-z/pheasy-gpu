@@ -24,6 +24,7 @@ import shutil
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
+from io import StringIO
 from pathlib import Path
 
 import numpy as np
@@ -66,6 +67,8 @@ CASES = {   # name: crystal or example, configurations, options of all stages, o
     "order 3, TiO2": ("TiO2", 14, "--dim 2 2 3 -w 3 --c3 3.6", ""),
     "two-body": ("TiO2", 14, "--dim 2 2 3 -w 3 --c3 3.6 -b 2 2", ""),
     "order 2, NiO": ("NiO", 6, "--dim 2 2 2 -w 2", ""),
+    "supercell from a file": ("TiO2", 14, "--dim 2 2 3 -w 3 --c3 3.6 --scell shuffled.vasp", ""),
+    "ibrav 4": ("GaN", 6, GAN + " -w 2 --qe --pcell ibrav.in", ""),
     "nac 3, q2r": ("GaN", 6, GAN + " -w 2", "--nac 3 --q2r"),
     "nac -3, q2r": ("GaN", 6, GAN + " -w 2", "--nac -3 --q2r"),
     "nac 3, rasr BH": ("GaN", 6, GAN + " -w 2 --rasr BH --nac 3", ""),
@@ -111,6 +114,14 @@ def prepare(run, source, examples):
     if source in CELLS:
         write(run / "POSCAR", CELLS[source], format="vasp", direct=True)
         (run / "born.fmt").write_text(BORN_P1 if source == "GaN-P1" else BORN)
+        s = CELLS[source].repeat((2, 2, 3))     # atoms in no particular order
+        write(run / "shuffled.vasp", s[np.random.default_rng(1).permutation(len(s))], format="vasp", direct=True)
+        if source == "GaN":
+            (run / "ibrav.in").write_text(
+                "&CONTROL\n/\n&SYSTEM\n ibrav = 4, A = 3.19, C = 5.19, nat = 4, ntyp = 2, ecutwfc = 30\n/\n&ELECTRONS\n/\n"
+                "ATOMIC_SPECIES\n Ga 69.723 Ga.upf\n N 14.007 N.upf\nATOMIC_POSITIONS crystal\n" + "".join(
+                    " %s %.12f %.12f %.12f\n" % (a.symbol, *p) for a, p in zip(CELLS[source], CELLS[source].get_scaled_positions()))
+                + "K_POINTS gamma\n")
         return
     src = examples / source
     for f in list(src.glob("*.in")) + [src / "header.pw"] + list(src.glob("born.fmt")) + list((src / "reference").glob("DISP.*")):
@@ -130,7 +141,11 @@ def run_program(name, cmd, run, case, env):
         opt = shlex.split(common) + ["-n", str(n), "-" + stage]
         if source in CELLS and stage in "df":
             if stage == "d":
-                cell = read(run / "SPOSCAR", format="vasp")
+                cell = (read(run / "shuffled.vasp", format="vasp") if "--scell" in common else
+                        read(StringIO("&SYSTEM\n ibrav = 0, nat = 72, ntyp = 2\n/\nATOMIC_SPECIES\nGa 69.7 Ga.upf\nN 14.0 N.upf\n"
+                                      + (run / "supercell.in").read_text()),
+                             format="espresso-in") if "--qe" in common else
+                        read(run / "SPOSCAR", format="vasp"))
                 u = np.random.default_rng(3).normal(size=(n, len(cell), 3)) * (0.004 if "-w 2" in common else 0.02)
                 np.save(run / "u.npy", u)
                 np.save(run / "f.npy", forces(cell, u))

@@ -21,6 +21,7 @@ from ase.io import read
 
 from pheasy_gpu.structure.atoms import Atoms
 from pheasy_gpu.basic_io import logger
+from pheasy_gpu.interface.espresso import read_espresso_in
 
 
 def move_atoms_simple(struct, u_val, seed=None):
@@ -85,7 +86,7 @@ def generate_displacements_from_file(struct, filename, format="vasp"):
     if format == "qe":
         if os.path.isfile(filename):
             # read from QE pwscf input file
-            disp_struct = read(filename, format="espresso-in")
+            disp_struct = read_espresso_in(filename)
         else:
             # read from QE pwscf output file
             filename_out = filename.split(".")

@@ -222,6 +222,14 @@ LASSO, ALASSO, RFE-OLS, RFE-OLS-TSQR) report the same in-sample fit error, to
 all 16 digits, at every cutoff. Answer: their `cutoff_scan.json` files are byte-identical
 copies. See the sixth pass and run R13.
 
+## Eleventh pass: what official pheasy changed since 0.0.2
+
+Every change of the development version up to commit 555e64a (still its newest on 25 December 2026) that touches the fitting
+of force constants was checked against this program. Three were missing and are in now: Quantum ESPRESSO cells given by
+`ibrav` (17 lattices, 55 inputs, the same cell and positions to 3e-15 Å), `--scell FILE` without `--read_scell` (it was
+ignored, and the supercell was built in another order of atoms), and a clear message when symmetry leaves no constant of
+an order. `dev/official_options.py` has a case for each of the first two, 33 in all.
+
 ## Placeholders still open
 
 * Authors, affiliations and e-mail.

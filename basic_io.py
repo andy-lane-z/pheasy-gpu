@@ -159,8 +159,8 @@ class InputParser(argparse.ArgumentParser):
             action="store",
             default=None,
             type=str,
-            help="""Supercell filename. By default, this filename
-                    is SPOSCAR for VASP and is supercell.in for QE.""",
+            help="""Read the supercell from this file instead of creating it
+                    from --dim, e.g. to keep its order of atoms.""",
         )
         self.add_argument(
             "--pw_header",
@@ -175,8 +175,8 @@ class InputParser(argparse.ArgumentParser):
             dest="READ_SCELL",
             action="store_true",
             default=False,
-            help="""This option allows to read supercell structure
-                    from file specified by SCELL_FILENAME.""",
+            help="""Read the supercell from the default file: SPOSCAR for
+                    VASP, supercell.in for QE. Not needed with --scell.""",
         )
         self.add_argument(
             "--disp_file",
@@ -336,7 +336,7 @@ class InputParser(argparse.ArgumentParser):
             dest="MODEL",
             action="store",
             default="OLS",
-            type=str,
+            type=lambda s: "ALASSO" if s == "A-LASSO" else s,   # its name in official pheasy
             choices=["OLS", "LASSO", "ALASSO", "RFE", "RFE-OLS", "ARDR",
                      "RFE-OLS-TSQR", "RIDGE"],
             help="Linear model for fitting force constants: "
@@ -855,6 +855,11 @@ class InputParser(argparse.ArgumentParser):
             Number of atoms in primitive unit cell.
 
         """
+        """--scell FILE alone reads the supercell, as in official pheasy.
+           It used to be ignored without --read_scell."""
+        if nml.SCELL_FILENAME is not None:
+            nml.READ_SCELL = True
+
         """DIM must be set by user."""
         if nml.DIM is None:
             logger.error("Argument DIM must be given.")
