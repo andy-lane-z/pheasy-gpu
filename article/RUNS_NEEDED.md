@@ -131,7 +131,7 @@ on GPU and CPU.
 | R6 | Wigner κ at 300 K from the fitted FC2 and FC3: first 3 × 5 × 3 as a check, then 9 × 13 × 9. Also write the mode-resolved κP and κC | κ tensors, `kappa-*.hdf5` | `fig5…/data/kappa_sources.csv`, `cumulative.csv`, Table 3, Figs 5a and 5c |
 | R7 | The fit and κ with 200 and 400 pairs (not fewer than 100, see below), on one RTX 3090 with the settings of R2 (the memory hardly depends on the number of configurations). `cs.pkl`, the null-space files and their `.meta.json` files are the ones of the 100-pair fit; only `disp_matrix.pkl`, `force_matrix.pkl` and `--ndata` change, and only the `-f` stage runs | κP, κC, wall time, peak memory | `kappa_vs_nconf.csv`, `fit_times.csv`, `memory.csv`, `holdout.csv`, Figs 4a, 4b and 5b |
 | R11 | Fit stage alone, MnIn2Se4, 4,536 × 3,678, with `dev/idle_baseline.py`. The CPU half is done (table below). Open: the same script and code version on the GPU, on a host whose cores are idle | `gpu.json` | `fig2…/data/single_fits.csv`, Table 2 (lower half), `fig1…/data/key_numbers.csv` |
-| R13 | Repeat the MoS2 method screen (Fig 3): seven methods × five FC3 cutoffs (2nd to 6th neighbour: 3.54, 4.49, 5.24, 5.86, 6.50 Å; AutoZT `fit-fc-thermal` S3_sweep) on the existing 36 configurations, all with the current code (ALASSO is no longer refitted, so its archived κ are out of date), each with its own `fit_manifest.json` (`metrics.re`, number of nonzero coefficients). In the archived benchmark six methods share one identical `cutoff_scan.json`, so their force errors are not their own. First report the displacement amplitude and whether the configurations come in mirrored pairs (u, −u) | force error, nonzeros and κ per method and cutoff | `fig3…/data/mos2_scan.csv`, Fig 3c, abstract, MoS2 paragraph |
+| R13 | Repeat the MoS2 method screen (Fig 3): seven methods × five FC3 cutoffs (2nd to 6th neighbour: 3.54, 4.49, 5.24, 5.86, 6.50 Å; AutoZT `fit-fc-thermal` S3_sweep) on the existing 36 configurations, all with the current code (ALASSO starts from least squares and is no longer refitted, so its archived κ are out of date; commit of the tenth pass or later), each with its own `fit_manifest.json` (`metrics.re`, number of nonzero coefficients). In the archived benchmark six methods share one identical `cutoff_scan.json`, so their force errors are not their own. First report the displacement amplitude and whether the configurations come in mirrored pairs (u, −u) | force error, nonzeros and κ per method and cutoff | `fig3…/data/mos2_scan.csv`, Fig 3c, abstract, MoS2 paragraph |
 | R9 (optional) | RIDGE cross-validation in float32 on the GPU and in float64 on the CPU, same grid | selected penalty, fold-error path | the paragraph on agreement |
 
 **Dataset.** Unpaired random displacements of 0.03 Å are not usable for a joint FC2 + FC3 fit of a
@@ -185,8 +185,8 @@ speedup only if penalty, nonzeros and RMSE agree (LASSO solvers stop at a tolera
 CPU fit that does not finish within `--cap` is a lower bound. GPU rows need an idle card and idle
 host cores for the process that drives it: on shared cores LASSO took 44.5 s instead of 15.7 s, with a
 spread of only 0.4 %. The script now picks the least used cores and marks the row if they are not idle. Result files of short jobs can be combined. The dropped 6000 × 256 test measured a path that RFE
-no longer takes. ALASSO is no longer refitted after the selection (24 December 2026); its solve, and so its time, is
-the same to within the refit.
+no longer takes. ALASSO is no longer refitted after the selection (24 December 2026) and starts from least squares instead of a ridge fit
+(25 December 2026); its time is the same to within these two solves.
 
 GPU times from before the QR / eigendecomposition solvers (OLS 23.1 s, RIDGE 135.2 s) can be quoted as
 the gain of the new solvers, not as a baseline. RFE-OLS GPU times from before `PHEASY_RFE_GRAM_DEVICE`

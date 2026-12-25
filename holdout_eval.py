@@ -47,7 +47,7 @@ running, not after):
      not a clean "regularization pays off" signal. RIDGE (not OLS) is the honest
      baseline; the decisive row is RIDGE - L1 (criterion 2), which is unaffected.
   4. At n <= 9 the ALASSO adaptive weights may lose their adaptivity, but the
-     mechanism is NOT assumed: the underdetermined ridge pilot can flatten the
+     mechanism is NOT assumed: the underdetermined pilot can flatten the
      weights (W -> 0) or saturate them at the 1/eps ceiling (F -> 1) -- opposite
      failure modes, both flagged per fold. The OPERATIVE test is the ALASSO -
      LASSO paired row (--paired-refs 'OLS RIDGE' + the LASSO column): if it
@@ -73,6 +73,11 @@ def _load_sm_f(d, n_configs, rows_per_config, sm_dtype):
     ns_anh = sp.load_npz(os.path.join(d, "ns_anharm3.npz"))
     n_rows = n_configs * rows_per_config
     _dt = np.float32 if sm_dtype == "float32" else np.float64
+    # constants that carry the rotational conditions of a polar crystal are not fitted
+    given = 0.0
+    if os.path.isfile(os.path.join(d, "phi_p_harm.npz")):
+        phi = np.load(os.path.join(d, "phi_p_harm.npz"))["phi_p"]
+        given = sm_prime[:n_rows] @ np.pad(phi, (0, sm_prime.shape[1] - len(phi)))
     # [GPU] build SM = sm_prime @ block_diag(ns_harm, ns_anharm) on the GPU when
     # available (the sparse-dense product + densification is the ~20 min load).
     try:
@@ -83,7 +88,7 @@ def _load_sm_f(d, n_configs, rows_per_config, sm_dtype):
                 raise SystemExit("SM has %d rows, expected %d" % (SM.shape[0], n_rows))
             fm = np.load(os.path.join(d, "fm1d.npz"))
             key = "F" if "F" in fm else list(fm.keys())[0]
-            F = np.asarray(fm[key], dtype=np.float64).ravel()[:n_rows]
+            F = np.asarray(fm[key], dtype=np.float64).ravel()[:n_rows] - given
             print("loaded SM %s F %s (%.1fs, GPU)" % (SM.shape, F.shape, time.time() - t0), flush=True)
             return SM, F, int(ns_harm.shape[1])
     except Exception as _e:
@@ -95,7 +100,7 @@ def _load_sm_f(d, n_configs, rows_per_config, sm_dtype):
         raise SystemExit("SM has %d rows, expected %d" % (SM.shape[0], n_rows))
     fm = np.load(os.path.join(d, "fm1d.npz"))
     key = "F" if "F" in fm else list(fm.keys())[0]
-    F = np.asarray(fm[key], dtype=np.float64).ravel()[:n_rows]
+    F = np.asarray(fm[key], dtype=np.float64).ravel()[:n_rows] - given
     print("loaded SM %s F %s (%.1fs)" % (SM.shape, F.shape, time.time() - t0), flush=True)
     return SM, F, int(ns_harm.shape[1])
 
@@ -113,10 +118,8 @@ FIT_KW = dict(nalpha=20, cv=5, tol=1e-6, max_iter=20000, alpha_auto=True,
 #
 # The grid is deliberately NOT scaled by n: standardize=True rescales every
 # column to unit L2 norm, so X^T X has unit diagonal, trace = p and a spectrum
-# independent of n -- alpha is already n-comparable. Scaling only RIDGE would
-# BREAK that comparability, because ALASSO's own ridge pilot runs the SAME
-# _ridge_solve(A_fit, y, init_alpha=1e-3) on the SAME standardized columns with
-# an UNSCALED alpha. Either both scale or neither; neither is correct.
+# independent of n -- alpha is already n-comparable. An ALASSO pilot with
+# PHEASY_ALASSO_RIDGE_ALPHA > 0 uses the same unscaled alpha on the same columns.
 RIDGE_BASE = np.logspace(-6, 4, 50)          # 1e-6 .. 1e4, 50 pts
 
 

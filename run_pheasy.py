@@ -189,11 +189,6 @@ class WorkFlow(object):
 
         if settings.RASR and settings.NAC and str(settings.DO_RASR).upper() == "PP" and settings.NULL_SPACE:
             raise NotImplementedError("--do_rasr PP with --nac is not implemented; leave out --do_rasr.")
-        if settings.RASR and settings.NAC == 3 and settings.NULL_SPACE:
-            logger.warning(
-                "--rasr with --nac 3: the rotational conditions of a non-polar crystal are imposed on the total "
-                "constants. Official pheasy adds the moments of the dipole-dipole part of a three-dimensional polar "
-                "crystal; this program does not, and the second-order constants differ (2e-3 for GaN).")
 
         """Set dielectric tensor and Born effective charges."""
         if settings.NAC != 0:
@@ -819,6 +814,15 @@ class WorkFlow(object):
             
             np.savez_compressed(self.ForceArrayFile, F=FM)
 
+            # forces and constants that the fit does not determine: those of a fixed FC2, or of
+            # the constants that carry the rotational conditions of a polar crystal
+            self._given_forces = None
+            _phi_given = None if settings.FIX_FC2 else SymmetryConstraints.read_particular(
+                self.CS_full.get_number_of_ifcs_each_order()[2], settings)
+            if _phi_given is not None and not _mf:
+                self._given_forces = np.asarray(
+                    SM_prime @ np.pad(_phi_given, (0, SM_prime.shape[1] - len(_phi_given)))).ravel()
+
             if _mf:
                 _u = self._read_displacements()
                 _keep = [n for n in range(min(settings.NDATA, _u.shape[0], _n_avail))
@@ -834,6 +838,9 @@ class WorkFlow(object):
                     % (SM.shape + (len(_keep), SM.NS.shape[0], SM.table_bytes() / 1e9,
                                    12e-9 * _nnz_mf, _nnz_mf,
                                    (datetime.datetime.now() - _t_mf).total_seconds())))
+                if _phi_given is not None:
+                    self._given_forces = SM.SM_prime @ np.pad(
+                        _phi_given, (0, SM.NS.shape[0] - len(_phi_given)))
             elif settings.FIX_FC2:
                 if settings.MAX_ORDER == 2:
                     logger.info(
@@ -879,7 +886,7 @@ class WorkFlow(object):
                 # (one vector): the anharmonic residual left in FM can be mostly
                 # noise, so the relative error and the per-config alignment gate
                 # are taken on the TOTAL forces, as in a joint fit.
-                self._fixfc2_harm_forces = np.asarray(
+                self._given_forces = np.asarray(
                     SM2_prime.dot(Phi2), dtype=np.float64).ravel()
                 FM -= SM2_prime.dot(Phi2)
                 del SM2_prime  # release ifc2 columns
@@ -1397,6 +1404,8 @@ class WorkFlow(object):
                             except Exception as _e:
                                 print(f'[SM-cache] save fail: {_e}', flush=True)
                 FM = FM.astype(_sm_dtype())
+            if _phi_given is not None:
+                FM = (FM - self._given_forces).astype(FM.dtype)
 
             # [FIX] 值级 dtype 一致性: 容器 dtype 相同还不够, 若 float64 容器的值
             # 经 float32 往返无损, 说明是遗漏的硬编码 astype(np.float32) 被上转掩盖.
@@ -1630,15 +1639,15 @@ class WorkFlow(object):
             # anharmonic residual forces, so its "re" is relative to those (it
             # can sit near 1 when they are mostly noise).  Add the joint-fit
             # equivalent: the same absolute error over the TOTAL forces.
-            _hf = getattr(self, "_fixfc2_harm_forces", None)
-            if settings.FIX_FC2 and _hf is not None and "re" in fit_metrics:
+            _hf = self._given_forces
+            if _hf is not None and "re" in fit_metrics:
                 _fm64 = np.asarray(FM, dtype=np.float64).ravel()
                 _tot = float(np.linalg.norm(_fm64 + _hf))
                 if _tot > 0:
                     fit_metrics["re_total_forces"] = float(
                         fit_metrics["re"] * np.linalg.norm(_fm64) / _tot)
-                    logger.info("[fix_fc2] relative force error: %.6e of the total "
-                                "forces (%.6e of the anharmonic residual the fit saw)"
+                    logger.info("Relative force error: %.6e of the total "
+                                "forces (%.6e of the part the fit saw)"
                                 % (fit_metrics["re_total_forces"], fit_metrics["re"]))
 
             # Persist a reproducibility manifest before any material output.
@@ -1850,8 +1859,8 @@ class WorkFlow(object):
                     # the anharmonic residual alone can be noise-dominated (a
                     # correct fit then "fails"), and the fixed FC2's own atom
                     # order is only tested through the total
-                    _hf = getattr(self, "_fixfc2_harm_forces", None)
-                    if settings.FIX_FC2 and _hf is not None and _hf.size == _fm_gate.size:
+                    _hf = self._given_forces
+                    if _hf is not None and _hf.size == _fm_gate.size:
                         _fit_prediction = _fit_prediction + _hf
                         _fm_gate = _fm_gate + _hf
                     _worst = 1.0
@@ -1891,6 +1900,8 @@ class WorkFlow(object):
                 FC_model.set_force_constants(Phi)
             else:
                 Phi = self.NS_full.dot(fit_results["coef"])
+                if _phi_given is not None:
+                    Phi[:len(_phi_given)] += _phi_given
                 np.savez_compressed(self.ForceConstantArrayFile, Phi=Phi)
                 FC_model.set_force_constants(Phi)
 
@@ -1968,9 +1979,11 @@ class WorkFlow(object):
 
             # Symmetrize harmonic force constants
             logger.info("Symmetrizing harmonic force constants.")
-            linear_model = LinearRegression(fit_intercept=False).fit(NS_harm, Phi2)
+            _given = SymmetryConstraints.read_particular(len(Phi2), settings)
+            _given = np.zeros(len(Phi2)) if _given is None else _given
+            linear_model = LinearRegression(fit_intercept=False).fit(NS_harm, Phi2 - _given)
             Phi2_reduced = linear_model.coef_
-            Phi2_sym = np.dot(NS_harm, Phi2_reduced)
+            Phi2_sym = np.dot(NS_harm, Phi2_reduced) + _given
             FC_model.set_force_constants(Phi2_sym)
             FC_model.write_force_constants(settings, self.CS_full, order=2)
             logger.info("Writing harmonic force constants into file.")

@@ -51,14 +51,12 @@ no download.
 
 **Same results as pheasy:** `dev/official_options.py` runs one option after another through both programs (development
 version, commit 555e64a) and compares the number of free constants, the constants and the files. Cutoffs, orders 2 to 4,
-`-b`, `--rasr`, `--nac 3`, `--q2r`, `--q2r_xml`, `--gpu_pbte`, trajectories (`--mode AIMD`), residual forces (`--rforce`,
+`-b`, `--rasr` (also for polar crystals), `--nac 3`, `--q2r`, `--q2r_xml`, `--gpu_pbte`, trajectories (`--mode AIMD`), residual forces (`--rforce`,
 or `--offset` as in pheasy) and OLS agree to rounding. What differs:
 
 - With `--nac -3` pheasy writes the short-range second-order constants to `FORCE_CONSTANTS` and `fc2.hdf5`. Here they
   are the total ones, as phonopy expects them. `espresso.fc` holds the short-range part and the Born charges in both;
   read back with `--fc2_fmt Q2R`, the dipole-dipole part is added again.
-- `--rasr` with `--nac 3`: pheasy adds the moments of the dipole-dipole part of a three-dimensional polar crystal. This
-  program does not and says so in the log; for GaN the second-order constants differ by 2e-3.
 - LASSO and ALASSO derive their penalties from the data. `--no-alpha_auto` uses `--alpha_min` and `--alpha_max`, for LASSO
   with the meaning they have in pheasy. The fit still differs in three ways: the second-order constants are not
   penalized (`PHEASY_HARM_DENSE=0`: they are), the constants that LASSO keeps are fitted again
@@ -142,36 +140,50 @@ See `dev/test_harm_dense.py` for the contract.
 | RFE, what goes first | smallest \|coefficient\| × column norm | the same in hiPhive (scikit-learn `RFECV` on standardized columns) |
 | RFE, how many per round | 5 % of those still present | hiPhive: 4 % of the original number |
 | RFE, when to stop | `RFE-OLS`: fewest within one standard error of the lowest CV error, folds of whole configurations (`PHEASY_RFE_1SE=0`: the lowest). `RFE-OLS-TSQR`: AIC | hiPhive: lowest CV error, folds of single force components |
-| ALASSO weights | 1/\|coefficient\|, once, from a ridge fit | once from OLS: ALAMODE and the pheasy paper; repeated until they stop changing: hiPhive and pheasy's code |
+| ALASSO weights | 1/\|coefficient\|, once, from OLS | the same in ALAMODE and in the pheasy paper. pheasy's code and hiPhive: 1/√\|coefficient\|, repeated until they stop changing, starting from OLS (pheasy) or from 1 (hiPhive) |
 | After the selection | RFE and LASSO: OLS on what is left. ALASSO: nothing | RFE in hiPhive: OLS. LASSO and adaptive LASSO: nothing in pheasy and hiPhive, optional in ALAMODE (`DEBIAS_OLS`, off) |
 | Second-order constants | never removed (`PHEASY_HARM_DENSE=0`: like the others) | treated like the others |
 
 With the same number removed per round, `RFE-OLS` leaves exactly the columns that scikit-learn's `RFE` leaves
 (`python -m unittest dev.test_selection`). The rules that differ change how many are kept, not the ranking.
 
-The refit after LASSO is not always an improvement. On pheasy's SrTiO3 example to sixth order (3,126 constants, 3,600
-forces), for two groups of six configurations left out of the fit, it lowers the force error at ten times the selected
-penalty (0.043 to 0.042 and 0.076 to 0.056 eV/Å) and raises it or changes nothing at the selected one (0.040 to 0.050
-and 0.051 to 0.051 eV/Å). With many constants and few configurations, compare with `PHEASY_LASSO_DEBIAS=0`.
+The choices that differ from other codes were tested against a known answer: pheasy's silicon example (4 × 4 × 4, FC3 to
+7.2 Å, 716 constants, 8 configurations), with forces computed from known constants (a sparse set with 245 nonzeros and a
+dense one) plus random noise as large as the misfit of the DFT forces. Mean and standard deviation of ten draws of the
+noise, κ at 300 K on a 9 × 9 × 9 mesh, force error on two configurations left out
+(`article/figures/fig2_speed_agreement/data/selection_known.csv`):
 
-**ALASSO is no longer refitted.** Before 24 December 2026 the columns it selected were fitted again by OLS.
-Tested on pheasy's silicon example (4 × 4 × 4, FC3 to 7.2 Å, 716 constants, 8 of the 10 configurations, κ at 300 K on a
-9 × 9 × 9 mesh, W/m·K):
-
-| | forces from known constants, κ = 103.3 | forces from known constants, κ = 85.2 | DFT forces |
+| | force error, % | κ / known κ, sparse | κ / known κ, dense |
 |---|---|---|---|
-| ALASSO, now | 99.9 | 83.8 | 101.0 |
-| ALASSO with the refit (before) | 93.0 | 75.1 | 92.7 |
-| RFE-OLS | 90.7 | 70.1 | 93.1 |
-| RFE-OLS-TSQR | 78.2 | 71.3 | 87.7 |
-| OLS | 76.5 | 67.7 | 85.2 |
-| pheasy, A-LASSO | | | 103.3 |
-| hiPhive, adaptive LASSO | | | 103.6 |
-| hiPhive, RFE | | | 95.5 |
+| OLS | 0.119 / 0.119 | 0.85 ± 0.06 | 0.91 ± 0.07 |
+| LASSO | 0.088 / 0.119 | 0.94 ± 0.07 | 0.97 ± 0.08 |
+| LASSO, `PHEASY_LASSO_DEBIAS=0` | 0.071 / 0.110 | 1.01 ± 0.05 | 1.11 ± 0.09 |
+| ALASSO | 0.070 / 0.109 | 0.99 ± 0.04 | 1.04 ± 0.08 |
+| ALASSO, `PHEASY_LASSO_DEBIAS=1` | 0.094 / 0.119 | 0.91 ± 0.06 | 0.95 ± 0.08 |
+| ALASSO, `PHEASY_ALASSO_RIDGE_ALPHA=1e-3` | 0.072 / 0.113 | 1.01 ± 0.04 | 1.06 ± 0.08 |
+| RFE-OLS | 0.089 / 0.127 | 0.94 ± 0.02 | 1.00 ± 0.08 |
+| RFE-OLS-TSQR | 0.100 / 0.122 | 0.91 ± 0.06 | 0.94 ± 0.08 |
+| pheasy, A-LASSO | 0.070 / 0.115 | 1.03 ± 0.03 | 1.10 ± 0.12 |
+| pheasy, LASSO, `--tol 1e-8` | 0.077 / 0.108 | 1.02 ± 0.04 | 1.07 ± 0.08 |
+| pheasy, LASSO, default `--tol 1e-4` | 0.792 / 0.815 | 0.91 ± 0.00 | 1.10 ± 0.00 |
 
-The known-constant forces carry random noise as large as the misfit of the DFT forces. With few configurations every
-least-squares fit puts part of it into FC3, and that lowers κ: compare κ for more configurations before trusting an
-OLS or RFE value. For LASSO the refit stays on: it shrinks all coefficients alike and κ comes out too high without it.
+- **Weights of ALASSO.** Least squares as the first estimate gives lower force errors than the ridge fit that the CPU and
+  dense GPU paths used until 25 December 2026 (2 to 4 % here, up to 17 % with two configurations) and the same κ within
+  the noise. Repeating the weights as pheasy's code and hiPhive do, or computing them again in every fold, improved neither.
+- **Refit after LASSO.** LASSO shrinks every constant, so κ comes out too high. The refit removes that and fits noise
+  instead: the force error rises and κ comes out a little low. It is closer for the dense set and further off for the
+  sparse one. On pheasy's SrTiO3 example to sixth order (3,126 constants, 3,600 forces, two groups of six configurations
+  left out) the refit lowers the force error at ten times the selected penalty (0.043 to 0.042 and 0.076 to 0.056 eV/Å)
+  and raises it or changes nothing at the selected one (0.040 to 0.050 and 0.051 to 0.051 eV/Å). It stays on because it
+  protects against a penalty that is too large; compare with `PHEASY_LASSO_DEBIAS=0`.
+- **Refit after ALASSO.** Off since 24 December 2026: the weights hardly shrink the large constants, and the refit
+  makes forces worse and κ too low.
+- **Tolerance of pheasy's LASSO.** With its default `--tol 1e-4` the coordinate descent stops before small penalties are
+  converged, and the cross-validation picks the largest one. On the DFT forces of this example it keeps 34 constants
+  and misses the forces left out by 0.83 %; with `--tol 1e-6` it keeps 380 and misses them by 0.24 %.
+
+With few configurations least squares puts noise into FC3, and that lowers κ: compare κ for more configurations before
+trusting an OLS value.
 
 ## Cross-validation on large fits (alpha-resolved CV)
 

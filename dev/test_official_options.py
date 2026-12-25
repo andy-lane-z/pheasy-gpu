@@ -26,7 +26,7 @@ m = importlib.util.module_from_spec(s); sys.modules['pheasy_gpu'] = m; s.loader.
 """ % str(ROOT)
 exec(PACKAGE)
 
-from pheasy_gpu.core.dipole import COULOMB, dipole_dynmat, dipole_force_constants                 # noqa: E402
+from pheasy_gpu.core.dipole import COULOMB, dipole_dynmat, dipole_force_constants, lattice_moments  # noqa: E402
 
 A = 5.6
 CELL = A / 2 * np.array([[0, 1, 1], [1, 0, 1], [1, 1, 0]], float)
@@ -85,6 +85,28 @@ class Dipole(unittest.TestCase):
             want = 4 * np.pi * COULOMB / np.linalg.det(CELL) * np.einsum("ai,bj->aibj", qz, qz) / (n @ self.EPS @ n)
             self.assertLess(np.abs(near - zero - want).max(), 1e-3 * np.abs(want).max())
 
+    def test_moments_are_the_derivatives_of_the_lattice_sum(self):
+        alat, h = 2 * A, 1e-3                            # a long alat keeps the sum short
+        def smooth(q):                                                                          # noqa: E306
+            """Without the G = 0 term, with the phase of the distance between the two atoms."""
+            d = dipole_dynmat(q, self.TAU, CELL, self.EPS, self.Z, alat)
+            qz, qeq = np.einsum("i,aij->aj", q, self.Z), q @ self.EPS @ q
+            phase = np.exp(1j * (self.TAU @ q)[:, None] - 1j * (self.TAU @ q)[None])
+            zero = 4 * np.pi * COULOMB / np.linalg.det(CELL) / qeq * np.exp(-qeq / (4 * (2 * np.pi / alat) ** 2))
+            return d / phase[:, None, :, None] - zero * np.einsum("ai,bj->aibj", qz, qz)
+        first, second = lattice_moments(self.TAU, CELL, self.EPS, self.Z, alat)
+        E, q0 = np.eye(3) * h, np.array([1e-5, 0, 0])
+        for c in range(3):
+            slope = (smooth(E[c]) - smooth(-E[c])).sum(axis=2).imag / (2 * h)
+            self.assertLess(np.abs(slope - first[..., c]).max(), 1e-4 * np.abs(first).max())
+            for d in range(3):
+                if c == d:
+                    curve = smooth(E[c]) + smooth(-E[c]) - 2 * smooth(q0)
+                else:
+                    curve = (smooth(E[c] + E[d]) + smooth(-E[c] - E[d]) - smooth(E[c] - E[d]) - smooth(E[d] - E[c])) / 4
+                self.assertLess(np.abs(-curve.sum(axis=(0, 2)).real / h ** 2 - second[..., c, d]).max(),
+                                1e-3 * np.abs(second).max())
+
     def test_translation_and_pair_exchange(self):
         cell, pos = supercell(3)
         scell = SimpleNamespace(supercell=np.array([3, 3, 3]), cell=SimpleNamespace(real=cell), positions=pos,
@@ -103,6 +125,10 @@ class CommandLine(unittest.TestCase):
     def setUpClass(cls):
         cls.tmp = tempfile.TemporaryDirectory()
         cls.dir = Path(cls.tmp.name)
+        cls.prepare()
+
+    @classmethod
+    def prepare(cls):
         rows = lambda m: "".join("%.12f %.12f %.12f\n" % tuple(r) for r in m)                    # noqa: E731
         (cls.dir / "POSCAR").write_text("NaCl\n1.0\n" + rows(CELL) + "Na Cl\n1 1\nDirect\n0 0 0\n0.5 0.5 0.5\n")
         (cls.dir / "born.fmt").write_text(BORN)
@@ -152,6 +178,9 @@ class CommandLine(unittest.TestCase):
     def same(self, a, b, tol=1e-9):
         self.assertLess(np.linalg.norm(a - b), tol * np.linalg.norm(b))
 
+
+class Options(CommandLine):
+
     def test_trajectory(self):
         self.same(self.fit("trajectory"), self.reference)
 
@@ -183,6 +212,50 @@ class CommandLine(unittest.TestCase):
         w = Lasso(alpha=1e-3, fit_intercept=False, tol=1e-13, max_iter=1000000).fit(S / S.std(0), F / F.std()).coef_
         self.same(phi, NS @ (w * F.std() / S.std(0)), 1e-7)
         self.assertGreater(np.linalg.norm(phi - self.reference), 1e-4 * np.linalg.norm(self.reference))
+
+
+class PolarRotation(CommandLine):
+    """--rasr of a triclinic polar crystal: constants that obey the conditions are found again from their forces."""
+
+    @classmethod
+    def prepare(cls):
+        (cls.dir / "POSCAR").write_text("GaN\n1.0\n3.2 .35 .15\n.25 3.55 .4\n.1 .2 4.1\nGa N\n1 1\nDirect\n"
+                                        ".05 .08 .1\n.58 .44 .63\n")
+        z = "2.5 .3 0\n-.1 2.8 .2\n.1 0 3\n"
+        (cls.dir / "BORN").write_text("5.1 .2 0\n.2 5.5 .1\n0 .1 6\n" + z + "-2.5 -.3 0\n.1 -2.8 -.2\n-.1 0 -3\n")
+
+    def test_conditions_with_the_dipole_part(self):
+        import scipy.sparse as sp
+        rng = np.random.default_rng(1)
+        polar, n = "--rasr BHH --nac 3", 12
+        self.run_cli("-s -n %d" % n)
+        self.run_cli("-c -n %d %s" % (n, polar))
+        NS, given = sp.load_npz(self.dir / "ns_harm.npz"), np.load(self.dir / "phi_p_harm.npz")["phi_p"]
+        self.assertGreater(np.linalg.norm(given), 0.1)
+        phi = given + NS @ rng.normal(size=NS.shape[1])
+        u = rng.normal(size=(n, 16, 3)) * 0.01
+        np.save(self.dir / "u.npy", u - u.mean(axis=1, keepdims=True))
+        data = " -n %d --disp_file --disp_matrix_file u.npy" % n
+        self.run_cli("-d" + data)
+        np.save(self.dir / "f.npy", (sp.load_npz(self.dir / "sm_prime.npz") @ phi).reshape(n, 16, 3))
+
+        def fit(options, **env):
+            for f in ("fm2d.npz", "fm1d.npz", "sm_dense.npy"):
+                (self.dir / f).unlink(missing_ok=True)
+            self.run_cli("-f --force_matrix_file f.npy" + data + " " + options, **env)
+            return np.load(self.dir / "phi.npz")["Phi"]
+        self.same(fit(polar), phi)
+        self.same(fit("--rasr BHH --nac -3"), phi)                          # official pheasy's other way to the total
+        self.same(fit(polar, PHEASY_MATRIX_FREE="1"), phi, 1e-6)              # an iterative solver
+        with self.assertRaisesRegex(AssertionError, "was made with --rasr BHH --nac 3"):
+            fit("")
+        self.run_cli("-c -n %d --rasr BHH" % n)                             # the conditions of a non-polar crystal
+        self.assertFalse((self.dir / "phi_p_harm.npz").exists())
+        wrong = fit("--rasr BHH", PHEASY_ALLOW_UNALIGNED_FIT="1")
+        self.assertGreater(np.linalg.norm(wrong - phi), 1e-2 * np.linalg.norm(phi))
+        with self.assertRaisesRegex(AssertionError, "run -c with the same"):
+            fit(polar)
+
 
 
 READ = """

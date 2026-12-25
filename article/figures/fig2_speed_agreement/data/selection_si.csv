@@ -5,15 +5,14 @@
 #   pheasy-gpu = this repository (grouped 4-fold cross-validation, harmonic constants never removed).
 # kept: number of nonzero constants. heldout_pct: relative force error on configurations 9 and 10.
 # kappa_W_mK: phono3py 4.15.0, 300 K, 15 x 15 x 15 mesh, relaxation-time approximation. kappa_9: the same on 9 x 9 x 9.
-# known_*: kappa (9 x 9 x 9) of fits to forces computed from known constants plus random noise of the size of the DFT misfit,
-#   divided by kappa of the known constants (103.26 and 85.17 W/m/K).
-method,code,kept,heldout_pct,kappa_W_mK,kappa_9,known_sparse,known_dense
-ALASSO,pheasy-gpu,260,0.2437,108.32,101.03,0.968,0.984
-ALASSO,pheasy,245,0.2404,111.50,103.26,,
-ALASSO,hiPhive,118,0.2387,112.42,103.55,,
-RFE-OLS,pheasy-gpu,182,0.2507,98.13,93.09,0.879,0.823
-RFE-OLS,hiPhive,156,0.2478,101.09,95.47,,
-RFE-OLS-TSQR,pheasy-gpu,312,0.2591,93.89,87.68,0.757,0.837
-ARDR,pheasy-gpu,662,0.2477,103.34,96.13,,
-OLS,pheasy-gpu,716,0.2666,91.51,85.17,0.741,0.795
-OLS,pheasy,716,0.2666,91.51,85.17,,
+# The same fits against a known answer: selection_known.csv.
+method,code,kept,heldout_pct,kappa_W_mK,kappa_9
+ALASSO,pheasy-gpu,301,0.2440,103.50,96.84
+ALASSO,pheasy,245,0.2404,111.50,103.26
+ALASSO,hiPhive,118,0.2387,112.42,103.55
+RFE-OLS,pheasy-gpu,182,0.2507,98.13,93.09
+RFE-OLS,hiPhive,156,0.2478,101.09,95.47
+RFE-OLS-TSQR,pheasy-gpu,312,0.2591,93.89,87.68
+ARDR,pheasy-gpu,662,0.2477,103.34,96.13
+OLS,pheasy-gpu,716,0.2666,91.51,85.17
+OLS,pheasy,716,0.2666,91.51,85.17

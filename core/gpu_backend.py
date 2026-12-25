@@ -1348,8 +1348,8 @@ def lstsq(A, y):
     """Least squares: QR when A is safely full rank, else the SVD.
 
     The SVD (== scipy lstsq with driver="gelsd") returns the min-norm solution
-    for under-determined and rank-deficient systems, exactly like
-    scipy.linalg.lstsq(cond=None); for full rank both give the same solution and
+    for under-determined and rank-deficient systems, with the cutoff of the CPU
+    solver (_rank_cutoff in core/optimizer.py); for full rank both give the same solution and
     QR is many times faster (core/dense_ls.py). Inputs/outputs are float64 NumPy.
     """
     import torch
@@ -4711,7 +4711,7 @@ class GpuTwoLevelLassoCV(GpuLassoCV):
     PHEASY_LASSO_TIE_RTOL affects flat-tail diagnostics only.
     """
     def __init__(self, *args, standardize=False, adaptive=False, gamma=1.0,
-                 init_alpha=1e-3, eps=1e-8, nalpha=None, decades=4.0,
+                 init_alpha=0.0, eps=1e-8, nalpha=None, decades=4.0,
                  alpha_auto=True, unpenalized=None, ols_reference=False, **kwargs):
         # [FIX CV-RES] exact alpha -> 0 end of the CV path; Optimizer turns it on
         # for AUTO grids (ols_limit), direct callers opt in.
@@ -4900,9 +4900,13 @@ class GpuTwoLevelLassoCV(GpuLassoCV):
             # budget on that operator.
             pilot_tol = float(os.environ.get("PHEASY_ALASSO_PILOT_TOL", "1e-5"))
             pilot, pilot_info = _recorded_solve(
-                "ALASSO pilot", {"tol": pilot_tol}, self.max_iter, yt,
-                lambda: iterative_lstsq(op, yt, atol=pilot_tol, btol=pilot_tol, maxiter=self.max_iter,
-                                        **_saving(_fit_ckpt().claim())))
+                "ALASSO pilot", {"tol": pilot_tol, **({"alpha": self.init_alpha} if self.init_alpha > 0 else {})},
+                self.max_iter, yt,
+                lambda: (iterative_ridge(op, yt, self.init_alpha, atol=pilot_tol, btol=pilot_tol,
+                                         maxiter=self.max_iter, **_saving(_fit_ckpt().claim()))
+                         if self.init_alpha > 0 else
+                         iterative_lstsq(op, yt, atol=pilot_tol, btol=pilot_tol, maxiter=self.max_iter,
+                                         **_saving(_fit_ckpt().claim()))))
             # Keep the pilot certificate: if it did not converge the weights are
             # still usable, but nothing else in the fit would say so.
             self.pilot_info_ = dict(pilot_info) if isinstance(pilot_info, dict) else pilot_info

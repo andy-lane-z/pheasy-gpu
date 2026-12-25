@@ -2025,6 +2025,17 @@ def _lasso_backend(A):
     return "iterative" if how == "fista" else "dense"
 
 
+def _rank_cutoff(shape):
+    """Singular values below this fraction of the largest one count as zero.
+
+    max(m, n) * eps as in numpy, LAPACK's own advice and the GPU solver.  scipy's
+    default, eps alone, keeps singular values that are only rounding: the three sums of the
+    forces of a configuration are zero, and with fewer equations than unknowns those three
+    directions made the constants a million times too large.
+    """
+    return max(shape) * float(np.finfo(np.float64).eps)
+
+
 def _solve_lstsq(A, y, driver="gelsd"):
     """Ordinary least squares: QR or SVD for dense/small (core/dense_ls.py),
     LSQR for sparse/huge."""
@@ -2045,10 +2056,11 @@ def _solve_lstsq(A, y, driver="gelsd"):
         if coef is not None:
             return coef
     A64 = _to_dense_f64(A)
+    cond = _rank_cutoff(A64.shape)
     try:
-        coef, *_ = spla.lstsq(A64, y64, cond=None, lapack_driver=driver)
+        coef, *_ = spla.lstsq(A64, y64, cond=cond, lapack_driver=driver)
     except Exception:
-        coef, *_ = spla.lstsq(A64, y64, cond=None, lapack_driver="gelsd")
+        coef, *_ = spla.lstsq(A64, y64, cond=cond, lapack_driver="gelsd")
     return np.asarray(coef, dtype=np.float64)
 
 
@@ -2060,7 +2072,7 @@ def _gelsd_owned_copy(A, y64):
     TWO float64 copies next to the caller's float32 block, 20 m k bytes in every
     large RFE round and in the final refit.  This path makes the one copy in
     LAPACK's layout and lets gelsd consume it (12 m k with the float32 block).
-    Same driver and cond as spla.lstsq.
+    Same driver and cutoff as the spla.lstsq call in _solve_lstsq.
 
     None (caller falls back to spla.lstsq): below PHEASY_LSTSQ_INPLACE_MIN_BYTES
     (default 2e8), when the float64 view would alias the caller's own array,
@@ -2089,14 +2101,14 @@ def _gelsd_owned_copy(A, y64):
 
 
 def _gelsd_fortran_inplace(A64, rhs):
-    """argmin ||A64 x - rhs|| by gelsd (spla.lstsq's driver and cond), consuming
+    """argmin ||A64 x - rhs|| by gelsd (spla.lstsq's driver), consuming
     the float64 Fortran array A64.  None on a LAPACK error or a non-finite x."""
     from scipy.linalg import lapack as _lapack
     m, n = A64.shape
     b = np.zeros((max(m, n), 1), dtype=np.float64, order="F")
     b[:m, 0] = rhs
     gelsd, gelsd_lwork = _lapack.get_lapack_funcs(("gelsd", "gelsd_lwork"), (A64, b))
-    cond = float(np.finfo(np.float64).eps)
+    cond = _rank_cutoff((m, n))
     work, iwork, info = gelsd_lwork(m, n, 1, cond)
     if info != 0:
         return None
@@ -2223,7 +2235,7 @@ def _tsqr_qless(A, y, block_rows=40000, diag_floor=1e-12):
         # square, so the diag-based rank criterion is meaningless and
         # solve_triangular would raise. min-norm lstsq == gelsd on the
         # original A (e.g. c3=7.0 with a small NDATA, or small block_rows).
-        coef = spla.lstsq(R, z, check_finite=False)[0]
+        coef = spla.lstsq(R, z, cond=_rank_cutoff(R.shape), check_finite=False)[0]
     else:
         coef = spla.solve_triangular(R, z, lower=False, check_finite=False)
     return np.asarray(coef, dtype=np.float64), True, cond
@@ -2288,7 +2300,7 @@ def _solve_qr(A, y, block_rows=None, diag_floor=1e-12):
         # least-squares solution of R x = Q^T y equals gelsd on the original
         # A, which is what the other solvers return for the underdetermined
         # case (e.g. c3=7.0 with a small NDATA).
-        coef = spla.lstsq(R, Q.T @ y64, check_finite=False)[0]
+        coef = spla.lstsq(R, Q.T @ y64, cond=_rank_cutoff(R.shape), check_finite=False)[0]
     return np.asarray(coef, dtype=np.float64)
 
 
@@ -3445,7 +3457,7 @@ def _ridge_normal_f64(A, y64, alpha, block_rows=20000):
         return spla.cho_solve(_sb.cho_factor(G, check_finite=False), b,
                               check_finite=False)
     except np.linalg.LinAlgError:
-        return spla.lstsq(G, b, cond=None, lapack_driver="gelsd")[0]
+        return spla.lstsq(G, b, cond=_rank_cutoff(G.shape), lapack_driver="gelsd")[0]
 
 
 
@@ -4959,11 +4971,11 @@ class _LassoCVModel:
 class _AdaptiveLassoCV(_LassoCVModel):
     """Adaptive LASSO (Zou 2006).
 
-    Stage 1: ridge initial estimate beta0.
+    Stage 1: least-squares estimate beta0, as in the resident GPU backend (ridge if init_alpha > 0).
     Stage 2: weights w_j = 1/(|beta0_j| + eps)^gamma, then column-scaled LASSO.
     """
 
-    def __init__(self, *args, gamma=1.0, init_alpha=1e-3, eps=1e-8,
+    def __init__(self, *args, gamma=1.0, init_alpha=0.0, eps=1e-8,
                  nalpha=None, decades=4.0, alpha_auto=True, **kwargs):
         super().__init__(*args, **kwargs)
         self.gamma = float(gamma)
@@ -4985,12 +4997,16 @@ class _AdaptiveLassoCV(_LassoCVModel):
         return _recorded_ridge("ALASSO pilot", A, y, self.init_alpha)["x"]
 
     def fit(self, A, y, sample_weight=None):
-        if _resident_lasso_requested():
-            raise NotImplementedError("Resident GPU ALASSO is dispatched by Optimizer for TwoLevelSM input")
         if sample_weight is not None:
             raise NotImplementedError("ALASSO sample weights are not supported end-to-end: the adaptive pilot is unweighted")
         n_samples = A.shape[0]
         free = _as_free_mask(self.unpenalized, A.shape[1])
+        # [HARM_DENSE] the dense sklearn branch below column-scales A by 1/w,
+        # which is a division by zero on the free block; _backend() moves an
+        # unpenalized fit onto the weighted FISTA instead.
+        backend = self._backend(A, free)
+        if backend == "gpu_resident":
+            raise NotImplementedError("Resident GPU ALASSO is dispatched by Optimizer for TwoLevelSM input")
         beta0 = self._initial_estimate(A, y)
         self._weights = 1.0 / (np.abs(beta0) + self.eps) ** self.gamma
         # [HARM_DENSE] exact zero weight on the free block: those columns are
@@ -4998,7 +5014,7 @@ class _AdaptiveLassoCV(_LassoCVModel):
         self._weights = _free_penalty_weights(free, self._weights)
         _pen = np.ones(A.shape[1], dtype=bool) if free is None else ~free
         # [FIX] eps-floor fraction: the fraction of pilot coefficients at/below
-        # eps. Underdetermined ridge pilots can either FLATTEN (weights ~uniform)
+        # eps. Underdetermined pilots can either FLATTEN (weights ~uniform)
         # or SATURATE at the 1/eps ceiling -- two opposite failure modes that a
         # single weight-dispersion number cannot separate. 0.0 = flattened,
         # ~1.0 = most weights pinned at the 1/eps ceiling.
@@ -5160,10 +5176,6 @@ class _AdaptiveLassoCV(_LassoCVModel):
                   "path, PHEASY_ALASSO_WEIGHTED_GRID=0)."
                   % (float(self.alphas.min()), float(self.alphas.max())), flush=True)
 
-        # [HARM_DENSE] the dense sklearn branch below column-scales A by 1/w,
-        # which is a division by zero on the free block; _backend() moves an
-        # unpenalized fit onto the weighted FISTA instead.
-        backend = self._backend(A, free)
         if backend == "iterative":
             # [FIX P26] penalized form: pass per-coordinate weights w_j and
             # fit on the ORIGINAL columns (no column-scaling), so the FISTA
@@ -9212,6 +9224,19 @@ class Optimizer(object):
                   "PHEASY_OLS_JACOBI (default on for matrix-free input)."
                   % (method, method), flush=True)
 
+        adaptive_kw = dict(gamma=float(os.environ.get("PHEASY_ALASSO_GAMMA", "1.0")),
+                           init_alpha=float(os.environ.get("PHEASY_ALASSO_RIDGE_ALPHA", "0")),
+                           eps=float(os.environ.get("PHEASY_ALASSO_EPS", "1e-8")),
+                           nalpha=self._nalpha, decades=self._decades,
+                           alpha_auto=self._alpha_auto and not self._alpha_user_supplied)
+
+        def lasso_model():
+            """LASSO or adaptive LASSO outside the resident GPU backend."""
+            kind, more = (_AdaptiveLassoCV, adaptive_kw) if method == "ALASSO" else (_LassoCVModel, {})
+            return kind(self._alpha, self._cv, self._tol, self._max_iter, self._rand_seed,
+                        _lasso_n_jobs(A), fit_intercept=self._fit_intercept, group_size=self._group_size,
+                        unpenalized=free, ols_reference=self._ols_limit, **more)
+
         if method == "OLS":
             coef, n_iter = self._fit_ols(A, F64)
             self._model = _OLSModel(coef, n_iter=n_iter)
@@ -9221,12 +9246,7 @@ class Optimizer(object):
                     self._alpha, self._cv, self._tol, self._max_iter, self._rand_seed,
                     group_size=self._group_size, standardize=self._standardize,
                     adaptive=(method == "ALASSO"),
-                    gamma=float(os.environ.get("PHEASY_ALASSO_GAMMA", "1.0")),
-                    init_alpha=float(os.environ.get("PHEASY_ALASSO_RIDGE_ALPHA", "1e-3")),
-                    eps=float(os.environ.get("PHEASY_ALASSO_EPS", "1e-8")),
-                    nalpha=self._nalpha, decades=self._decades,
-                    alpha_auto=self._alpha_auto and not self._alpha_user_supplied,
-                    unpenalized=free, ols_reference=self._ols_limit)
+                    unpenalized=free, ols_reference=self._ols_limit, **adaptive_kw)
                 self._model.fit(A, F64, sample_weight=weights,
                                 retain_operator=self._debias_enabled())
                 coef = self._model.coef_
@@ -9246,33 +9266,11 @@ class Optimizer(object):
                 print("[optimizer] resident %s backend does not fit this device "
                       "set (%s); falling back to the iterative FISTA backend"
                       % (method, _e), flush=True)
-                self._model = _LassoCVModel(
-                    self._alpha, self._cv, self._tol, self._max_iter, self._rand_seed,
-                    _lasso_n_jobs(A),
-                    fit_intercept=self._fit_intercept, group_size=self._group_size,
-                    unpenalized=free, ols_reference=self._ols_limit)
+                self._model = lasso_model()
                 self._model.fit(A_fit, F64, sample_weight=weights)
                 coef = self._model.coef_
-        elif method == "LASSO":
-            self._model = _LassoCVModel(
-                self._alpha, self._cv, self._tol, self._max_iter, self._rand_seed,
-                _lasso_n_jobs(A),
-                fit_intercept=self._fit_intercept, group_size=self._group_size,
-                unpenalized=free, ols_reference=self._ols_limit)
-            self._model.fit(A_fit, F64, sample_weight=weights)
-            coef = self._model.coef_
-        elif method == "ALASSO":
-            self._model = _AdaptiveLassoCV(
-                self._alpha, self._cv, self._tol, self._max_iter, self._rand_seed,
-                _lasso_n_jobs(A),
-                fit_intercept=self._fit_intercept, group_size=self._group_size,
-                gamma=float(os.environ.get("PHEASY_ALASSO_GAMMA", "1.0")),
-                init_alpha=float(os.environ.get("PHEASY_ALASSO_RIDGE_ALPHA", "1e-3")),
-                eps=float(os.environ.get("PHEASY_ALASSO_EPS", "1e-8")),
-                nalpha=self._nalpha,
-                decades=self._decades,
-                alpha_auto=self._alpha_auto and not self._alpha_user_supplied,
-                unpenalized=free, ols_reference=self._ols_limit)
+        elif method in ("LASSO", "ALASSO"):
+            self._model = lasso_model()
             self._model.fit(A_fit, F64, sample_weight=weights)
             coef = self._model.coef_
         elif method == "ARDR":
@@ -10127,13 +10125,13 @@ class Optimizer(object):
     def _debias_enabled(self):
         """Least-squares refit on the selected columns: LASSO yes, ALASSO no.
 
-        The penalty is chosen for the error of the shrunken coefficients.  LASSO needs
-        the refit because it shrinks every coefficient by the same amount.  The adaptive
-        weights hardly shrink the large ones, so there is little to correct, while the
-        refit fits noise with every column that a penalty this small lets through, and
-        noise in FC3 lowers kappa (silicon, 8 configurations, known constants: kappa 10-12 %
-        low with the refit, 2-3 % without).  pheasy, hiPhive and ALAMODE (DEBIAS_OLS = 0)
-        do not refit either.  PHEASY_LASSO_DEBIAS=1/0 decides for both methods.
+        LASSO shrinks every coefficient by the same amount: too small an FC3, too large a
+        kappa.  The refit removes that, also where the selected penalty is too large, but it
+        fits noise: forces are predicted less well and kappa comes out a little low.  The
+        adaptive weights hardly shrink the large coefficients, so there is little to correct.
+        Numbers for silicon with known constants: README, "How coefficients are removed".
+        pheasy, hiPhive and ALAMODE (DEBIAS_OLS = 0) do not refit.  PHEASY_LASSO_DEBIAS=1/0
+        decides for both methods.
         """
         v = os.environ.get("PHEASY_LASSO_DEBIAS", "").strip().lower()
         return v in ("1", "true", "yes") if v else str(self._method).upper() != "ALASSO"

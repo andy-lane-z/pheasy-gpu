@@ -604,7 +604,7 @@ into both variables. No new remote deployment is implied by these examples.
 | OLS | QR of `[A y]` (LAPACK), `gelsd` SVD as fallback | the same with `torch.linalg.qr`, SVD as fallback |
 | RIDGE | grouped K-fold CV, one eigendecomposition per fold / operator LSMR | the same on the GPU; opt-in TwoLevel/operator augmented CGLS |
 | LASSO | `sklearn.LassoCV` (coordinate descent) | Gram-based FISTA (GPU by default) |
-| ALASSO | ridge pilot + `LassoCV` on scaled cols | ridge pilot + FISTA with per-column weights |
+| ALASSO | least-squares pilot + `LassoCV` on scaled cols | least-squares pilot + FISTA with per-column weights |
 | RFE | `scipy.linalg.lstsq` per subset | dense: per-fold Gram engine on the GPU, else QR per subset with SVD fallback; outer CV/orchestration remains CPU |
 | SM loading | `sm_prime @ NS` (sparse) on CPU | `torch.sparse.mm` on GPU (**holdout_eval only**) |
 | TwoLevelSM | two sparse matvecs on CPU | `PHEASY_GPU_SM=1`: matvec split across GPUs; opt-in resident OLS/Ridge/LASSO/ALASSO use CUDA CGLS/FISTA without densifying |
@@ -1670,7 +1670,8 @@ else; set these first to reproduce them:
 |---|---|---|
 | `PHEASY_CV_TOL` | `max(tol, 1e-3)` | GPU CV paths run at 1e-3, not the caller's `tol` (the CPU `_LassoCVIterative` path instead uses `tol` itself) |
 | `PHEASY_CV_MAX_ITER` | `min(max_iter, 400)` | resident two-level CV cap; the dense GPU `GpuLassoCV` uses `min(max_iter, 800)` and the CPU iterative path uses `max_iter` uncapped — the three backends do NOT share a CV budget, so a cross-backend alpha* comparison must set the env vars explicitly |
-| `PHEASY_LASSO_DEBIAS` | `1` | `results["coef"]` is the OLS refit on the support, not the raw FISTA/CD solution |
+| `PHEASY_LASSO_DEBIAS` | LASSO `1`, ALASSO `0` | with `1`, `results["coef"]` is the OLS refit on the support, not the raw FISTA/CD solution |
+| `PHEASY_ALASSO_RIDGE_ALPHA` | `0` | ridge of the first estimate behind the ALASSO weights, on the scaled columns (1e-3 on the CPU and the dense GPU path until 25 December 2026; the resident path ignored it) |
 
 Run a small case twice and diff:
 

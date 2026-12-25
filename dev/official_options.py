@@ -11,9 +11,9 @@ case, the numbers of free constants, both force errors, the relative differences
 relative difference of the numbers in every other file of force constants.  A case fails above 1e-9 (1e-7 for LASSO).
 
 Not compared, because official pheasy (commit 555e64a) stops with an error: --is_magnetic, --exclude with one file per
-configuration, --do_rasr PP with --nac.  Different on purpose or not implemented here: with --nac -3 official pheasy
+configuration, --do_rasr PP with --nac.  Different on purpose: with --nac -3 official pheasy
 writes the short-range second-order constants to FORCE_CONSTANTS and fc2.hdf5 and this program the total ones
-(espresso.fc is the same), and --rasr with --nac 3 lacks the dipole moments here.
+(espresso.fc is the same).
 """
 import argparse
 import csv
@@ -48,6 +48,7 @@ CELLS = {
                  cell=4.17 * np.array([[.5, 1, .5], [.5, .5, 1], [1, .5, .5]]), pbc=True)}
 BORN = "5.35 0 0\n0 5.35 0\n0 0 5.80\n" + "".join("%g 0 0\n0 %g 0\n0 0 %g\n" % (z, z, 1.026 * z)
                                                   for z in (2.67, 2.67, -2.67, -2.67))
+BORN_P1 = "5.1 .2 0\n.2 5.5 .1\n0 .1 6.0\n" + "2.5 .3 0\n-.1 2.8 .2\n.1 0 3.0\n" + "-2.5 -.3 0\n.1 -2.8 -.2\n-.1 0 -3.0\n"
 MOS2, GAN, NACL = "--dim 6 6 1 --symprec 1e-3", "--dim 3 3 2", "--dim 3 3 3 --pcell NaCl.in --qe"
 LASSO = "-l LASSO --cv 4 --nalpha 1 --tol 1e-12 --max_iter 200000 --alpha_min %d --alpha_max %d"
 CASES = {   # name: crystal or example, configurations, options of all stages, options of the fit
@@ -67,6 +68,13 @@ CASES = {   # name: crystal or example, configurations, options of all stages, o
     "order 2, NiO": ("NiO", 6, "--dim 2 2 2 -w 2", ""),
     "nac 3, q2r": ("GaN", 6, GAN + " -w 2", "--nac 3 --q2r"),
     "nac -3, q2r": ("GaN", 6, GAN + " -w 2", "--nac -3 --q2r"),
+    "nac 3, rasr BH": ("GaN", 6, GAN + " -w 2 --rasr BH --nac 3", ""),
+    "nac 3, rasr H": ("GaN", 6, GAN + " -w 2 --rasr H --nac 3", ""),
+    "nac 3, rasr BHH, order 3": ("GaN", 20, GAN + " -w 3 --c3 4.2 --rasr BHH --nac 3", "--q2r"),
+    "nac 3, rasr BHH, c2": ("GaN", 6, GAN + " -w 2 --c2 5.0 --rasr BHH --nac 3", ""),
+    "nac -3, rasr BHH": ("GaN", 6, GAN + " -w 2 --rasr BHH --nac -3", "--q2r"),
+    "P1, nac 3, rasr BHH": ("GaN-P1", 12, "--dim 2 2 2 -w 2 --rasr BHH --nac 3", ""),
+    "P1, nac -3, rasr BHH": ("GaN-P1", 12, "--dim 2 2 2 -w 2 --rasr BHH --nac -3", "--q2r"),
     "NaCl, 1 frame": ("NaCl-QE", 1, NACL + " --disp_file", "--nac -3 --q2r"),
     "NaCl, 5 frames": ("NaCl-QE", 5, NACL + " --disp_file", "--nac -3 --q2r"),
     "NaCl, q2r_xml": ("NaCl-QE", 5, NACL + " --disp_file", "--nac 3 --q2r_xml"),
@@ -102,7 +110,7 @@ def prepare(run, source, examples):
     run.mkdir(parents=True)
     if source in CELLS:
         write(run / "POSCAR", CELLS[source], format="vasp", direct=True)
-        (run / "born.fmt").write_text(BORN)
+        (run / "born.fmt").write_text(BORN_P1 if source == "GaN-P1" else BORN)
         return
     src = examples / source
     for f in list(src.glob("*.in")) + [src / "header.pw"] + list(src.glob("born.fmt")) + list((src / "reference").glob("DISP.*")):
@@ -159,8 +167,10 @@ def main():
     a = ap.parse_args()
     out = a.out.resolve()
     out.mkdir(parents=True)
+    # the forces of the pair potential do not obey the rotational conditions of a polar crystal, and this program
+    # refuses to write constants of such a fit; here only the two solutions are compared
     # one thread each; the selection as in official pheasy: every column penalized, no second fit of the survivors
-    env = dict(os.environ, PHEASY_USE_GPU="0", PHEASY_HARM_DENSE="0", PHEASY_LASSO_DEBIAS="0",
+    env = dict(os.environ, PHEASY_USE_GPU="0", PHEASY_HARM_DENSE="0", PHEASY_LASSO_DEBIAS="0", PHEASY_ALLOW_UNALIGNED_FIT="1",
                **{k: "1" for k in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUMBA_NUM_THREADS")})
 
     def one(name):
@@ -171,7 +181,7 @@ def main():
             res[p] = run_program(p, shlex.split(cmd), run, case, env) + (run,)
         (fo, ro, eo, off), (fw, rw, ew, own) = res["official"], res["ours"]
         row, worst = [name, case[2] + " " + case[3], fo, fw, ro, rw], 0.0
-        short = "--nac -3" in case[3]                       # total here, short-range there
+        short = "--nac -3" in case[2] + case[3]                       # total here, short-range there
         for k in (2, 3, 4):
             f = "fc%d.hdf5" % k
             both = (off / f).exists() and (own / f).exists() and not (short and k == 2)

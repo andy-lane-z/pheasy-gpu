@@ -161,5 +161,42 @@ class ExactLeastSquaresTests(unittest.TestCase):
                 opt._make_cv_splits(self.A.shape[0], 4, 0, 40)))
 
 
+class FewerEquationsThanUnknowns(unittest.TestCase):
+    """The forces of a configuration add up to zero, so three of its equations are redundant up to
+    rounding.  Inverting those three singular values made the constants a million times too large."""
+
+    def setUp(self):
+        r = np.random.default_rng(3)
+        A = r.standard_normal((3, 16, 3, 200))              # configurations, atoms, axes, constants
+        A -= A.mean(axis=1, keepdims=True)
+        self.A = A.reshape(-1, 200)                         # 144 equations, 135 independent
+        self.y = self.A @ r.standard_normal(200) + 1e-3 * r.standard_normal(144)
+        self.want = np.linalg.lstsq(self.A, self.y, rcond=1e-10)[0]
+
+    def check(self, x, want=None):
+        np.testing.assert_allclose(x, self.want if want is None else want, atol=1e-5)
+
+    def test_solvers(self):
+        with patch.dict(os.environ, {"PHEASY_USE_GPU": "0", "PHEASY_GPU_MODE": "cpu"}):
+            self.check(opt._solve_lstsq(self.A, self.y))
+            self.check(opt._solve_lstsq(self.A, self.y, driver="gelsy"))
+            self.check(opt._solve_qr(self.A, self.y))
+            self.check(opt._ridge_solve(self.A, self.y, 0.0))
+            with patch.dict(os.environ, {"PHEASY_LSTSQ_INPLACE_MIN_BYTES": "0"}):
+                self.check(opt._solve_lstsq(sp.csr_matrix(self.A), self.y))
+
+    def test_fits(self):
+        # the two-level solver scales the columns first: smallest norm of the scaled constants
+        size = np.linalg.norm(self.A, axis=0)
+        scaled = np.linalg.lstsq(self.A / size, self.y, rcond=1e-10)[0] / size
+        two = opt.TwoLevelSM(sp.csr_matrix(self.A), sp.eye(200, format="csr"))
+        for A, want in ((self.A, self.want), (sp.csr_matrix(self.A), self.want), (two, scaled)):
+            with patch.dict(os.environ, {"PHEASY_USE_GPU": "0", "PHEASY_GPU_MODE": "cpu"}), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                fit = opt.Optimizer("OLS")
+                fit.fit(A, self.y)
+            self.check(fit.results["coef"], want)
+
+
 if __name__ == "__main__":
     unittest.main()

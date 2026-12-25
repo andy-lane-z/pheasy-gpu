@@ -178,6 +178,27 @@ Main text about 2,800 words, Computational Methods 340, abstract 146 (limit 150)
 
 What still differs, and why, is in the README, "Same results as pheasy".
 
+## Tenth pass: the choices that differ from pheasy, tested against the literature (25 December 2026)
+
+* **Rotational conditions of polar crystals are now those of pheasy.** With `--rasr` and `--nac 3` the conditions
+  include the moments of the dipole-dipole part (Lin, Poncé, Marzari, npj Comput. Mater. 2022, 8, 236). Seven more
+  combinations of options agree with pheasy, 31 in all.
+* **ALASSO starts from least squares** instead of a ridge fit, as in Zou's method, ALAMODE and the pheasy paper; the
+  resident GPU path did so already. On silicon with 2 to 8 configurations the force error is up to 17 % lower and never
+  more than 1 % higher; κ is the same within the noise. Repeating the weights, as the code of pheasy and hiPhive do, or
+  computing them again in every fold improved neither the forces nor κ and is not used.
+* **LASSO keeps its refit, but the refit is not better in general.** With it the forces are predicted less well, and κ comes
+  out a little low instead of too high: closer to a dense set of known constants, further from a sparse one (Fig 2e
+  text, README). `PHEASY_LASSO_DEBIAS=0` gives the LASSO of pheasy, hiPhive and ALAMODE.
+* **Fewer equations than unknowns.** The dense CPU solver kept singular values that are only rounding: silicon with one
+  configuration gave constants a million times too large. It now has the cutoff of the GPU solver. Full-rank fits are
+  unchanged.
+* **ALASSO on a card without enough memory** fell back to plain LASSO without saying so. It now falls back to ALASSO.
+* **Fig 2e and its text.** The ALASSO row is new. The κ of known constants came from one draw of the noise, which happened to
+  be a low one; it is now the mean of ten draws (`selection_known.csv`). The text also gives what pheasy's LASSO does at
+  its default tolerance.
+* ALASSO values made before this change (MoS2, Fig 3) need the rerun R13 in any case.
+
 ## Corrections
 
 1. **pheasy-gpu extends pheasy's methods; it does not keep them.** The pheasy

@@ -11,7 +11,7 @@
 #  │  OLS            普通最小二乘。稠密→SVD(gelsd)，稀疏→LSQR，两级→LSMR │
 #  │                 (按内存自动分发)。无正则化，基准方法。              │
 #  │  LASSO          L1 正则 + 交叉验证选 alpha，默认去偏 (relaxed)。    │
-#  │  ALASSO         自适应 LASSO (Zou 2006)：初始岭估计 → 自适应权重 →  │
+#  │  ALASSO         自适应 LASSO (Zou 2006)：最小二乘初值 → 自适应权重 →│
 #  │                 LASSO。比 LASSO 更少收缩偏差。                     │
 #  │  RFE-OLS        递归特征消除 (OLS 子模型)：scale-invariant 重要性， │
 #  │                 特征数按分组 CV + 1-SE 选。                        │

@@ -551,6 +551,9 @@ class GpuEmulationTests(HarmDenseBase):
                                        unpenalized=self.free)
             m3.fit(opt.TwoLevelSM(prime, ns), self.y)
         self.assertTrue(np.all(m3.penalty_weights_[self.free] == 0.0))
+        # and least squares behind the others, as in the CPU backends
+        x = np.linalg.lstsq(self.A, self.y, rcond=None)[0][~self.free]
+        np.testing.assert_allclose(m3.penalty_weights_[~self.free], 1 / (np.abs(x) + 1e-8), rtol=1e-6)
         self.assertTrue(np.all(np.isfinite(m3.alphas_)))
         self.assertLess(np.log10(np.max(m3.alphas_) / np.min(m3.alphas_)), 12.0)
         self.assert_free_kept(m3.coef_)
