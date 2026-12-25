@@ -9,9 +9,13 @@ __all__ = [
     "kron_product_sparse",
     "rref_dense",
     "null_space_dense",
+    "eliminate_rows",
     "block_diag_sparse",
     "get_permutation_matrix",
     "get_permutation_tensor",
+    "permutation_places",
+    "permutation_rows",
+    "rotation_power",
     "get_rotation_cartesian",
     "get_exclude_set",
     "generate_uniform_grid",
@@ -24,7 +28,7 @@ from copy import deepcopy
 from collections import deque
 
 import numpy as np
-from scipy.sparse import coo_matrix, issparse, kron
+from scipy.sparse import coo_matrix, csc_matrix, issparse
 import os as _os_smd  # [PATCH sm-dtype]
 import numpy as _np_smd  # [PATCH sm-dtype]
 
@@ -96,11 +100,8 @@ def kron_product_sparse(mat, times=2):
         The resulting Kronecker product in COO sparse form.
 
     """
-    result = kron(mat, mat)
-    for n in range(times - 2):
-        result = kron(result, mat)
-
-    return result.tocoo()
+    rows, cols, vals = rotation_power(mat, times)
+    return coo_matrix((vals, (rows, cols)), shape=(3 ** times, 3 ** times))
 
 
 def block_diag_sparse(mats, order, format=None, dtype=None):
@@ -248,6 +249,39 @@ def get_permutation_tensor(index_orginal, index_permuted):
         return np.einsum(Rmat, input)
 
 
+def permutation_places(index_original, index_permuted):
+    """Place of every atom of a cluster in the permuted cluster."""
+    left = list(index_permuted)
+    places = []
+    for idx in index_original:
+        j = left.index(idx)
+        left[j] = -1
+        places.append(j)
+    return tuple(places)
+
+
+def permutation_rows(places):
+    """Rows picked by the permutation tensor P of these places: (P @ G)[k] == G[permutation_rows(places)[k]].
+
+    P is get_permutation_tensor(original, permuted) as a (3^n, 3^n) matrix.
+    """
+    order = len(places)
+    return np.arange(3 ** order).reshape((3,) * order).transpose(np.argsort(places)).ravel()
+
+
+def rotation_power(mat, order):
+    """Kronecker power of a (3, 3) rotation matrix: rows, columns and values of its nonzero entries."""
+    mat = np.where(np.abs(mat) < 1e-12, 0.0, mat)
+    r1, c1 = np.nonzero(mat)
+    v1 = mat[r1, c1]
+    rows, cols, vals = r1, c1, v1
+    for _ in range(order - 1):
+        rows = (3 * rows[:, None] + r1).ravel()
+        cols = (3 * cols[:, None] + c1).ravel()
+        vals = (vals[:, None] * v1).ravel()
+    return rows, cols, vals
+
+
 def get_rotation_cartesian(rotmat, cell, eps=1e-4):
     """Convert rotation matrix from crystal to Cartesian coordinate.
 
@@ -359,6 +393,28 @@ def rref_dense(mat, eps=1e-4):
     return (mat, pivots)
 
 
+def _null_space_qr(mat, eps):
+    """Sparse null space of a large matrix from a QR decomposition with column pivoting."""
+    from scipy.linalg import qr, solve_triangular
+
+    r, piv = qr(mat, mode="r", pivoting=True, check_finite=False)
+    diag = np.abs(np.diagonal(r))
+    # at least eps itself, as in the elimination: a constraint that already holds
+    # leaves a matrix of rounding errors, whose largest entry is no scale
+    rank = int(np.sum(diag > max(float(diag[0]), 1.0) * eps)) if diag.size else 0
+    n = mat.shape[1]
+    if rank == n:
+        return np.array([])
+    free = np.argsort(piv[rank:])                   # ascending columns, as in the elimination
+    null_space = np.zeros((n, n - rank))
+    null_space[piv[rank:][free], np.arange(n - rank)] = 1.0
+    if rank:
+        dep = -solve_triangular(r[:rank, :rank], r[:rank, rank:][:, free], check_finite=False)
+        dep[np.abs(dep) < 1e-10] = 0.0              # rounding errors of exact zeros
+        null_space[piv[:rank]] = dep
+    return null_space
+
+
 def null_space_dense(mat, eps=1e-4):
     """Calculate the null space of the input matrix.
 
@@ -376,33 +432,21 @@ def null_space_dense(mat, eps=1e-4):
 
     Notes
     -----
-    For large matrices (max dimension > PHEASY_SVD_THRESHOLD, default 500),
-    scipy SVD (BLAS-parallel, much faster) is used instead of RREF.
-    Set environment variable PHEASY_SVD_THRESHOLD=0 to always use RREF.
-    Set environment variable PHEASY_SVD_THRESHOLD=N to change the threshold.
+    For large matrices (max dimension > PHEASY_SVD_THRESHOLD, default 500: clusters of the
+    sixth order) the elimination below is too slow and a column-pivoted QR decomposition (LAPACK)
+    takes its place.  Both write the dependent components in terms of the free ones, so the basis
+    stays sparse; the singular vectors used before 2026-12-25 are a dense basis, which made the null
+    space of the sixth order several hundred times larger.  PHEASY_SVD_THRESHOLD=0: always eliminate.
     """
     import os
     if mat.ndim == 2 and mat.size and np.abs(mat).max() <= 1e-3 * eps:
         # the constraint holds already (rounding errors only): nothing to remove
         return np.eye(mat.shape[1])
     _threshold = int(os.environ.get("PHEASY_SVD_THRESHOLD", "500"))
-    _use_svd = (_threshold > 0) and (max(mat.shape) > _threshold)
+    _large = (_threshold > 0) and (max(mat.shape) > _threshold)
 
-    if _use_svd:
-        # scipy uses full_matrices=True internally, triggering LAPACK 32-bit
-        # overflow when max(m,n) > 46340. numpy gesdd has no such limit.
-        # For tall matrix (m>n): full_matrices=False gives same Vh, saves memory.
-        # For wide/square matrix (m<=n): full_matrices=True needed for complete Vh.
-        m, n = mat.shape
-        _, s, vh = np.linalg.svd(mat, full_matrices=(m <= n))
-        # at least eps itself, as in the RREF branch: a constraint that already holds
-        # leaves a matrix of rounding errors, whose largest singular value is no scale
-        tol = max(float(s[0]), 1.0) * eps if len(s) > 0 else eps
-        num = int(np.sum(s > tol))
-        ns = vh[num:, :].conj().T
-        if ns.shape[1] == 0:
-            return np.array([])
-        return ns
+    if _large:
+        return _null_space_qr(mat, eps)
 
     # 原始 RREF 实现（小矩阵使用，行为与原代码完全相同）
     rref, pivots = rref_dense(mat, eps)
@@ -424,6 +468,61 @@ def null_space_dense(mat, eps=1e-4):
 
     return null_space
 
+
+
+def eliminate_rows(prod, ns, eps, thr=0.0):
+    """Eliminate the constraint rows of one block from the null space, all with one product.
+
+    prod = C @ ns (sparse, one row per constraint).  Row by row the free constant with the largest coefficient is
+    expressed by the others and leaves the basis; a row whose coefficients are all below eps holds already.  The rows
+    are worked off on the small matrix prod itself, which also collects what every eliminated constant is replaced by,
+    and ns, with millions of entries at the sixth order, is multiplied once per block instead of once per row.  The
+    pivots, and so the basis, are those of the row-by-row elimination.
+
+    Returns the new null space (CSC) and the number of eliminated rows.
+    """
+    prod = prod.tocsc()
+    cols = np.flatnonzero(np.diff(prod.indptr))             # the other constants take no part
+    nrow = prod.shape[0]
+    work = np.zeros((2 * nrow, cols.size))                  # rows still to do, then the replacements
+    work[:nrow] = prod[:, cols].toarray()
+    left = np.ones(cols.size, dtype=bool)
+    pivots, rows = [], []
+    for r in range(nrow):
+        b = np.where(left, work[r], 0.0)
+        if not left.any():
+            break
+        p = int(np.argmax(np.abs(b)))
+        if abs(b[p]) < eps:
+            continue
+        left[p] = False
+        coef = -b / b[p]
+        coef[p] = 0.0
+        touched = np.flatnonzero(work[:, p])
+        touched = touched[touched > r]
+        nz = np.flatnonzero(coef)
+        if nz.size * 2 < cols.size:
+            work[np.ix_(touched, nz)] += np.outer(work[touched, p], coef[nz])
+        else:
+            work[touched] += np.outer(work[touched, p], coef)
+        work[touched, p] = 0.0
+        work[nrow + r] = coef
+        pivots.append(p)
+        rows.append(nrow + r)
+    if not pivots:
+        return ns, 0
+    keep = np.ones(ns.shape[1], dtype=bool)
+    keep[cols[pivots]] = False
+    keep = np.flatnonzero(keep)
+    place = np.searchsorted(keep, cols[left])
+    repl = coo_matrix(work[rows][:, left])
+    repl = csc_matrix((repl.data, (repl.row, place[repl.col])), shape=(len(pivots), keep.size))
+    ns = ns.tocsc()
+    new = (ns[:, keep] + ns[:, cols[pivots]] @ repl).tocsc()
+    if thr > 0:
+        new.data[np.abs(new.data) < thr] = 0.0
+    new.eliminate_zeros()
+    return new, len(pivots)
 
 
 # ---------------------------------------------------------------------------

@@ -36,6 +36,7 @@ DisplacementSM.stored().  Settings:
 """
 import contextlib
 import copy
+import functools
 import os
 import shutil
 import threading
@@ -62,6 +63,34 @@ def requested():
 
 def save_requested():
     return _on("PHEASY_SM_SAVE", "1")
+
+
+def store_reduced(op, dtype):
+    """Whether to store SM' @ NS instead of SM'.
+
+    At the fifth and sixth order nearly every force depends on every constant: SM' is full,
+    with one column per constant before symmetry, and may exceed the memory while the free
+    constants are few.  PHEASY_SM_REDUCE_GB: SM' up to this size (default 2) is stored as it
+    is, "inf" always; a larger one is reduced if that takes less than half of its size.
+    """
+    limit = float(os.environ.get("PHEASY_SM_REDUCE_GB", "2")) * 1e9
+    item, rows = np.dtype(dtype).itemsize, op.shape[0]
+    if (item + 4) * rows * op.NS.shape[0] <= limit:
+        return False
+    full = (item + 4) * op.estimated_nnz()
+    return full > limit and 2 * item * rows * op.shape[1] < full
+
+
+def basis_id(NS):
+    """Fingerprint of a null space, independent of the sparse format."""
+    import hashlib
+    NS = sp.csr_matrix(NS, dtype=np.float64, copy=True)
+    NS.sum_duplicates()
+    NS.sort_indices()
+    h = hashlib.sha256(repr(NS.shape).encode())
+    for x, t in ((NS.indptr, np.int64), (NS.indices, np.int64), (NS.data, np.float64)):
+        h.update(np.ascontiguousarray(x, dtype=t).tobytes())
+    return h.hexdigest()
 
 
 def check_settings(settings):
@@ -153,6 +182,26 @@ def _used_columns(M):
     return cols, sp.csr_matrix((M.data, label[M.indices], M.indptr), shape=(M.shape[0], len(cols)))
 
 
+def _distinct_rows(NS):
+    """(group of every row, transposed matrix of the distinct rows).  Components of a cluster with
+    repeated atoms that differ by a permutation have the same row in the null space."""
+    NS = sp.csr_matrix(NS, copy=True)
+    NS.sum_duplicates()
+    NS.sort_indices()
+    rounded = np.round(NS.data, 9) + 0.0
+    group, seen, first = np.empty(NS.shape[0], dtype=np.int64), {}, []
+    for i, (a, b) in enumerate(zip(NS.indptr[:-1], NS.indptr[1:])):
+        key = NS.indices[a:b].tobytes(), rounded[a:b].tobytes()
+        if key not in seen:
+            seen[key] = len(first)
+            first.append(i)
+        group[i] = seen[key]
+    distinct = NS[first]
+    if NS.nnz and abs(distinct[group] - NS).max() > 1e-13 * abs(NS).max():      # equal to 9 digits only
+        return np.arange(NS.shape[0]), NS.T.tocsr()
+    return group, distinct.T.tocsr()
+
+
 class _OneBlasThread:
     """BLAS on one thread while atoms are spread over threads.
 
@@ -190,11 +239,14 @@ class _Tables:
     def __init__(self, cluster_space, natoms, threads):
         self.natoms = natoms
         self.terms, self.ncol = build_terms(cluster_space, natoms)
-        self.ET = [t.E.T.tocsr() for t in self.terms]
         self.offset = np.cumsum([0] + [len(t.perm) * t.q for t in self.terms])
         self.threads = threads
         self._blas, self._pool = _OneBlasThread(), None
         self._lock, self._pattern, self._columns = threading.Lock(), None, None
+
+    @functools.cached_property
+    def ET(self):
+        return [t.E.T.tocsr() for t in self.terms]
 
     def map(self, job, items):
         """[job(i) for i in items] on the threads of the operator, one pool for all users."""
@@ -306,7 +358,7 @@ class DisplacementSM(TwoLevelSM):
                 threads = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") \
                     else os.cpu_count()
         self.tables = _Tables(cluster_space, self.natoms, max(1, int(threads)))
-        self.terms, self.ET = self.tables.terms, self.tables.ET
+        self.terms = self.tables.terms
         ncol = self.tables.ncol
         NS = sp.identity(ncol, format="csr") if NS is None else sp.csr_matrix(NS, dtype=np.float64)
         if NS.shape[0] != ncol:
@@ -316,6 +368,10 @@ class DisplacementSM(TwoLevelSM):
         self.NS, self._NST, self._cache_T = NS, NS.T.tocsr(), True
         self._dt, self._gpu_mv = np.dtype(np.float64), None
         LinearOperator.__init__(self, self._dt, (3 * self.natoms * self.nconf, NS.shape[1]))
+
+    @property
+    def ET(self):
+        return self.tables.ET
 
     @property
     def SM_prime(self):
@@ -486,6 +542,52 @@ class DisplacementSM(TwoLevelSM):
             ends = np.cumsum(count)
         return make_csr((rows * self.nconf, self.NS.shape[0]), data, cols,
                         np.concatenate([[0], ends]).astype(np.int64))
+
+    def estimated_nnz(self, atoms=8):
+        """explicit_nnz() from a few atoms: enough to choose what to store."""
+        pick = np.unique(np.linspace(0, self.natoms - 1, min(atoms, self.natoms)).astype(int))
+        count = self.tables.map(lambda i: sum(np.count_nonzero(np.bincount(R.indices, minlength=1))
+                                              for R in self.tables.atom_rows(i)), pick)
+        return int(sum(count) / len(pick) * self.natoms * self.nconf)
+
+    def reduced(self, dtype=np.float64):
+        """SM' @ NS as an array (rows, free constants), atom by atom; SM' is never held."""
+        p = self.shape[1]
+        out = np.empty((self.nconf, self.natoms, 3, p), dtype=dtype)
+        U = self.U.reshape(3 * self.natoms, self.nconf)
+        group, basis = _distinct_rows(self.NS)
+        digits = [np.stack(np.unravel_index(np.arange(t.q), (3,) * (t.order - 1)), axis=1) for t in self.terms]
+
+        def job(i):
+            # u_j,x u_k,y and u_k,y u_j,x are one product: at sixth order few of them are distinct
+            place, factors, m = [], [], 0
+            for t, digit in zip(self.terms, digits):
+                f = np.sort((3 * t.rest[t.start[i]:t.start[i + 1], None] + digit).reshape(-1, t.order - 1), axis=1)
+                if len(U) ** f.shape[1] < 2 ** 63:                    # as one number: faster
+                    key = f[:, 0].copy()
+                    for k in range(1, f.shape[1]):
+                        key = key * len(U) + f[:, k]
+                    _, first, back = np.unique(key, return_index=True, return_inverse=True)
+                else:
+                    _, first, back = np.unique(f, axis=0, return_index=True, return_inverse=True)
+                place.append(m + back.ravel())
+                factors.append(f[first])
+                m += len(first)
+            place = np.concatenate(place)
+            rows = []
+            for R in self.tables.atom_rows(i):
+                R = R.tocoo()
+                rows.append(sp.csr_matrix((R.data, (group[R.col], place[R.row])), shape=(basis.shape[1], m)))
+            R, w = sp.vstack(rows, format="csr"), np.empty((m, self.nconf))
+            for f, at in zip(factors, np.cumsum([0] + [len(f) for f in factors])):
+                part = w[at:at + len(f)]
+                part[:] = U[f[:, 0]]
+                for k in range(1, f.shape[1]):
+                    part *= U[f[:, k]]
+            y = basis @ np.concatenate((R @ w).reshape(3, -1, self.nconf), axis=1)
+            out[:, i] = y.reshape(p, 3, self.nconf).transpose(2, 1, 0)
+        self.tables.map(job, range(self.natoms))
+        return out.reshape(-1, p)
 
     def save_npz(self, path, dtype=np.float64):
         """Write SM' as scipy.sparse.save_npz would, a few configurations at a time."""

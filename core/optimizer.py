@@ -1043,6 +1043,7 @@ class _FreeBlockReduction(object):
         # an upper bound is all FISTA needs; Lanczos above
         # PHEASY_LIPSCHITZ_LANCZOS_P instead of an O(p^3) eigvalsh per fold
         self.lipschitz = _top_eigval_upper(self.S)
+        self.blocks = _BlockSolver(self.S)
 
     def to_full(self, z):
         x_p = np.asarray(z, dtype=np.float64).ravel() / self.d
@@ -2705,11 +2706,182 @@ def _build_gram_matrix(A, y64, budget_gb=None, force_block=False):
     return G, b, "block"
 
 
+class _BlockSolver:
+    """Solves with diagonal blocks G[S, S].  A set inside the one factorized last keeps that factor.
+
+    The constants that left the factorized set are held at zero by one Lagrange multiplier each, which
+    costs a triangular solve instead of a factorization.  When four fifths of the constants are active
+    the whole of G is factorized, once for all penalties.
+    """
+
+    def __init__(self, G):
+        self.G, self.whole = G, None
+        self.start()
+
+    def start(self):
+        """Forget everything but the factor of G: a result must not depend on earlier penalties."""
+        self.set, self.held = None, 0
+        if self.whole is not None and len(self.whole):
+            self._use(np.arange(len(self.G)), self.whole)
+
+    def _use(self, idx, factor):
+        self.set, self.factor, self.held = idx, factor, 0
+        self.place, self.row = np.full(len(self.G), -1), np.full(idx.size, -1)
+        self.place[idx] = np.arange(idx.size)
+        self.U, self.UU = np.empty((0, idx.size)), np.empty((0, 0))
+
+    def _factorize(self, idx):
+        if self.whole is None and 5 * idx.size >= 4 * len(self.G):
+            try:
+                self.whole = _sb.cho_factor(self.G, lower=True, check_finite=False)[0]
+                pivots = np.diag(self.whole)
+                if pivots.min() < 1e-6 * pivots.max():
+                    self.whole = ()
+            except (np.linalg.LinAlgError, ValueError):
+                self.whole = ()
+            if len(self.whole):
+                return self.start()
+        self._use(idx, _sb.cho_factor(self.G[np.ix_(idx, idx)], lower=True, overwrite_a=True, check_finite=False)[0])
+
+    def _half(self, v, trans):
+        return spla.solve_triangular(self.factor, v, lower=True, trans=trans, check_finite=False)
+
+    def _left(self, idx):
+        """Positions of the factorized constants that are not in idx; None: a new factor is needed."""
+        if self.set is None or np.any(self.place[idx] < 0):
+            return None
+        outside = np.ones(self.set.size, bool)
+        outside[self.place[idx]] = False
+        left = np.flatnonzero(outside)
+        return left if left.size <= max(20, self.set.size // 4) else None
+
+    def _hold(self, left):
+        """Rows of L^-1 E for the constants held at zero, and their products."""
+        new = left[self.row[left] < 0]
+        if new.size:
+            unit = np.zeros((self.set.size, new.size))
+            unit[new, np.arange(new.size)] = 1.0
+            n, total = self.held, self.held + new.size
+            if total > len(self.U):
+                room = max(2 * total, 32)
+                U, UU = np.empty((room, self.set.size)), np.empty((room, room))
+                U[:n], UU[:n, :n] = self.U[:n], self.UU[:n, :n]
+                self.U, self.UU = U, UU
+            self.U[n:total] = self._half(unit, 0).T
+            self.UU[n:total, :total] = self.U[n:total] @ self.U[:total].T
+            self.UU[:n, n:total] = self.UU[n:total, :n].T
+            self.row[new], self.held = np.arange(n, total), total
+        return self.row[left]
+
+    def solve(self, idx, rhs, own=False):
+        """G[idx, idx]^-1 rhs; `own`: with the factor of exactly this block."""
+        left = None if own else self._left(idx)
+        if left is None:
+            if own:
+                self._use(idx, _sb.cho_factor(self.G[np.ix_(idx, idx)], lower=True, overwrite_a=True, check_finite=False)[0])
+            else:
+                self._factorize(idx)
+            left = np.setdiff1d(np.arange(self.set.size), self.place[idx], assume_unique=True)
+        full = np.zeros(self.set.size)
+        full[self.place[idx]] = rhs
+        w = self._half(full, 0)
+        if left.size:
+            at = self._hold(left)
+            push = np.zeros(self.held)
+            push[at] = spla.solve(self.UU[np.ix_(at, at)], self.U[at] @ w if 3 * at.size < self.held
+                                  else (self.U[:self.held] @ w)[at], assume_a="pos", check_finite=False)
+            w = w - push @ self.U[:self.held]
+        return self._half(w, 1)[self.place[idx]]
+
+    @property
+    def exact(self):
+        """Was the last factor the one of the block itself?"""
+        return self.held == 0
+
+
+def _active_set_lasso(G, b, penalty, x0, max_active, max_solves=2000, blocks=None):
+    """(x, solves): exact minimum of x^T G x / 2 - b^T x + sum_j penalty_j |x_j|; None where this does not work.
+
+    Feature-sign search (Lee, Battle, Raina, Ng, NIPS 2006) with several constants entering at a
+    time: with the signs of the active constants fixed the minimum is one linear solve; on the way
+    to it the best of the points where a constant changes sign is taken, so the objective only
+    decreases.  Few solves are needed from the solution of the previous penalty, where FISTA takes
+    hundreds to thousands of iterations on ill-conditioned columns.
+    None: more than max_active constants or a singular block.  After max_solves: the best so far.
+    blocks: _BlockSolver(G) of an earlier call.
+    """
+    x = np.array(x0, dtype=np.float64)
+    free, floor = penalty == 0, 1e-13 * max(float(np.max(np.abs(b), initial=0.0)), 1e-300)
+    act, grad = (x != 0) | free, np.asarray(G @ x) - b
+    batch, best, own = x.size, np.inf, False
+    blocks = blocks or _BlockSolver(G)
+    blocks.start()
+    for solves in range(1, max_solves + 1):
+        idx = np.flatnonzero(act)
+        if idx.size > max_active:
+            return None
+        ready = True
+        if idx.size:
+            xa, pen = x[idx], penalty[idx]
+            sign = np.where(xa != 0, np.sign(xa), -np.sign(grad[idx]))
+            try:
+                target = blocks.solve(idx, b[idx] - pen * sign, own)
+            except (np.linalg.LinAlgError, ValueError):
+                return None
+            own = False
+            if not np.all(np.isfinite(target)):
+                return None
+            wrong = (xa == 0) & (target * sign < 0) & (pen > 0)
+            if wrong.any():                            # would enter against its own gradient
+                act[idx[wrong]] = False
+                continue
+            d, Gd = target - xa, -(grad[idx] + pen * sign)          # Gd = G[idx, idx] d
+            cross = np.flatnonzero((xa * target < 0) & (pen > 0))
+            t = 1.0
+            if cross.size:
+                at = -xa[cross] / d[cross]
+                grid = np.append(np.unique(at), 1.0)
+                quad, lin = d @ Gd, d @ grad[idx]
+                value = [.5 * quad * s * s + lin * s + pen @ np.abs(xa + s * d) for s in grid]
+                t = float(grid[int(np.argmin(value))])
+                target = xa + t * d
+                target[cross[at == t]] = 0.0
+                ready = False
+            x[idx] = target
+            grad[idx] += t * Gd                        # the others follow when the signs have settled
+            act = (x != 0) | free
+        if not ready:
+            continue
+        grad = np.asarray(G @ x) - b
+        if not blocks.exact and np.max(np.abs(grad + penalty * np.sign(x)), where=act, initial=0.0) > 10 * floor:
+            own = True                                 # rounding of the shortened solves
+            continue
+        value = .5 * float(x @ (grad - b)) + float(penalty @ np.abs(x))
+        if not value < best - 1e-15 * abs(value):      # the group that entered did not help
+            if batch == 1:
+                return x, solves
+            batch = max(1, batch // 8)
+        best = min(best, value)
+        excess = np.where(act, 0.0, np.abs(grad) - penalty * (1 + 1e-9) - floor)
+        enter = np.flatnonzero(excess > 0)
+        if not enter.size:
+            return x, solves
+        act[enter[np.argsort(-excess[enter])[:batch]]] = True
+    return x, max_solves
+
+
+def _active_set_max():
+    """PHEASY_ACTIVE_SET_MAX: constants up to which the LASSO on a stored Gram matrix is solved exactly; 0 = FISTA."""
+    return int(float(os.environ.get("PHEASY_ACTIVE_SET_MAX", "6000")))
+
+
 def _fista_lasso(A, y, alpha, x0=None, max_iter=3000, tol=1e-7,
                  lipschitz=None, penalty_weights=None, _info=None,
                  gram=None, n_samples=None, warn_nonconvergence=True,
-                 auto_floor=None, alpha_tol_ratio=None):
+                 auto_floor=None, alpha_tol_ratio=None, blocks=None):
     """Solve min 0.5||A x - y||^2 + alpha * sum_j w_j |x_j| via FISTA.
+
+    blocks: _BlockSolver of the Gram matrix, kept between penalties.
 
     alpha_tol_ratio ([FIX CV-RES]): when set, the stopping tolerance becomes
     min(tol, ratio * alpha*n*q / max|A^T y|) -- a fraction of the L1 penalty
@@ -2786,6 +2958,19 @@ def _fista_lasso(A, y, alpha, x0=None, max_iter=3000, tol=1e-7,
         violation = np.where(coef != 0, np.abs(gradient + penalty * np.sign(coef)),
                              np.maximum(np.abs(gradient) - penalty, 0.0))
         return float(np.max(violation, initial=0.0)) / kkt_scale
+
+    if gram is not None and _active_set_max() > 0 and np.asarray(G).dtype == np.float64:
+        exact = _active_set_lasso(np.asarray(G), rhs, np.broadcast_to(penalty, x.shape), x, _active_set_max(),
+                                  blocks=blocks)
+        if exact is not None:
+            kkt = kkt_relative(exact[0])
+            if np.isfinite(kkt) and kkt <= max(tol, 1e-10):
+                if _info is not None:
+                    _info.update(n_iter=exact[1], converged=True, kkt_relative=kkt, stop_reason="active_set",
+                                 tol_requested=float(tol), tol_effective=float(tol), measured_floor=None,
+                                 stall_points=0, penalty_relative=_pen_rel, resolved=kkt <= _pen_rel)
+                return exact[0]
+            x = exact[0]
 
     converged = False
     kkt = float("inf")
@@ -4416,7 +4601,8 @@ class _LassoCVIterative:
         n_jobs = min(self.n_jobs, n_folds)
         x_full_box = [x_full]
         # what a solve is looked up by after an interruption, besides alpha and its start
-        _key = {"weights": _fit_ckpt.digest(self.penalty_weights), "gram": use_gram, "ratio": _ratio}
+        _key = {"weights": _fit_ckpt.digest(self.penalty_weights), "gram": use_gram, "ratio": _ratio,
+                "active_set": _active_set_max() if use_gram else 0}
 
         def _walk(alphas_desc, mse_rows, res_rows):
             """One step of every fold's warm-start chain per alpha (descending);
@@ -4452,7 +4638,7 @@ class _LassoCVIterative:
                                             max_iter=cv_max_iter, tol=cv_tol,
                                             lipschitz=red.lipschitz,
                                             penalty_weights=red.w,
-                                            gram=(red.S, red.s),
+                                            gram=(red.S, red.s), blocks=red.blocks,
                                             n_samples=len(tr), _info=info,
                                             warn_nonconvergence=False,
                                             auto_floor=False, alpha_tol_ratio=_ratio)
@@ -4528,7 +4714,7 @@ class _LassoCVIterative:
                                          max_iter=cv_max_iter, tol=cv_tol,
                                          lipschitz=red_full.lipschitz,
                                          penalty_weights=red_full.w,
-                                         gram=(red_full.S, red_full.s),
+                                         gram=(red_full.S, red_full.s), blocks=red_full.blocks,
                                          n_samples=A.shape[0], _info=info,
                                          warn_nonconvergence=False,
                                          auto_floor=False, alpha_tol_ratio=_ratio)
@@ -4669,7 +4855,7 @@ class _LassoCVIterative:
                                      lipschitz=red_full.lipschitz,
                                      penalty_weights=red_full.w,
                                      _info=info,
-                                     gram=(red_full.S, red_full.s),
+                                     gram=(red_full.S, red_full.s), blocks=red_full.blocks,
                                      n_samples=A.shape[0], alpha_tol_ratio=_ratio)
                 else:
                     x = _fista_lasso(A, y64, self.alpha_, x0=best_x,
@@ -4690,7 +4876,7 @@ class _LassoCVIterative:
                 # the certificate is for the reduced problem: relative to the
                 # penalized block's own gradient, not the FC2-dominated max|A^T y|
                 _finfo["harm_dense_reduction"] = "schur_complement+jacobi"
-            _solver = "FISTA"
+            _solver = "active set" if _finfo.get("stop_reason") == "active_set" else "FISTA"
         self.intercept_ = 0.0
         self.alphas_ = self.alphas
         self.mse_path_ = mse_path
@@ -4703,7 +4889,8 @@ class _LassoCVIterative:
         self.regularized_solver_info_ = dict(
             _finfo, solver=_solver,
             stage="regularized_refit_before_debias", tol=float(self.tol),
-            backend=("gpu_sm_spmv" if _gpu_sm_explicit() else "cpu_iterative_fista"))
+            backend=("gpu_sm_spmv" if _gpu_sm_explicit() else
+                     "cpu_active_set" if _solver == "active set" else "cpu_iterative_fista"))
         self.n_features_in_ = A.shape[1]
         return self
 

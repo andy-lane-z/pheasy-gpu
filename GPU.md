@@ -159,6 +159,12 @@ The dense matrices are the limit of the second group: 52 GB each at p = 80,000.
 * Without the switch, the `-d` stage builds the stored matrix from the same tables (`DisplacementSM.stored`): one
   pass over the atoms, every configuration at once, written straight into the final CSR arrays. Displacements
   that are zero store nothing.
+* At the fifth and sixth order nearly every force depends on every constant, and there is one column per constant
+  before the symmetry reduction: 64 configurations of a 128-atom silicon cell to sixth order would take 12.4 GB
+  (42,102 columns) for 2,239 free constants. `-d` then stores the matrix after the reduction, 0.44 GB, computed atom
+  by atom. The fit reads either form and gives the same constants. This happens when the usual matrix is larger than
+  `PHEASY_SM_REDUCE_GB` (2) and more than twice the reduced one; `PHEASY_SM_REDUCE_GB=inf` turns it off. It needs the
+  null space (`-c` before `-d`) and is not used with a fixed FC2 or polar rotational conditions.
 * The `-d` stage writes `sm_prime.npz` a few configurations at a time, equal to the normally built file, and
   never holds it in memory. The fit does not read it. `PHEASY_SM_SAVE=0` skips the file. Set the switch for `-d`
   and `-f` alike.
@@ -1672,6 +1678,7 @@ else; set these first to reproduce them:
 | `PHEASY_CV_MAX_ITER` | `min(max_iter, 400)` | resident two-level CV cap; the dense GPU `GpuLassoCV` uses `min(max_iter, 800)` and the CPU iterative path uses `max_iter` uncapped — the three backends do NOT share a CV budget, so a cross-backend alpha* comparison must set the env vars explicitly |
 | `PHEASY_LASSO_DEBIAS` | LASSO `1`, ALASSO `0` | with `1`, `results["coef"]` is the OLS refit on the support, not the raw FISTA/CD solution |
 | `PHEASY_ALASSO_RIDGE_ALPHA` | `0` | ridge of the first estimate behind the ALASSO weights, on the scaled columns (1e-3 on the CPU and the dense GPU path until 25 December 2026; the resident path ignored it) |
+| `PHEASY_ACTIVE_SET_MAX` | `6000` | CPU: LASSO and ALASSO on a stored Gram matrix (`PHEASY_GRAM_MAX_GB`, 4) are solved exactly by an active set while at most this many constants are nonzero; above it, for a singular block, or with `0`, FISTA iterates. The active set needs a few linear solves per penalty. Silicon to sixth order (24,576 x 2,239, five folds, 37 penalties): 21 s and a KKT error of 3e-10 instead of about 200 s and 5e-5 |
 
 Run a small case twice and diff:
 

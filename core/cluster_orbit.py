@@ -12,13 +12,24 @@ import math
 import numpy as np
 import scipy.spatial.distance as sp_distance
 import scipy.sparse as spmat
+from scipy.spatial import cKDTree
 
 from pheasy_gpu.basic_io import logger
 from .utilities import (
     kron_product,
     get_permutation_tensor,
+    permutation_places,
+    permutation_rows,
+    rotation_power,
     get_rotation_cartesian,
 )
+
+
+def _wrapped(points):
+    """Fractional coordinates in [0, 1)."""
+    points = np.mod(points, 1.0)
+    points[points >= 1.0] = 0.0
+    return points
 
 
 class Cluster(object):
@@ -255,9 +266,17 @@ class Cluster(object):
         """Return rotation tensor for IFC tensor (Cartesian coordinate)."""
         return self._crot_tensor
 
-    def set_crotation_tensor(self):
-        """Set rotation tensor for IFC tensor (Cartesian coordinate)."""
-        self._crot_tensor = kron_product(self._crotmat, self._order)
+    def set_crotation_tensor(self, known=None):
+        """Set rotation tensor for IFC tensor (Cartesian coordinate).
+
+        known: {(order, rotation): tensor}, shared by the clusters with the same rotation.
+        """
+        if known is None:
+            known = {}
+        key = self._order, self._crotmat.tobytes()
+        if key not in known:
+            known[key] = kron_product(self._crotmat, self._order)
+        self._crot_tensor = known[key]
 
     def set_isotropy_group(self, isotropy):
         """Set the isotropy group of a representative cluster.
@@ -313,11 +332,10 @@ class Cluster(object):
         constraints = []
         ifc_num = np.power(3, self._order)
         for cluster in self._isotropy:
-            Rmat = get_permutation_tensor(
-                self._atom_index, cluster["atom_index"]
-            ).reshape((ifc_num, ifc_num))
-            Gamma = kron_product(cluster[rot_fmt], self._order)
-            constraints.append(Gamma - spmat.coo_matrix(Rmat))
+            pick = permutation_rows(permutation_places(self._atom_index, list(cluster["atom_index"])))
+            Rmat = spmat.csr_matrix((np.ones(ifc_num), (np.arange(ifc_num), pick)), shape=(ifc_num, ifc_num))
+            row, col, val = rotation_power(np.asarray(cluster[rot_fmt], dtype=float), self._order)
+            constraints.append(spmat.csr_matrix((val, (row, col)), shape=(ifc_num, ifc_num)) - Rmat)
 
         return constraints
 
@@ -359,9 +377,9 @@ class Cluster(object):
         ifc_num = np.power(3, self._order)
         idx = list(range(self._order))
         for item in permuted_list:
-            Rmat = get_permutation_tensor(idx, item).reshape((ifc_num, ifc_num))
-            cons_mat = spmat.identity(ifc_num) - spmat.coo_matrix(Rmat)
-            constraints.append(cons_mat)
+            pick = permutation_rows(permutation_places(idx, item))
+            Rmat = spmat.csr_matrix((np.ones(ifc_num), (np.arange(ifc_num), pick)), shape=(ifc_num, ifc_num))
+            constraints.append(spmat.identity(ifc_num, format="csr") - Rmat)
 
         return constraints
 
@@ -674,6 +692,26 @@ class CSGenerator(object):
         self._nbody = nbody
         if hasattr(nn_list, "distinct_atoms"):
             self._distinct_atoms = nn_list.distinct_atoms
+        # each looked up once: atoms under the symmetry operations, rotations, their tensors
+        self._tree = cKDTree(_wrapped(self._atoms), boxsize=1.0)
+        self._image, self._crotmat, self._tensors = {}, {}, {}
+
+    def _images(self, n, position):
+        """The atoms that atom n goes to under every symmetry operation."""
+        if n not in self._image:
+            points = self._symops["rotations"] @ position + self._symops["translations"]
+            distance, image = self._tree.query(_wrapped(points), distance_upper_bound=self._eps)
+            if not np.all(np.isfinite(distance)):
+                raise ValueError("symmetry operation %d moves atom %d to a place without an atom"
+                                 % (np.flatnonzero(~np.isfinite(distance))[0], n))
+            self._image[n] = image
+        return self._image[n]
+
+    def _cartesian_rotation(self, rotmat):
+        key = rotmat.tobytes()
+        if key not in self._crotmat:
+            self._crotmat[key] = get_rotation_cartesian(rotmat, self._cell)
+        return self._crotmat[key]
 
     def generate_represent_clusters_with_orbit(self):
         """Generate representative clusters and their orbit space.
@@ -715,10 +753,12 @@ class CSGenerator(object):
                     rep_atoms = np.vstack(
                         (atom0[3], atoms_left[[index_left.index(n) for n in item]])
                     )
+                    if tuple(sorted(idx)) in orbit_space:
+                        continue
                     in_cutoff, dist = self.check_distance(
                         self._cutoffs[order], rep_atoms
                     )
-                    if in_cutoff and tuple(sorted(idx)) not in orbit_space:
+                    if in_cutoff:
                         clus_orbit = deque()
                         isotropy = deque()
                         repeated = set()
@@ -735,22 +775,17 @@ class CSGenerator(object):
                             lrep=True,
                         )
                         rep_cluster.set_smap(ndim)
-                        for s in range(self._nsym):
+                        images = np.stack([self._images(n, pos) for n, pos in zip(idx, rep_atoms)], axis=1)
+                        ordered = np.sort(images, axis=1)
+                        same = np.flatnonzero((ordered == sorted(idx)).all(axis=1))
+                        first = np.sort(np.unique(ordered, axis=0, return_index=True)[1])
+                        for s in np.union1d(same, first):
                             rotmat = self._symops["rotations"][s]
                             trans = self._symops["translations"][s]
                             hid_atoms = np.dot(rotmat, rep_atoms.T).T + trans
-                            hid_idx = [
-                                np.where(
-                                    np.linalg.norm(
-                                        self._atoms - pos - np.rint(self._atoms - pos),
-                                        axis=1,
-                                    )
-                                    < self._eps
-                                )[0][0]
-                                for pos in hid_atoms
-                            ]
-                            if sorted(idx) == sorted(hid_idx):
-                                crotmat = get_rotation_cartesian(rotmat, self._cell)
+                            hid_idx = list(images[s])
+                            crotmat = self._cartesian_rotation(rotmat)
+                            if tuple(sorted(hid_idx)) == tuple(sorted(idx)):
                                 iso_clus = {
                                     "atom_index": hid_idx,
                                     "atoms": hid_atoms,
@@ -775,10 +810,8 @@ class CSGenerator(object):
                                     lrep=False,
                                 )
                                 hid_cluster.set_smap(ndim)
-                                hid_cluster.crotmat = get_rotation_cartesian(
-                                    hid_cluster.rotmat, self._cell
-                                )
-                                hid_cluster.set_crotation_tensor()
+                                hid_cluster.crotmat = crotmat
+                                hid_cluster.set_crotation_tensor(self._tensors)
                                 clus_orbit.append(hid_cluster)
                         rep_cluster.set_isotropy_group(list(isotropy))
                         clus_orbit.appendleft(rep_cluster)

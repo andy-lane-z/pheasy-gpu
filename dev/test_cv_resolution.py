@@ -132,7 +132,7 @@ class FistaToleranceTests(unittest.TestCase):
         amax = np.abs(b).max() / X.shape[0]
         a = 1e-4 * amax
         loose, aware = {}, {}
-        with warnings.catch_warnings():
+        with warnings.catch_warnings(), patch.dict(os.environ, PHEASY_ACTIVE_SET_MAX="0"):
             warnings.simplefilter("ignore")
             opt._fista_lasso(X, y, a, gram=(G, b), tol=1e-3, max_iter=4000, _info=loose,
                              warn_nonconvergence=False, auto_floor=False)

@@ -137,6 +137,15 @@ class WignerSeitzSearchTests(unittest.TestCase):
         del nl._ws_algo                                    # as pickled before the fix
         self.assertFalse(nl.matches(sc))
 
+    def test_shell_cutoff_with_several_atoms(self):
+        """--c3 -N: the farthest N-th shell of all atoms, as in the official development version."""
+        nn = self.at.NeighborList.__new__(self.at.NeighborList)
+        nn._nn_dists = [[2.4, 3.2, 4.0, 5.1], [2.4, 3.1, 3.2, 4.0]]      # W and S of WS2, roughly
+        self.assertAlmostEqual(nn.get_neighbor_cutoff_distance(1), (2.4 + 3.2) / 2)
+        self.assertAlmostEqual(nn.get_neighbor_cutoff_distance(3), (4.0 + 5.1) / 2)
+        with self.assertRaises(ValueError):
+            nn.get_neighbor_cutoff_distance(4)
+
     def test_cache_sidecar_from_before_the_fix(self):
         sys.path.insert(0, str(self.work / "bootstrap"))
         try:

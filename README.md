@@ -28,6 +28,14 @@ sparse form, instead of configuration by configuration. 45 configurations of a 1
 `PHEASY_N_JOBS` sets the number of threads (default: the cores of the job, at most 16). The threads
 share one copy of the cluster space, so more of them do not need more memory.
 
+**Fifth and sixth order:** the rotations of the clusters and the images of the atoms are looked up once, the sum rules
+are eliminated on the small matrix of the constraints instead of the whole basis, and `-d` stores the matrix after the
+symmetry reduction when that is much smaller (`PHEASY_SM_REDUCE_GB` in [`GPU.md`](GPU.md)). Silicon to sixth order
+(2,239 constants, an example of the pheasy paper) takes about two minutes and 5 GB on four cores.
+
+**Exact LASSO on the CPU:** LASSO and ALASSO with up to 6,000 nonzero constants are solved by an active set, to
+rounding, in a few linear solves per penalty instead of thousands of iterations (`PHEASY_ACTIVE_SET_MAX`).
+
 **Interrupted fits continue:** every method saves its progress every 10 minutes (OLS to
 `ols_checkpoint.npz`, the others to `fit_checkpoint/`). Start the same command again after a
 time limit and it goes on from there, on the CPU and on the cards (`PHEASY_OLS_CHECKPOINT` and

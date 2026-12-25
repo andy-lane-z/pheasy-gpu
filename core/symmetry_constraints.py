@@ -18,10 +18,14 @@ from sklearn.preprocessing import normalize
 
 from .utilities import (
     block_diag_sparse,
+    eliminate_rows,
     get_permutation_tensor,
     kron_product,
     kron_product_einsum,
     null_space_dense,
+    permutation_places,
+    permutation_rows,
+    rotation_power,
 )
 from pheasy_gpu.basic_io import logger
 
@@ -337,7 +341,7 @@ class SymmetryConstraints(object):
                     over-complete basis and blew up nnz / wall time.
                     """
                     n_free = ns.shape[1]
-                    if n_free <= 1:
+                    if n_free == 0:
                         return ns
                     b = _np.asarray(b_row.toarray()).ravel()  # (n_free,) dense
                     nz = _np.nonzero(b)[0]
@@ -412,11 +416,17 @@ class SymmetryConstraints(object):
                     _t0 = _time.time()
                     _eliminated = 0
                     _skipped = 0
+                    # PHEASY_ASR_PIVOT=nnz looks at the fill of ns before every row
+                    _by_row = _os.environ.get("PHEASY_ASR_PIVOT", "max").lower() == "nnz"
                     for _ci, _cm in enumerate(cons_asr):
+                        if not _by_row:
+                            ns_mat, _k = eliminate_rows(_cm.dot(ns_mat), ns_mat, self._eps, _sparse_thr)
+                            _eliminated += _k
+                            _skipped += _cm.shape[0] - _k
                         # all rows of the block at once, again after each elimination:
                         # most rows hold already and need no product of their own
                         _prod = None
-                        for _ri in range(_cm.shape[0]):
+                        for _ri in range(_cm.shape[0] if _by_row else 0):
                             if _prod is None:
                                 _prod = _cm.dot(ns_mat).tocsr()
                                 _open = _np.asarray(
@@ -536,6 +546,9 @@ class SymmetryConstraints(object):
                         if _has:
                             ns_mat = normalize(ns_mat, axis=0)
                 ns_mat = spmat.coo_matrix(ns_mat)
+                if ns_mat.shape[1] == 0:
+                    raise ValueError("Translational invariance leaves no force constant of order %d inside this cutoff. "
+                                     "Increase the cutoff, or lower the highest order." % order)
             if order == 2 and self._rasr is not None:
                 # [FIX RASR-RANK] the invariance rows used to be folded in one
                 # 9-row block per atom: ns <- ns . null(B_k . ns).  Once a few
@@ -754,13 +767,17 @@ class SymmetryConstraints(object):
             rep_valueset[key] = oi
             asr_reps.append(rp)
 
-        # contributions: (asr_idx, orbit_idx) -> dense (ifc_num, ifc_num),
-        # accumulated over orbit images in the same order as the old loop
+        # contributions: (asr_idx, orbit_idx) -> rows, columns, values of the (ifc_num, ifc_num)
+        # block, the sum of P @ G over the images.  A crystal has at most 48 rotations and a
+        # cluster few permutations, so equal products are counted and formed once; P @ G only
+        # exchanges rows of G.
         contrib = {}
+        powers, goes_to = {}, {}
         for oi, orbit in enumerate(this_orbits):
+            terms = {}
             for cluster in orbit[1:]:
                 I = list(cluster.atom_index)
-                G = kron_product(getattr(cluster, rot_fmt), order).toarray()
+                rot = None
                 seen = set()
                 for sub in itertools.combinations(range(order), order - 1):
                     key = tuple(sorted(I[j] for j in sub))
@@ -774,17 +791,25 @@ class SymmetryConstraints(object):
                     diffs = _diff_cluster(list(asr_reps[r]), I)
                     if not diffs[0]:
                         continue
-                    permuted = list(asr_reps[r]) + [diffs[1]]
-                    Rmat = get_permutation_tensor(I, permuted).reshape(
-                        (ifc_num, ifc_num)
-                    )
-                    prod = Rmat @ G
-                    ckey = (r, oi)
-                    acc = contrib.get(ckey)
-                    if acc is None:
-                        contrib[ckey] = prod
-                    else:
-                        acc += prod
+                    if rot is None:
+                        mat = np.asarray(getattr(cluster, rot_fmt), dtype=float)
+                        rot = (np.round(mat, 12) + 0.0).tobytes()
+                        if rot not in powers:
+                            powers[rot] = rotation_power(mat, order)
+                    term = rot, permutation_places(I, list(asr_reps[r]) + [diffs[1]])
+                    count = terms.setdefault(r, {})
+                    count[term] = count.get(term, 0) + 1
+            for r, count in terms.items():
+                acc = np.zeros((ifc_num, ifc_num))
+                for (rot, places), n in count.items():
+                    rows, cols, vals = powers[rot]
+                    if places not in goes_to:
+                        goes_to[places] = np.argsort(permutation_rows(places))
+                    acc[goes_to[places][rows], cols] += n * vals
+                acc[np.abs(acc) < 1e-12] = 0.0
+                nz = np.nonzero(acc)
+                if nz[0].size:
+                    contrib[r, oi] = nz[0], nz[1], acc[nz]
 
         # assemble per-asr sparse (ifc_num, ifc_num * n_orbits) with the same
         # per-orbit column layout as the old hstack; bucket by rep once (no
@@ -803,13 +828,10 @@ class SymmetryConstraints(object):
             rows = []
             cols = []
             data = []
-            for oi, blk in blks:
-                nz = np.nonzero(blk)
-                if nz[0].size == 0:
-                    continue
-                rows.append(nz[0].astype(np.int64))
-                cols.append((ifc_num * oi + nz[1]).astype(np.int64))
-                data.append(blk[nz])
+            for oi, (_row, _col, _val) in blks:
+                rows.append(_row.astype(np.int64))
+                cols.append((ifc_num * oi + _col).astype(np.int64))
+                data.append(_val)
             if rows:
                 cons_list.append(
                     spmat.coo_matrix(

@@ -68,9 +68,15 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 def _load_sm_f(d, n_configs, rows_per_config, sm_dtype):
     t0 = time.time()
-    sm_prime = sp.load_npz(os.path.join(d, "sm_prime.npz"))
     ns_harm = sp.load_npz(os.path.join(d, "ns_harm.npz"))
     ns_anh = sp.load_npz(os.path.join(d, "ns_anharm3.npz"))
+    with np.load(os.path.join(d, "sm_prime.npz")) as file:
+        reduced = file["SM"] if "null_space" in file.files else None
+    if reduced is not None:                    # -d stored it times the null space
+        sm_prime = sp.csr_matrix(reduced)
+        ns_harm, ns_anh = (sp.identity(m.shape[1], format="csr") for m in (ns_harm, ns_anh))
+    else:
+        sm_prime = sp.load_npz(os.path.join(d, "sm_prime.npz"))
     n_rows = n_configs * rows_per_config
     _dt = np.float32 if sm_dtype == "float32" else np.float64
     # constants that carry the rotational conditions of a polar crystal are not fitted

@@ -15,11 +15,12 @@ import tempfile
 import unittest
 
 import numpy as np
+import scipy.sparse as sp
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from core.utilities import null_space_dense                                 # noqa: E402
+from core.utilities import eliminate_rows, null_space_dense                 # noqa: E402
 
 C = {2: 6.0, 3: -5.0, 4: 8.0, 5: -9.0, 6: 40.0}      # eV/A^k of the bond polynomial
 
@@ -51,6 +52,48 @@ class NullSpace(unittest.TestCase):
         ns = null_space_dense(rows)
         self.assertEqual(ns.shape, (600, 593))
         self.assertLess(np.abs(rows @ ns).max(), 1e-6)
+
+    def test_null_space_of_a_large_block_is_sparse(self):
+        # x_i = +-x_j in pairs, as a mirror plane gives: one free constant for each pair
+        rows = np.zeros((300, 600))
+        rows[np.arange(300), np.arange(300)] = 1.0
+        rows[np.arange(300), 300 + np.arange(300)] = np.where(np.arange(300) % 3, 1.0, -1.0)
+        mix = np.random.default_rng(2).normal(size=(300, 300))
+        ns = null_space_dense(mix @ rows)
+        self.assertEqual(ns.shape, (600, 300))
+        self.assertEqual(np.count_nonzero(ns), 600)
+        self.assertLess(np.abs(rows @ ns).max(), 1e-9)
+
+    def test_no_free_constant_left(self):
+        self.assertEqual(null_space_dense(np.random.default_rng(4).normal(size=(700, 520))).shape, (0,))
+
+
+def row_by_row(cons, ns, eps):
+    """One product with the null space for every constraint row, the definition of eliminate_rows."""
+    done = 0
+    for row in cons:
+        b = row @ ns
+        if not b.size:
+            break
+        p = np.argmax(np.abs(b))
+        if abs(b[p]) < eps:
+            continue
+        ns = np.delete(ns - np.outer(ns[:, p], b / b[p]), p, axis=1)
+        done += 1
+    return ns, done
+
+
+class Elimination(unittest.TestCase):
+    def test_a_block_at_once_gives_the_basis_of_row_by_row(self):
+        for seed, (n, m, rows, rank, density) in enumerate(
+                [(60, 40, 27, 9, .3), (300, 200, 81, 30, .05), (300, 200, 81, 81, .02), (50, 12, 27, 27, .5), (6, 1, 9, 9, .9)]):
+            rng = np.random.default_rng(seed)
+            ns = np.where(rng.random((n, m)) < density, rng.normal(size=(n, m)), 0.0)
+            cons = rng.normal(size=(rows, rank)) @ np.where(rng.random((rank, n)) < .2, rng.normal(size=(rank, n)), 0.0)
+            want, k = row_by_row(cons, ns, 1e-4)
+            got, done = eliminate_rows(sp.csr_matrix(cons @ ns), sp.csc_matrix(ns), 1e-4)
+            self.assertEqual((done, got.shape), (k, want.shape))
+            np.testing.assert_allclose(got.toarray(), want, atol=1e-9 * np.abs(want).max(initial=1))
 
 
 class SixthOrder(unittest.TestCase):

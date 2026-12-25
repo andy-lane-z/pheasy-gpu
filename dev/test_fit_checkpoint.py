@@ -39,6 +39,7 @@ METHODS = ("RIDGE", "LASSO", "ALASSO", "RFE-OLS", "RFE-OLS-TSQR", "ARDR")
 ENV = dict(PHEASY_USE_GPU="0", PHEASY_GPU_MODE="cpu", PHEASY_EXACT_GRAM_GB="0", PHEASY_RFE_GRAM_GB="0",
            PHEASY_ALASSO_EXACT_PILOT="0", PHEASY_N_JOBS="1", PHEASY_RIDGE_LCURVE="0",
            PHEASY_TSQR_MIN_FEATURES="1", PHEASY_RFE_STEP="0.3", PHEASY_CV_MAX_ITER="60",
+           PHEASY_ACTIVE_SET_MAX="0",
            PHEASY_LSQR_ATOL="1e-10", PHEASY_LSQR_BTOL="1e-10")
 
 
@@ -199,6 +200,21 @@ class FitCheckpoint(unittest.TestCase):
         for make in (self.stored, self.free, self.dense):
             self.compare("ARDR", make, need_states=False)
         self.compare("ARDR", self.stored, need_states=False, PHEASY_ARDR_THRESHOLD="1e4")
+
+    def test_exact_lasso(self):
+        """The active-set solver: finished solves are kept, none is saved half-way."""
+        exact = dict(PHEASY_ACTIVE_SET_MAX="6000")
+        for method in ("LASSO", "ALASSO"):
+            with self.subTest(method):
+                whole, _, names, _ = self.fit(method, self.stored(), save=True, **exact)
+                self.assertEqual(self.model.results["execution_backend"], "cpu_active_set")
+                self.model.discard_checkpoint()
+                self.assertIsNone(self.fit(method, self.stored(), stop=len(names) * 3 // 4, **exact)[0])
+                coef, results, _, out = self.fit(method, self.stored(), **exact)
+                self.assertIn("continuing from", out)
+                self.assertGreater(results["checkpoint"]["solves_reused"], 0)
+                np.testing.assert_array_equal(coef, whole)
+                self.model.discard_checkpoint()
 
     def test_folds_in_parallel(self):
         """Folds in threads or processes, each with its own state file."""

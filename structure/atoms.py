@@ -836,16 +836,9 @@ class NeighborList(object):
                 + ", you have {}".format(nth)
             )
             raise ValueError
-        dist1 = self._nn_dists[0][nth - 1]
-        dist2 = self._nn_dists[0][nth]
-        for i in range(1, natom):
-            if dist1 > self._nn_dists[i][nth - 1]:
-                dist1 = self._nn_dists[i][nth - 1]
-            if dist2 < self._nn_dists[i][nth]:
-                dist2 = self._nn_dists[i][nth]
-        dist = (dist1 + dist2) / 2.0
-
-        return dist
+        # the farthest over the atoms, as in the official development version; 0.0.2 took the
+        # nearest n-th shell and cut the shells of the other atoms short
+        return (max(d[nth - 1] for d in self._nn_dists) + max(d[nth] for d in self._nn_dists)) / 2
 
     def write(self, filename="neighbor_list.pkl"):
         """Write NeighborList object into pickle file.
