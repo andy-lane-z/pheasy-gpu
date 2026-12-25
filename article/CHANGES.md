@@ -230,6 +230,19 @@ of force constants was checked against this program. Three were missing and are 
 ignored, and the supercell was built in another order of atoms), and a clear message when symmetry leaves no constant of
 an order. `dev/official_options.py` has a case for each of the first two, 33 in all.
 
+## Twelfth pass: the published pheasy paper read in full (25 December 2026)
+
+Until now only the preprint had been read, and mainly its fitting section. The published version and its supplement confirm what the
+draft says about pheasy (three solvers; no fitting time or memory given). Changes:
+
+* **A wrong explanation is gone.** The outlook said that an OLS fit of Si gave κ = 34.2 instead of 94.4 W m⁻¹ K⁻¹ because ten
+  configurations are too few. The paper gets a good κ from ten, and the 94.4 came from the same ten configurations. Repeated
+  with the Si example of pheasy, the cause is the second-order cutoff of 5.45 Å: 13.9 with it (pheasy gives the same), 108
+  without (`cutoff2_si.csv`). The draft and the README now warn against a short second-order cutoff.
+* **Fourth order is no longer called a future extension**: the SrTiO3 example is fitted to sixth order.
+* **Number of configurations**: the rule of the paper (three to five equations per constant for OLS) is quoted for naphthalene.
+* The introduction says how many supercells regression saves.
+
 ## Placeholders still open
 
 * Authors, affiliations and e-mail.

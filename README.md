@@ -188,6 +188,20 @@ noise, κ at 300 K on a 9 × 9 × 9 mesh, force error on two configurations left
 With few configurations least squares puts noise into FC3, and that lowers κ: compare κ for more configurations before
 trusting an OLS value.
 
+### Do not cut the second order short
+
+Leave `--c2` out, so that the second-order constants span the whole supercell, unless a test shows that a shorter cutoff
+changes nothing. Forces that a short cutoff leaves out do not disappear: with random displacements they are fitted as noise into
+the third order. The silicon example of pheasy (ten configurations, OLS, `--c3 6.0`, 300 K, 15 × 15 × 15 mesh):
+
+| `--c2` | relative force error | κ (W m⁻¹ K⁻¹) |
+|---|---|---|
+| not given | 0.22 % | 108 |
+| 5.45 Å | 3.8 % | 13.9 (pheasy: 13.9) |
+
+The third order is what goes wrong: with the second order of the first fit and the third order of the second one κ is 23, the
+other way round 102. A relative force error of a few percent on DFT forces is the warning sign.
+
 ## Cross-validation on large fits (alpha-resolved CV)
 
 On large, overdetermined fits the LASSO/ALASSO CV used to put alpha* at the

@@ -94,8 +94,21 @@ python article/figures/build_all.py fig4 fig5
 
 The reference for every comparison is the official code and its paper: Lin, Han, Xu and Marzari,
 "First-principles phonon physics using the Pheasy code", npj Comput. Mater. 12, 343 (2026) (ref 12a).
-The paper benchmarks physics (Si, WS2, SrTiO3) and reports no fitting time or memory, so those have to
-be measured with the code itself.
+The published version and its supplement were read in full on 25 December 2026. The paper benchmarks physics and reports no
+fitting time or memory, so those have to be measured with the code itself. Its solvers are OLS, LASSO and adaptive LASSO.
+
+* **Its own fits**, all to sixth order: Si (2,239 free constants, 64 configurations of 128 atoms), monolayer WS2 (2,858; 64 of
+  108 atoms), SrTiO3 (3,126; 128 of 40 atoms) and Tl3VSe4 (2,891; at least 64). Our SrTiO3 run has the same constants. The
+  data are in the Materials Cloud Archive, doi 10.24435/materialscloud:8b-q1; whether the forces are included is not checked.
+* **κ of Si at 300 K**, three-phonon scattering, 30 × 30 × 30 mesh, iterative solution, isotopes: 125.4 W/m·K, and 124.3 from
+  finite differences. The constants of the Si example give 118.8 on a coarser 15 × 15 × 15 mesh with the same solution
+  (phono3py; the paper used ShengBTE).
+* **How many configurations.** For OLS it recommends at least three to five equations per free constant (see "Smallest number of
+  pairs" below for naphthalene).
+* **Displacements.** It recommends 0.03 Å for a third-order fit of most crystals. Naphthalene is an exception, see "Dataset".
+* **Fit all orders together.** It advises against fixing the second order to values from another calculation while the higher
+  orders are fitted. κ of naphthalene from the fitted FC3 and the FC2 of ref 25 also mixes two calculations and is a
+  test only; the results in Table 3 and Fig 5 use FC2 and FC3 of the same fit.
 
 * **Two versions.** 0.0.2 is the only release on PyPI (OLS and LASSO; needs `numpy<2`). The development
   version (`https://gitlab.com/cplin/pheasy`, commit `555e64a`, 23 December 2026, version 0.2.0 in
@@ -131,7 +144,8 @@ on GPU and CPU.
 | R6 | Wigner κ at 300 K from the fitted FC2 and FC3: first 3 × 5 × 3 as a check, then 9 × 13 × 9. Also write the mode-resolved κP and κC | κ tensors, `kappa-*.hdf5` | `fig5…/data/kappa_sources.csv`, `cumulative.csv`, Table 3, Figs 5a and 5c |
 | R7 | The fit and κ with 200 and 400 pairs (not fewer than 100, see below), on one RTX 3090 with the settings of R2 (the memory hardly depends on the number of configurations). `cs.pkl`, the null-space files and their `.meta.json` files are the ones of the 100-pair fit; only `disp_matrix.pkl`, `force_matrix.pkl` and `--ndata` change, and only the `-f` stage runs | κP, κC, wall time, peak memory | `kappa_vs_nconf.csv`, `fit_times.csv`, `memory.csv`, `holdout.csv`, Figs 4a, 4b and 5b |
 | R11 | Fit stage alone, MnIn2Se4, 4,536 × 3,678, with `dev/idle_baseline.py`. The CPU half is done (table below). Open: the same script and code version on the GPU, on a host whose cores are idle | `gpu.json` | `fig2…/data/single_fits.csv`, Table 2 (lower half), `fig1…/data/key_numbers.csv` |
-| R13 | Repeat the MoS2 method screen (Fig 3): seven methods × five FC3 cutoffs (2nd to 6th neighbour: 3.54, 4.49, 5.24, 5.86, 6.50 Å; AutoZT `fit-fc-thermal` S3_sweep) on the existing 36 configurations, all with the current code (ALASSO starts from least squares and is no longer refitted, so its archived κ are out of date; commit of the tenth pass or later), each with its own `fit_manifest.json` (`metrics.re`, number of nonzero coefficients). In the archived benchmark six methods share one identical `cutoff_scan.json`, so their force errors are not their own. First report the displacement amplitude and whether the configurations come in mirrored pairs (u, −u) | force error, nonzeros and κ per method and cutoff | `fig3…/data/mos2_scan.csv`, Fig 3c, abstract, MoS2 paragraph |
+| R13 | Repeat the MoS2 method screen (Fig 3): seven methods × five FC3 cutoffs (2nd to 6th neighbour: 3.54, 4.49, 5.24, 5.86, 6.50 Å; AutoZT `fit-fc-thermal` S3_sweep) on the existing 36 configurations, all with the current code (ALASSO starts from least squares and is no longer refitted, so its archived κ are out of date; commit of the tenth pass or later), each with its own `fit_manifest.json` (`metrics.re`, number of nonzero coefficients). In the archived benchmark six methods share one identical `cutoff_scan.json`, so their force errors are not their own. Do not cut the second order (`PHEASY_C2_CUTOFF` empty, see the README) and report the cutoff used. First report the displacement amplitude and whether the configurations come in mirrored pairs (u, −u) | force error, nonzeros and κ per method and cutoff | `fig3…/data/mos2_scan.csv`, Fig 3c, abstract, MoS2 paragraph |
+| R5c (optional) | The paper's own sixth-order Si and WS2 fits with the data of its archive (see "Official pheasy"), both programs, as in R5a | time, memory, force constants, κ | `fig2…/data/`, Table 2 |
 | R9 (optional) | RIDGE cross-validation in float32 on the GPU and in float64 on the CPU, same grid | selected penalty, fold-error path | the paragraph on agreement |
 
 **Dataset.** Unpaired random displacements of 0.03 Å are not usable for a joint FC2 + FC3 fit of a
@@ -152,7 +166,8 @@ nested, and a training set made with seed 2 would contain all 40 test configurat
 
 **Smallest number of pairs.** In mirrored pairs only F(u) + F(−u) contains FC3, so a pair gives
 3 × 432 − 3 = 1293 equations for FC3, half of what the row count suggests. The 72,883 free FC3 parameters
-at 5.2 Å need at least 57 pairs. With 50 pairs OLS fits its own configurations (R² = 0.9999998) and
+at 5.2 Å need at least 57 pairs. The three to five equations per constant that ref 12a recommends mean 170 to 280 pairs: 100 pairs
+give 1.8, 200 pairs 3.5 and 400 pairs 7.1. With 50 pairs OLS fits its own configurations (R² = 0.9999998) and
 FC3 is not determined. An independent fit of FC3 to 50 pairs, stopped at a gradient of 2e-3, left 7e-5 eV/Å
 on its own configurations but missed the third-order force of new ones by 40 %, and by a factor of 20 along
 modes below 6 THz (100 pairs: 0.4 % and 15 %); κP was 0.0000 on the 3 × 5 × 3 mesh. The pheasy-gpu fit of

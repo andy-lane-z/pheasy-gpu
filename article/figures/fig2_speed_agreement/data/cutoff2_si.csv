@@ -1,0 +1,14 @@
+# What a short second-order cutoff does to kappa. Not drawn; quoted in the text of the article.
+# Si example of the official pheasy (128 atoms, 10 random configurations of 0.03 A, DFT forces), OLS, all four stages:
+#   --dim 4 4 4 -w 3 --ndata 10 --qe --pcell cell.in [--c2 ...] --c3 ... -l OLS
+# free: free constants (second + third order). rel_force_error: relative norm of the force residual over the ten configurations.
+# kappa_W_mK: phono3py 4.15.0, 300 K, 15 x 15 x 15 mesh, relaxation-time approximation, isotope scattering on.
+# The rows "mixed" take the second-order constants of one fit and the third-order constants of the other.
+program,cutoff2_A,cutoff3,free,rel_force_error,kappa_W_mK
+pheasy-gpu,all,4th neighbor,154,0.00238,116.2
+pheasy-gpu,all,6.0 A,243,0.00222,108.3
+pheasy-gpu,5.45,4th neighbor,122,0.03804,20.6
+pheasy-gpu,5.45,6.0 A,215,0.03764,13.9
+pheasy 555e64a,5.45,6.0 A,215,0.03764,13.9
+mixed: FC2 without a cutoff + FC3 of the short cutoff,,6.0 A,,,22.7
+mixed: FC2 of the short cutoff + FC3 without a cutoff,,6.0 A,,,101.7
