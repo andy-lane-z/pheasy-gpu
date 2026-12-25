@@ -1,0 +1,7 @@
+# Stages of Figure 2 that a program would need too long for, estimated from its own rate. Used only while the stage is not finished.
+# Si-6th, sensing matrix (-d) of the official development version: its routine (build_all_sensing_matrix) was timed for all 64 configurations on
+# evenly spaced clusters of every order: 2,000 of 8,256 (order 2), 25,472 (3), 39,808 (4) and 50,304 (5), 400 of 80,768 (6);
+# 0.1, 0.6, 4.2, 22.2 and 251.6 ms per cluster, one core, otherwise idle machine. The stage itself, run beside another job and
+# stopped in the fifth order, took 4 ms (order 4) and 23 to 29 ms (order 5) per cluster.
+case,program,stage,seconds,how
+Si-6th,dev,d,21617,"from the measured time per cluster (252 ms at the sixth order); fit not run"

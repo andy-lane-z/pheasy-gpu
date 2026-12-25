@@ -1,0 +1,14 @@
+# Conductivity at 300 K from the two sixth-order fits of the pheasy paper (npj Comput. Mater. 2026, 12, 343). Not drawn; quoted in the text.
+# "paper": the force constants in its archive (doi 10.24435/materialscloud:8b-q1). "pheasy-gpu": our fit to the same forces
+#   (Si second ensemble, ALASSO; WS2 first ensemble, LASSO). Both with ShengBTE 2.1.0, three-phonon and isotope scattering, no
+#   nonanalytic term, scalebroad 1. WS2 in-plane, for a layer of 6.16 A.
+# The paper gives, for the same constants and meshes, 125.4 (Si) and 243.7 (WS2, 90 x 90 x 1).
+# WS2: modes above 1 rad/ps carry 126.1 and 126.4 of the RTA value at 90 x 90 x 1. The rest, 14.5 and 7.2, is in 13 and 12 grid points
+#   of the lowest flexural branch next to Gamma, and there the scattering rate depends on the solver as well.
+material,constants,mesh,kappa_iterative_W_mK,kappa_RTA_W_mK
+Si,"paper, second ensemble",30x30x30,126.7,123.1
+Si,"pheasy-gpu",30x30x30,127.5,123.9
+WS2,"paper, first ensemble",90x90x1,263.1,140.5
+WS2,"pheasy-gpu",90x90x1,247.0,133.7
+WS2,"paper, first ensemble",45x45x1,243.6,132.0
+WS2,"pheasy-gpu",45x45x1,240.9,131.5

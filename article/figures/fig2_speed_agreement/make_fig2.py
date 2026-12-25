@@ -4,8 +4,8 @@
 (a) wall time of the four stages, (b) peak memory, (c) difference of the force constants from the official
 development version, (d) where the time goes, (e) conductivity of silicon after coefficient selection.
 
-A program that did not finish a case is drawn as an open marker with the reason; a GPU row that is missing is
-announced as DATA PENDING. Reads only ./data/*.csv; writes fig2_speed_agreement.{pdf,png}.
+A program that did not finish a case is drawn as an open marker with the reason, or with the time estimated from
+its measured rate (status "estimate ..."); a GPU row that is missing is announced as DATA PENDING. Reads only ./data/*.csv; writes fig2_speed_agreement.{pdf,png}.
 """
 import sys
 from pathlib import Path
@@ -37,9 +37,9 @@ def total(r):
     return None if r["status"] or None in v else sum(v)
 
 
-fig = plt.figure(figsize=(S.FULL_WIDTH, 5.4))
-gt = fig.add_gridspec(1, 3, width_ratios=[1.05, 0.95, 1.0], left=0.205, right=0.985, bottom=0.55, top=0.89, wspace=0.10)
-gb = fig.add_gridspec(1, 2, width_ratios=[1.0, 1.0], left=0.125, right=0.985, bottom=0.125, top=0.415, wspace=0.42)
+fig = plt.figure(figsize=(S.FULL_WIDTH, 6.6))
+gt = fig.add_gridspec(1, 3, width_ratios=[1.05, 0.95, 1.0], left=0.205, right=0.985, bottom=0.445, top=0.91, wspace=0.10)
+gb = fig.add_gridspec(1, 2, width_ratios=[1.0, 1.0], left=0.125, right=0.985, bottom=0.10, top=0.335, wspace=0.42)
 axA, axB, axC = (fig.add_subplot(gt[0, i]) for i in range(3))
 axD, axE = fig.add_subplot(gb[0, 0]), fig.add_subplot(gb[0, 1])
 
@@ -63,8 +63,8 @@ def rows_axis(ax, lo, hi, label, names=False):
 
 
 # ---------------------------------------------------------------- (a) time, (b) memory
-XLIM_A = 4, 2500
-TITLE_Y = 1.04
+XLIM_A = 4, 60000
+TITLE_Y = 1.03
 for ax, value, unit in ((axA, total, "s"), (axB, lambda r: S.num(r["peak_GB"]), "GB")):
     for (c, p), r in T.items():
         if c not in Y:
@@ -73,7 +73,11 @@ for ax, value, unit in ((axA, total, "s"), (axB, lambda r: S.num(r["peak_GB"]), 
         v = value(r)
         y = Y[c] + dy
         if v is None or r["status"]:                    # did not finish
-            if ax is axA:
+            if ax is axA and r["status"].startswith("estimate"):
+                v = sum(S.num(r[k]) or 0 for k in "scdf")
+                ax.plot([v], [y], mk, ms=4.6, mfc="white", mec=col, mew=1.0, zorder=3)
+                ax.text(v * 0.80, y, f"~{v / 3600:.1f} h (estimate)", fontsize=S.SMALL - 0.5, color=S.TEXT, ha="right", va="center")
+            elif ax is axA:
                 ax.text(XLIM_A[0] * 1.15, y, "out of memory", fontsize=S.SMALL - 0.5, color=S.TEXT2, ha="left",
                         va="center", style="italic")
             else:
@@ -88,7 +92,7 @@ for ax, value, unit in ((axA, total, "s"), (axB, lambda r: S.num(r["peak_GB"]), 
         ax.text(v * 1.18, y, txt, fontsize=S.SMALL - 0.5, color=S.TEXT, ha="left", va="center")
 rows_axis(axA, *XLIM_A, "wall time, all stages (s)", names=True)
 rows_axis(axB, 0.1, 40, "peak memory (GB)")
-axA.set_xticks([10, 100, 1000])
+axA.set_xticks([10, 100, 1000, 10000])
 axB.set_xticks([0.1, 1, 10])
 for ax in (axA, axB):
     ax.xaxis.set_major_formatter(FuncFormatter(plain))

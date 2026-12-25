@@ -245,6 +245,35 @@ draft says about pheasy (three solvers; no fitting time or memory given). Change
 * **Number of configurations**: the rule of the paper (three to five equations per constant for OLS) is quoted for naphthalene.
 * The introduction says how many supercells regression saves.
 
+## Thirteenth pass: the two fits of the pheasy paper (25 December 2026)
+
+The archive of the paper (doi 10.24435/materialscloud:8b-q1, CC BY-NC 4.0) contains the forces of its sixth-order fits of Si (second
+set of configurations) and monolayer WS2 (both sets). Both programs were run on them with `dev/official_examples.py --archive`; only
+derived numbers are in this repository.
+
+* **Fig 2, Table 2 and a new paragraph** have these two cases, the largest of the official ones. The development version finishes
+  neither on the 15 GB machine: WS2 runs out of memory in `-s`; for Si the sensing matrix alone would take about 6 h
+  (`estimated_stages.csv`: time per cluster, measured with its own routine), and the fit holds two copies of 8.3 GB.
+* **Checked against the official code where it can run.** Sensing matrix of the first Si configuration: 2e-16. OLS constants of
+  Si, official fit routine on our matrix without the singular-value cutoff of scikit-learn: 1e-14, 3e-14 and 1e-13 (FC2, FC3, FC4). With
+  the cutoff, pheasy drops 134 of 2,239 directions and differs by 4e-4, 7e-4 and 3e-2.
+* **Against the published constants**: `official_accuracy.csv`. κ: `kappa_paper_fits.csv`.
+* **Sparse solvers of pheasy** on our reduced matrices, settings of the archive, four cores: stopped unfinished after 25 min (WS2, LASSO)
+  and 40 min (Si, A-LASSO). The fit stage of pheasy-gpu takes 84 and 33 s.
+* **SrTiO3 with 6 Å cutoffs** changed: the old iterative solver had stopped slightly early. The new solution fulfils the optimality
+  conditions to 1e-7 of the penalty (checked separately), and the differences from the shipped constants are 1.9%, 2.3% and 16%
+  instead of 1.2%, 2.2% and 14%. The 301 constants and the force error of adaptive LASSO in Fig 2e are the same with the new solver.
+* **Code.** Clusters, null space, sensing matrix and the CPU LASSO are faster for the fifth and sixth order (README), so all times of
+  pheasy-gpu in Fig 2 and Table 2 were measured again.
+* **A cutoff was too short.** `--c3 -6` means "up to the sixth neighbor shell". pheasy 0.0.2 and pheasy-gpu took the shortest of the
+  sixth shells of the atoms; the development version of pheasy takes the longest, and now so does pheasy-gpu. For WS2 the old rule gave
+  1,646 constants instead of 2,860. It changes only crystals with inequivalent atoms and cutoffs given as a negative number; none
+  of the other examples and results of this article is affected. Files built with the old rule are refused.
+* **LASSO with penalties that begin too high returned least squares.** Above the largest useful penalty all anharmonic constants are zero and
+  the validation error is flat; three such penalties were taken for the end of the path. The log then said "alpha* = 0 (OLS limit) is a
+  FALLBACK". Fixed on the CPU and the GPU. The fits of Fig 2 and Table 2 resolved all their penalties and are not affected.
+* The paper counts 2,858 constants for WS2. The development version and pheasy-gpu find 142 instead of 140 of second order.
+
 ## Placeholders still open
 
 * Authors, affiliations and e-mail.

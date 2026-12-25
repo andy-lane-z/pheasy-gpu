@@ -1297,12 +1297,18 @@ def _cv_plateau_rtol():
 
 
 def _plateau_step(state, mse, resolved, rtol):
-    """Update a fold's plateau state [prev_mse, flat_count]; True = stop."""
+    """Update a fold's plateau state [prev_mse, flat_count, first_mse]; True = stop.
+
+    While the MSE is still that of the first alpha the grid is above the largest useful penalty and
+    every penalized constant is zero: that is flat too, but it is not the alpha -> 0 plateau."""
     if rtol <= 0 or not resolved or not np.isfinite(mse):
         state[0], state[1] = (mse if resolved else None), 0
         return False
-    prev = state[0]
-    if prev is not None and abs(mse - prev) <= rtol * max(abs(prev), np.finfo(float).tiny):
+    if len(state) < 3:
+        state.append(mse)
+    prev, tiny = state[0], np.finfo(float).tiny
+    if (prev is not None and abs(mse - prev) <= rtol * max(abs(prev), tiny)
+            and abs(mse - state[2]) > rtol * max(abs(state[2]), tiny)):
         state[1] += 1
     else:
         state[1] = 0

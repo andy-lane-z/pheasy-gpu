@@ -99,7 +99,8 @@ fitting time or memory, so those have to be measured with the code itself. Its s
 
 * **Its own fits**, all to sixth order: Si (2,239 free constants, 64 configurations of 128 atoms), monolayer WS2 (2,858; 64 of
   108 atoms), SrTiO3 (3,126; 128 of 40 atoms) and Tl3VSe4 (2,891; at least 64). Our SrTiO3 run has the same constants. The
-  data are in the Materials Cloud Archive, doi 10.24435/materialscloud:8b-q1; whether the forces are included is not checked.
+  data are in the Materials Cloud Archive, doi 10.24435/materialscloud:8b-q1, with the forces of Si (second set) and WS2 (both sets).
+  pheasy-gpu repeats both fits in about two minutes each; the development version finishes neither with 15 GB (run R5c).
 * **κ of Si at 300 K**, three-phonon scattering, 30 × 30 × 30 mesh, iterative solution, isotopes: 125.4 W/m·K, and 124.3 from
   finite differences. pheasy-gpu gives 124.3 from the ten configurations of the Si example with the same FC3 cutoff (fifth neighbor shell,
   6.29 Å; 44 + 199 free constants, as in the paper) and the same settings (phono3py; the paper used ShengBTE). With the cutoff of
@@ -116,11 +117,12 @@ fitting time or memory, so those have to be measured with the code itself. Its s
   preparation) adds adaptive LASSO and faster null-space and sensing-matrix stages. It lists RIDGE and PINV
   as options, but both stop with "Unknown linear model" in the fit. Both versions run on the CPU and hold SM′
   and A as dense float64 arrays.
-* **Measured on four CPU cores (15 GB, no GPU, 24 December 2026), all four stages, development version / pheasy-gpu.**
-  NaCl 6.7 / 6.8 s; Si 22 / 19 s; MnIn2Se4 54 / 26 s (0.0.2: 266 s); SrTiO3 with 4 Å cutoffs 318 / 50 s and 5.1 / 1.1 GB.
-  SrTiO3 with its own 6 Å cutoffs: the development version ran out of the 15 GB in `-c`; pheasy-gpu took 15 min and
-  3.6 GB (LASSO with the penalties of the example, 25 December). FC3 and FC4 differ from the shipped ones by 2.2 % and
-  14 %; with this FC4 in place of the shipped one, the self-consistent phonons of pheasy (300 K, 2 × 2 × 2 mesh) give
+* **Measured on four CPU cores (15 GB, no GPU, 25 December 2026), all four stages, development version / pheasy-gpu.**
+  NaCl 7.7 / 5.5 s; Si 25 / 11 s; MnIn2Se4 61 / 17 s (0.0.2: 207 s); SrTiO3 with 4 Å cutoffs 270 / 26 s and 5.1 / 1.1 GB.
+  Paper fits to sixth order: Si about 6 h without the fit (estimate) / 109 s and 4.8 GB; WS2 out of memory in `-s` / 125 s and 4.3 GB.
+  SrTiO3 with its own 6 Å cutoffs: the development version ran out of the 15 GB in `-c`; pheasy-gpu took 5 min and
+  4.0 GB (LASSO with the penalties of the example). FC3 and FC4 differ from the shipped ones by 2.3 % and
+  16 %; with this FC4 in place of the shipped one, the self-consistent phonons of pheasy (300 K, 2 × 2 × 2 mesh) give
   second-order constants that differ by 4 %.
   Relative difference of the force constants: at most 2e-14 for NaCl and Si, 4e-10 for MnIn2Se4. For SrTiO3 (4 Å) it is
   1.4e-2, 6.2e-3 and 0.16 (FC2, FC3, FC4), because scikit-learn 1.10 drops directions below 1e-6 of the largest singular
@@ -145,8 +147,8 @@ on GPU and CPU.
 | R6 | Wigner κ at 300 K from the fitted FC2 and FC3: first 3 × 5 × 3 as a check, then 9 × 13 × 9. Also write the mode-resolved κP and κC | κ tensors, `kappa-*.hdf5` | `fig5…/data/kappa_sources.csv`, `cumulative.csv`, Table 3, Figs 5a and 5c |
 | R7 | The fit and κ with 200 and 400 pairs (not fewer than 100, see below), on one RTX 3090 with the settings of R2 (the memory hardly depends on the number of configurations). `cs.pkl`, the null-space files and their `.meta.json` files are the ones of the 100-pair fit; only `disp_matrix.pkl`, `force_matrix.pkl` and `--ndata` change, and only the `-f` stage runs | κP, κC, wall time, peak memory | `kappa_vs_nconf.csv`, `fit_times.csv`, `memory.csv`, `holdout.csv`, Figs 4a, 4b and 5b |
 | R11 | Fit stage alone, MnIn2Se4, 4,536 × 3,678, with `dev/idle_baseline.py`. The CPU half is done (table below). Open: the same script and code version on the GPU, on a host whose cores are idle | `gpu.json` | `fig2…/data/single_fits.csv`, Table 2 (lower half), `fig1…/data/key_numbers.csv` |
-| R13 | Repeat the MoS2 method screen (Fig 3): seven methods × five FC3 cutoffs (2nd to 6th neighbour: 3.54, 4.49, 5.24, 5.86, 6.50 Å; AutoZT `fit-fc-thermal` S3_sweep) on the existing 36 configurations, all with the current code (ALASSO starts from least squares and is no longer refitted, so its archived κ are out of date; commit of the tenth pass or later), each with its own `fit_manifest.json` (`metrics.re`, number of nonzero coefficients). In the archived benchmark six methods share one identical `cutoff_scan.json`, so their force errors are not their own. Do not cut the second order (`PHEASY_C2_CUTOFF` empty, see the README) and report the cutoff used. First report the displacement amplitude and whether the configurations come in mirrored pairs (u, −u) | force error, nonzeros and κ per method and cutoff | `fig3…/data/mos2_scan.csv`, Fig 3c, abstract, MoS2 paragraph |
-| R5c (optional) | The paper's own sixth-order Si and WS2 fits with the data of its archive (see "Official pheasy"), both programs, as in R5a | time, memory, force constants, κ | `fig2…/data/`, Table 2 |
+| R13 | Repeat the MoS2 method screen (Fig 3): seven methods × five FC3 cutoffs (2nd to 6th neighbour: 3.54, 4.49, 5.24, 5.86, 6.50 Å; AutoZT `fit-fc-thermal` S3_sweep) on the existing 36 configurations, all with the current code (ALASSO starts from least squares and is no longer refitted, so its archived κ are out of date; commit of the tenth pass or later), each with its own `fit_manifest.json` (`metrics.re`, number of nonzero coefficients). In the archived benchmark six methods share one identical `cutoff_scan.json`, so their force errors are not their own. Do not cut the second order (`PHEASY_C2_CUTOFF` empty, see the README) and report the cutoff used. A LASSO whose log says "alpha* = 0 (OLS limit) is a FALLBACK" is least squares, not LASSO: before the thirteenth pass this happened when the penalties began too high, so check the archived logs for that line. First report the displacement amplitude and whether the configurations come in mirrored pairs (u, −u) | force error, nonzeros and κ per method and cutoff | `fig3…/data/mos2_scan.csv`, Fig 3c, abstract, MoS2 paragraph |
+| R5c | The two sixth-order fits of the paper with the official development version, on a node with 64 GB or more: `python dev/official_examples.py --archive data --case Si-6th --case WS2-6th --out runs_paper --repeat 1 --limit 86400 --program dev=/path/to/dev-env/bin/pheasy --program ours=pheasy-gpu` (`data` from `data.zip` of the archive). pheasy-gpu is done on the 15 GB machine; the development version ran out of memory there. Expect about 6 h for its Si sensing matrix, on one core | `stages.csv`, `accuracy.csv` | replaces the estimate in `fig2…/data/estimated_stages.csv`, Fig 2, Table 2 |
 | R9 (optional) | RIDGE cross-validation in float32 on the GPU and in float64 on the CPU, same grid | selected penalty, fold-error path | the paragraph on agreement |
 
 **Dataset.** Unpaired random displacements of 0.03 Å are not usable for a joint FC2 + FC3 fit of a
