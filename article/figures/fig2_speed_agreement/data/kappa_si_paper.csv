@@ -1,0 +1,12 @@
+# kappa of Si against the value in the pheasy paper (npj Comput. Mater. 2026, 12, 343). Not drawn; quoted in the text of the article.
+# Rows "pheasy-gpu": Si example of the official pheasy (128 atoms, 10 random configurations of 0.03 A), OLS, second order without a cutoff,
+#   third order only; phono3py 4.15.0, 300 K, isotope scattering on. LBTE = iterative/direct solution, RTA = relaxation-time approximation.
+# Rows "paper": ShengBTE, 30 x 30 x 30, iterative solution, isotopes, three-phonon scattering, 300 K (Results and Supplementary Table 1).
+# free: free constants of second + third order.
+source,cutoff3,free,mesh,kappa_LBTE_W_mK,kappa_RTA_W_mK
+pheasy-gpu,5th neighbor (6.29 A),243,30,124.3,119.8
+pheasy-gpu,5th neighbor (6.29 A),243,15,112.4,
+pheasy-gpu,4th neighbor (example),154,30,132.6,129.5
+pheasy-gpu,4th neighbor (example),154,15,118.8,116.2
+"paper, pheasy, sixth-order fit",5th neighbor (~6.3 A),243,30,125.4,
+"paper, finite differences (thirdorder.py)",,,30,124.3,

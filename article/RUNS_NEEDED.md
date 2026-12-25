@@ -101,8 +101,9 @@ fitting time or memory, so those have to be measured with the code itself. Its s
   108 atoms), SrTiO3 (3,126; 128 of 40 atoms) and Tl3VSe4 (2,891; at least 64). Our SrTiO3 run has the same constants. The
   data are in the Materials Cloud Archive, doi 10.24435/materialscloud:8b-q1; whether the forces are included is not checked.
 * **κ of Si at 300 K**, three-phonon scattering, 30 × 30 × 30 mesh, iterative solution, isotopes: 125.4 W/m·K, and 124.3 from
-  finite differences. The constants of the Si example give 118.8 on a coarser 15 × 15 × 15 mesh with the same solution
-  (phono3py; the paper used ShengBTE).
+  finite differences. pheasy-gpu gives 124.3 from the ten configurations of the Si example with the same FC3 cutoff (fifth neighbor shell,
+  6.29 Å; 44 + 199 free constants, as in the paper) and the same settings (phono3py; the paper used ShengBTE). With the cutoff of
+  the example (fourth shell) it is 132.6, so compare only equal cutoffs. Data: `fig2…/data/kappa_si_paper.csv`.
 * **How many configurations.** For OLS it recommends at least three to five equations per free constant (see "Smallest number of
   pairs" below for naphthalene).
 * **Displacements.** It recommends 0.03 Å for a third-order fit of most crystals. Naphthalene is an exception, see "Dataset".

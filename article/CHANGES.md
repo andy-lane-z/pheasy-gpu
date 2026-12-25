@@ -239,6 +239,8 @@ draft says about pheasy (three solvers; no fitting time or memory given). Change
   configurations are too few. The paper gets a good κ from ten, and the 94.4 came from the same ten configurations. Repeated
   with the Si example of pheasy, the cause is the second-order cutoff of 5.45 Å: 13.9 with it (pheasy gives the same), 108
   without (`cutoff2_si.csv`). The draft and the README now warn against a short second-order cutoff.
+* **κ of Si is compared with the value of the paper** at equal cutoff, mesh and solution: 124.3 W m⁻¹ K⁻¹ against 125.4 (pheasy)
+  and 124.3 (finite differences) (`kappa_si_paper.csv`).
 * **Fourth order is no longer called a future extension**: the SrTiO3 example is fitted to sixth order.
 * **Number of configurations**: the rule of the paper (three to five equations per constant for OLS) is quoted for naphthalene.
 * The introduction says how many supercells regression saves.
