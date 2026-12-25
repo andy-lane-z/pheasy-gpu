@@ -6485,7 +6485,7 @@ def _exact_ridge_cv(A, y, alphas, splits):
                                    lambda: fold_errors(k))
     best_j = int(np.argmin(mse.mean(axis=1)))
     best_alpha = float(alphas[best_j])
-    del G
+    G = None
     coef, how = _fit_ckpt.step(
         "RIDGE refit, exact", {"alpha": best_alpha},
         lambda: _gram_solve(lambda: _RFEGramCV._system(Gt.copy(), best_alpha), bt))
@@ -7396,7 +7396,7 @@ class _RFEStreamGramCV(object):
                                         lambda: self._total_into(loc, M, full))
         self.methods.add(how)
         self._check_condition(rc, "full-data system")
-        del M
+        M = None
         # rss from the unregularized full Gram, as _RFEGramCV (x.G.x by panels).
         # Only the AIC/BIC rounds read it (want_cv=False); a CV round and the
         # final refit skip the extra pass over the store and report NaN.
