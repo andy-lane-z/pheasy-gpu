@@ -312,6 +312,8 @@ derived numbers are in this repository.
   on mathematics and on TOC graphics were not read.
 * **AI tools.** The ACS policy (6 November 2026) asks for a disclosure and excludes AI-written interpretation, AI-generated images of
   results and AI-generated TOC graphics. The notes page says what the authors have to do; the Acknowledgments have a placeholder.
+* **License.** The program now has the license of pheasy, GPL-3.0-only (`LICENSE`); the data statement says so. The manuscript and
+  the figure images are excluded, so that they can be handed to the journal.
 
 ## Placeholders still open
 
@@ -321,5 +323,5 @@ derived numbers are in this repository.
 * The force source for MnIn2Se4.
 * The naphthalene results (`RUNS_NEEDED.md`).
 * Acknowledgments (funding, disclosure of AI tools) and Supporting Information contents.
-* License, release version and DOI.
+* Release version and DOI.
 * The references marked with an asterisk.

@@ -491,3 +491,17 @@ pheasy-gpu --dim 3 3 3 -w 3 -f --c3 5.2 --ndata 45 -l OLS --full_ifc --hdf5
   only.
 - `tools/prepare_dataset.py` is a repository utility (not installed by pip);
   run it from the checkout, not from the installed package.
+
+## License
+
+pheasy-gpu is free software under the GNU General Public License, version 3 only
+(`GPL-3.0-only`, full text in [`LICENSE`](LICENSE)). It comes without any warranty.
+
+* It is a modified version of [pheasy](https://gitlab.com/cplin/pheasy) 0.0.2, Copyright (C) 2021-2023
+  Changpeng Lin, which has the same license. The changes were made in 2026 (GPU solvers, matrix-free operators,
+  new fitting methods, faster stages before the fit); the git history lists them. Changes: Copyright (C)
+  2026 the pheasy-gpu authors.
+* The LSMR and LSQR routines in `core/ols_checkpoint.py` follow SciPy and keep its BSD license, printed in that file.
+* The manuscript and the figure images in `article/` are not covered by this license. All rights to them stay
+  with their authors. The scripts that draw the figures are covered.
+* If you use the program, please cite pheasy: C. Lin, J. Han, B. Xu and N. Marzari, npj Comput. Mater. 12, 343 (2026).
