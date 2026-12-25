@@ -306,8 +306,12 @@ derived numbers are in this repository.
 * **Equations** are Word equations now, not pictures. Formulas have subscripts, variables are italic.
 * **References.** Ref 13 repeated ref 11b and is gone. New numbers: old 14–23 are 13–22, old 28 is 23; 1–12 and 24–27 are
   unchanged. Passes above this one use the old numbers. Journal and volume are italic, the year is bold.
-* **Open.** The author guidelines of JCTC could not be opened from here; check length, abstract limit and the
-  required statements before submission.
+* **Checked against the author guidelines** (18 December 2026): abstract cut from five to four sentences (3–4 are asked for; the
+  LASSO speedup now stands only in Section 4.1, Table 2 and the TOC graphic), a Data Availability Statement under Associated Content, the
+  Materials Cloud data set of the pheasy paper cited as ref 12c, justified text. Articles have no length limit. The ACS sheets
+  on mathematics and on TOC graphics were not read.
+* **AI tools.** The ACS policy (6 November 2026) asks for a disclosure and excludes AI-written interpretation, AI-generated images of
+  results and AI-generated TOC graphics. The notes page says what the authors have to do; the Acknowledgments have a placeholder.
 
 ## Placeholders still open
 
@@ -316,6 +320,6 @@ derived numbers are in this repository.
 * GPU times on a host with idle cores (runs R5a and R11) and every GPU speedup.
 * The force source for MnIn2Se4.
 * The naphthalene results (`RUNS_NEEDED.md`).
-* Acknowledgments and Supporting Information contents.
+* Acknowledgments (funding, disclosure of AI tools) and Supporting Information contents.
 * License, release version and DOI.
 * The references marked with an asterisk.
