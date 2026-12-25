@@ -1,6 +1,7 @@
-# Revision of the JPCL draft (2026-12-22)
+# Revision of the draft (started 2026-12-22)
 
-`pheasy-gpu_JPCL_draft.docx` is the revised draft. The first two pages are notes
+`pheasy-gpu_JCTC_draft.docx` is the revised draft; until the fourteenth pass it was a JPCL Letter
+(`pheasy-gpu_JPCL_draft.docx`). The first two pages are notes
 for the authors, to be deleted before submission. All figures are rebuilt from
 `figures/` (see `figures/README.md`).
 
@@ -294,6 +295,19 @@ derived numbers are in this repository.
   Article. The JCTC guidelines could not be opened during this pass, so check them first.
 * **Code.** Up to fourth order `sm_prime.npz` keeps the layout of a scipy CSR file, whatever its size, because other
   programs read it. The smaller layout after the symmetry reduction is used from fifth order on.
+
+## Fifteenth pass: JCTC Article (25 December 2026)
+
+* **Sections.** 1 Introduction, 2 Theory and Implementation, 3 Computational Details (moved in front of the results),
+  4 Results and Discussion, 5 Conclusions, with numbered subsections. Then Associated Content, Author Information, Acknowledgments,
+  References; the TOC graphic is on the last page. No result or number changed; long paragraphs are split and
+  cross-references name the sections.
+* **New text.** Section 2.2 defines the regression: the force expansion (eq 1) and the least-squares problem (eq 2).
+* **Equations** are Word equations now, not pictures. Formulas have subscripts, variables are italic.
+* **References.** Ref 13 repeated ref 11b and is gone. New numbers: old 14–23 are 13–22, old 28 is 23; 1–12 and 24–27 are
+  unchanged. Passes above this one use the old numbers. Journal and volume are italic, the year is bold.
+* **Open.** The author guidelines of JCTC could not be opened from here; check length, abstract limit and the
+  required statements before submission.
 
 ## Placeholders still open
 

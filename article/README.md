@@ -1,6 +1,6 @@
-# Article: pheasy-gpu (J. Phys. Chem. Lett. draft)
+# Article: pheasy-gpu (J. Chem. Theory Comput. draft)
 
-* `pheasy-gpu_JPCL_draft.docx` — the manuscript draft. Its first two pages are
+* `pheasy-gpu_JCTC_draft.docx` — the manuscript draft. Its first two pages are
   notes for the authors (placeholders, open data checks).
 * `CHANGES.md` — what this revision changed, and why.
 * `RUNS_NEEDED.md` — the naphthalene runs that fill the large-supercell placeholders

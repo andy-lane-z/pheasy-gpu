@@ -60,12 +60,12 @@ Crystalline naphthalene is the large-supercell application of the article. It re
   displaced by 0.01 Å.
 * Forces from the moment-tensor potential (MTP) of ref 25, evaluated with MLIP-2.
 * A joint OLS fit of FC2 and FC3 with an FC3 cutoff of 5.2 Å.
-* Wigner κ at 300 K on the 9 × 13 × 9 mesh of refs 17 and 25, without isotope scattering.
+* Wigner κ at 300 K on the 9 × 13 × 9 mesh of refs 16 and 25, without isotope scattering.
 * Reference: κP = 0.3283, κC = 0.0900, κ = 0.4183 W/m·K, coherence share 21.5 % (ref 25, Supplementary
   Table 8; its FC3 took 140,022 displaced supercells, Table 2). phono3py-gpu also reports 21.5 %.
 
 The results are still red placeholders in Figures 4 and 5, Tables 1 to 3, the abstract, the text and
-the Computational Methods. This file lists the runs that produce them and the CSV each result goes
+the Computational Details. This file lists the runs that produce them and the CSV each result goes
 into. The CSVs are in `figures/fig4_large_production/data/` and `figures/fig5_large_wigner/data/`;
 each one starts with comments that say what every column means. A figure redraws as soon as its
 CSV has rows:
@@ -230,9 +230,9 @@ within one and RMSE within 0.03 %).
 
 ## After the runs
 
-1. Fill the CSVs and rerun `python article/figures/build_all.py fig4 fig5` (after R5a: `fig2 toc`; after R11: `fig1`).
+1. Fill the CSVs and rerun `python article/figures/build_all.py fig4 fig5` (after R5a or R11: `fig2 toc`).
 2. Replace the red placeholders in the draft with the numbers; each placeholder names what it
-   needs. The abstract, the introduction, Table 1, Table 2 and the summary quote the same memory and
+   needs. The abstract, the introduction, Table 1, Table 2 and the conclusions quote the same memory and
    speedup values, so keep them identical.
 3. If `cumulative.csv` is built from phono3py's `kappa-*.hdf5`, add a `prepare_data.py` to
    `fig5_large_wigner/` that reads that file, as Fig 3 does. The plotted numbers can then be
