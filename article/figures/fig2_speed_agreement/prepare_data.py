@@ -48,7 +48,7 @@ def main(machine, dirs):
                  "# development version, or from those shipped with the example where that version did not finish.\n"
                  "# Same runs as official_times.csv. rmse: force error of the fit reported by each program.\n"
                  "# SrTiO3: the shipped second-order constants lack the dipole-dipole part, so fc2 is empty; after\n"
-                 "# subtracting that part (long_range.py of the official code) from ours the difference is 1.18e-2.\n"
+                 "# subtracting that part (long_range.py of the official code) from ours the difference is 1.24e-2.\n"
                  "# Two scikit-learn LASSO fits with the settings of that example that differ only in the random seed\n"
                  "# are 6.4e-2 (fc3) and 4.4e-1 (fc4) apart.\n")
         w = csv.writer(fh)

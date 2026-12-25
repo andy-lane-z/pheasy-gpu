@@ -2,7 +2,7 @@
 # development version, or from those shipped with the example where that version did not finish.
 # Same runs as official_times.csv. rmse: force error of the fit reported by each program.
 # SrTiO3: the shipped second-order constants lack the dipole-dipole part, so fc2 is empty; after
-# subtracting that part (long_range.py of the official code) from ours the difference is 1.18e-2.
+# subtracting that part (long_range.py of the official code) from ours the difference is 1.24e-2.
 # Two scikit-learn LASSO fits with the settings of that example that differ only in the random seed
 # are 6.4e-2 (fc3) and 4.4e-1 (fc4) apart.
 case,program,rmse_eV_per_A,reference,fc2,fc3,fc4
@@ -17,4 +17,4 @@ MnIn2Se4,dev,0.0009454251464123431,dev,0.00e+00,0.00e+00,
 MnIn2Se4,ours,0.0009454251465789975,dev,1.64e-10,3.47e-10,
 SrTiO3-4A,dev,0.03631403168316016,dev,0.00e+00,0.00e+00,0.00e+00
 SrTiO3-4A,ours,0.03565500517777981,dev,1.45e-02,6.16e-03,1.59e-01
-SrTiO3,ours,0.009798533840027003,shipped,,2.26e-02,1.59e-01
+SrTiO3,ours,0.007079967835768511,shipped,,2.16e-02,1.40e-01

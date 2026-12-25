@@ -149,6 +149,11 @@ See `dev/test_harm_dense.py` for the contract.
 With the same number removed per round, `RFE-OLS` leaves exactly the columns that scikit-learn's `RFE` leaves
 (`python -m unittest dev.test_selection`). The rules that differ change how many are kept, not the ranking.
 
+The refit after LASSO is not always an improvement. On pheasy's SrTiO3 example to sixth order (3,126 constants, 3,600
+forces), for two groups of six configurations left out of the fit, it lowers the force error at ten times the selected
+penalty (0.043 to 0.042 and 0.076 to 0.056 eV/Å) and raises it or changes nothing at the selected one (0.040 to 0.050
+and 0.051 to 0.051 eV/Å). With many constants and few configurations, compare with `PHEASY_LASSO_DEBIAS=0`.
+
 **ALASSO is no longer refitted.** Before 24 December 2026 the columns it selected were fitted again by OLS.
 Tested on pheasy's silicon example (4 × 4 × 4, FC3 to 7.2 Å, 716 constants, 8 of the 10 configurations, κ at 300 K on a
 9 × 9 × 9 mesh, W/m·K):

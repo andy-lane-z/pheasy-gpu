@@ -170,7 +170,10 @@ Main text about 2,800 words, Computational Methods 340, abstract 146 (limit 150)
   mixed up the cells of a supercell with unequal sides.
 * **`--no-alpha_auto --std -l LASSO` read `--alpha_min` and `--alpha_max` in another unit than pheasy.** The automatic
   grid, which every other result of the article uses, was not affected. The LASSO fit of the full SrTiO3 example
-  (Fig 2, Table 2) was, and is measured again.
+  (Fig 2, Table 2) was, and has been measured again, now also without the refit that pheasy does not do: 892 s instead of
+  272 s (the penalties are 65 times smaller), a minimum inside the grid instead of at its lower end, and constants closer to
+  the shipped ones (FC3 2.2 %, FC4 14 %). Two groups of configurations left out of the fit show that the refit does not
+  help at the selected penalty of this example (README).
 * `--offset` is accepted as another name of `--rforce`; `--fix_fc2` no longer makes a dense copy of the null space.
 
 What still differs, and why, is in the README, "Same results as pheasy".

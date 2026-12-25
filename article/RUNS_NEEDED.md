@@ -104,7 +104,10 @@ be measured with the code itself.
   and A as dense float64 arrays.
 * **Measured on four CPU cores (15 GB, no GPU, 24 December 2026), all four stages, development version / pheasy-gpu.**
   NaCl 6.7 / 6.8 s; Si 22 / 19 s; MnIn2Se4 54 / 26 s (0.0.2: 266 s); SrTiO3 with 4 Å cutoffs 318 / 50 s and 5.1 / 1.1 GB.
-  SrTiO3 with its own 6 Å cutoffs: the development version ran out of the 15 GB in `-c`; pheasy-gpu took 272 s and 3.6 GB.
+  SrTiO3 with its own 6 Å cutoffs: the development version ran out of the 15 GB in `-c`; pheasy-gpu took 15 min and
+  3.6 GB (LASSO with the penalties of the example, 25 December). FC3 and FC4 differ from the shipped ones by 2.2 % and
+  14 %; with this FC4 in place of the shipped one, the self-consistent phonons of pheasy (300 K, 2 × 2 × 2 mesh) give
+  second-order constants that differ by 4 %.
   Relative difference of the force constants: at most 2e-14 for NaCl and Si, 4e-10 for MnIn2Se4. For SrTiO3 (4 Å) it is
   1.4e-2, 6.2e-3 and 0.16 (FC2, FC3, FC4), because scikit-learn 1.10 drops directions below 1e-6 of the largest singular
   value; with the same cutoff it is 4e-14. All numbers: `figures/fig2_speed_agreement/data/`. Not measured yet: any GPU

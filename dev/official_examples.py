@@ -7,7 +7,7 @@
 
 Every program gets the same command line for each of the four stages (-s -c -d -f), one run at a time, in its own
 directory.  Name pheasy-gpu "ours" on the CPU and "gpu" on a card: its LASSO then uses the penalties of the command
-line instead of deriving them from the data.  The script writes, next to --out:
+line instead of deriving them from the data, and the constants it keeps are not fitted again, as in official pheasy.  The script writes, next to --out:
     <out>/stages.csv     case, program, stage, run, seconds, peak memory of the largest process (GB), exit code
     <out>/accuracy.csv   case, program, RMSE and the relative difference of fc2/fc3/fc4.hdf5 from the first
                          program and, for Si and SrTiO3, from the constants shipped with the example
@@ -166,6 +166,7 @@ def main():
                         opt += shlex.split(fit) + ["--full_ifc", "--hdf5"]
                         if name in ("ours", "gpu") and "LASSO" in fit:
                             opt.append("--no-alpha_auto")   # the penalties of the command line, not our own grid
+                            os.environ["PHEASY_LASSO_DEBIAS"] = "0"     # nor our second fit of the constants LASSO keeps
                     sec, peak, code = stage(cmd + opt, run, run / ("log_%s.txt" % st), a.limit)
                     times.writerow([case, name, st, n, "%.2f" % sec, "%.2f" % peak, code])
                     ftimes.flush()
