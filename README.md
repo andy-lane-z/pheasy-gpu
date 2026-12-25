@@ -46,9 +46,25 @@ Force-constant extraction from finite-displacement / AIMD data.
 **Same inputs as pheasy:** `--disp_file` reads `disp_matrix.pkl` / `force_matrix.pkl` if they are there, otherwise
 one file per configuration as pheasy does: `DISP.POSCAR.001` / `vasprun.xml.001`, or `DISP.in.001` / `DISP.out.001`
 with `--qe`. `--disp_matrix_file` and `--force_matrix_file` name `.npy` or `.pkl` files. The examples of the pheasy
-repository run with the same command lines (LASSO and ALASSO derive their penalties from the data; `--no-alpha_auto`
-uses `--alpha_min` and `--alpha_max` as pheasy does); `python -m unittest dev.test_high_order` checks the parts of them that need
+repository run with the same command lines; `python -m unittest dev.test_high_order` checks the parts of them that need
 no download.
+
+**Same results as pheasy:** `dev/official_options.py` runs one option after another through both programs (development
+version, commit 555e64a) and compares the number of free constants, the constants and the files. Cutoffs, orders 2 to 4,
+`-b`, `--rasr`, `--nac 3`, `--q2r`, `--q2r_xml`, `--gpu_pbte`, trajectories (`--mode AIMD`), residual forces (`--rforce`,
+or `--offset` as in pheasy) and OLS agree to rounding. What differs:
+
+- With `--nac -3` pheasy writes the short-range second-order constants to `FORCE_CONSTANTS` and `fc2.hdf5`. Here they
+  are the total ones, as phonopy expects them. `espresso.fc` holds the short-range part and the Born charges in both;
+  read back with `--fc2_fmt Q2R`, the dipole-dipole part is added again.
+- `--rasr` with `--nac 3`: pheasy adds the moments of the dipole-dipole part of a three-dimensional polar crystal. This
+  program does not and says so in the log; for GaN the second-order constants differ by 2e-3.
+- LASSO and ALASSO derive their penalties from the data. `--no-alpha_auto` uses `--alpha_min` and `--alpha_max`, for LASSO
+  with the meaning they have in pheasy. The fit still differs in three ways: the second-order constants are not
+  penalized (`PHEASY_HARM_DENSE=0`: they are), the constants that LASSO keeps are fitted again
+  (`PHEASY_LASSO_DEBIAS=0`: they are not), and the L1 norm depends on the basis of the free constants, which the two
+  programs choose differently. With both variables set and the same basis the constants agree to 1e-11.
+- Not here at all: phonons and thermodynamics, self-consistent phonons, SSCHA, multipoles beyond the dipole.
 
 ## Install
 

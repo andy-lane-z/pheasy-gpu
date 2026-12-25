@@ -119,7 +119,7 @@ def difference(ref, new):
     if len(a) != len(b):
         rows = np.arange(n) * (max(len(a), len(b)) // n)
         a, b = (a[rows] if len(a) > n else a), (b[rows] if len(b) > n else b)
-    return np.linalg.norm(a - b) / np.linalg.norm(a)
+    return np.linalg.norm(a - b) / (np.linalg.norm(a) or 1)
 
 
 def compare(ref, run):

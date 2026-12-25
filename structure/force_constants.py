@@ -243,6 +243,15 @@ class ForceConstants(object):
                 Phi = phono23py.read_ifc2(self._scell, clusters, filename, full)
             elif format == "Q2R":
                 Phi = qe_d3q.read_ifc2(self._scell, clusters, filename, full)
+                if isinstance(Phi, tuple):
+                    from pheasy_gpu.core.dipole import dipole_force_constants
+                    logger.info("%s has Born charges: the dipole-dipole part of a three-dimensional crystal is "
+                                "added to its constants." % filename)
+                    dipole = dipole_force_constants(self._scell, *Phi[1:])
+                    if not full:
+                        ncell = np.prod(self._scell.supercell)
+                        dipole = np.array([dipole[i // ncell, j] for i, j in (o[0].atom_index for o in clusters)])
+                    Phi = Phi[0] + dipole
             elif format == "NDARRAY":
                 Phi = np.load(filename)["Phi"]
             else:
@@ -321,16 +330,18 @@ class ForceConstants(object):
             # [PATCH shengbte-fc2] ShengBTE 也读 2 阶: 头=单原子数格式的 FORCE_CONSTANTS_2ND
             shengbte.write_ifc2(self._ifcs[2], self._scell, clusters)
             if settings.Q2R or settings.Q2R_XML:
-                # matdyn.x adds the dipole-dipole part itself when the file holds the
-                # Born charges; these constants contain it already
-                if settings.NAC:
+                # matdyn.x adds the dipole-dipole part itself when the file holds the Born
+                # charges, so that part is subtracted here, as q2r.x does
+                phi2 = self._ifcs[2]
+                if settings.NAC == 3:
+                    from pheasy_gpu.core.dipole import dipole_force_constants
+                    dipole, ncell = dipole_force_constants(self._scell), np.prod(self._scell.supercell)
+                    phi2 = phi2 - np.array([dipole[i // ncell, j] for i, j in (o[0].atom_index for o in clusters)])
+                elif settings.NAC:
                     logger.warning(
-                        "espresso.fc holds the total force constants, without Born charges: "
-                        "matdyn.x must not add the dipole-dipole part a second time (no LO-TO "
-                        "splitting from this file; phonopy with BORN gives it).")
-                qe_d3q.write_ifc2(
-                    self._ifcs[2], self._scell, clusters, False, settings.Q2R_XML
-                )
+                        "--nac %s: espresso.fc holds the total force constants, without Born charges. Only the "
+                        "dipole-dipole part of a three-dimensional crystal (--nac 3) can be subtracted." % settings.NAC)
+                qe_d3q.write_ifc2(phi2, self._scell, clusters, settings.NAC == 3, settings.Q2R_XML)
             if settings.GPU_PBTE:
                 gpu_pbte.write_ifc2(self._ifcs[2], self._scell, clusters)
         elif order == 3:

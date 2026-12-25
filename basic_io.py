@@ -319,12 +319,14 @@ class InputParser(argparse.ArgumentParser):
         )
         self.add_argument(
             "--rforce",
+            "--offset",
             dest="RFORCE",
             action="store_true",
             default=False,
             help="""Useful for low-symmetry materials. This option allows to
                     remove residual forces from perfect supercell. The filename
-                    must be rforce.xml of VASP or rforce.out of QE.""",
+                    must be rforce.xml of VASP or rforce.out of QE; offset.xml and
+                    offset.out, the names official pheasy uses, are read too.""",
         )
 
         """Linear model and fitting"""

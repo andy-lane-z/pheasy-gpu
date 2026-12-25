@@ -187,6 +187,14 @@ class WorkFlow(object):
                         "constants contain the dipole-dipole part and removing it first "
                         "would give the same total. The total is fitted and written.")
 
+        if settings.RASR and settings.NAC and str(settings.DO_RASR).upper() == "PP" and settings.NULL_SPACE:
+            raise NotImplementedError("--do_rasr PP with --nac is not implemented; leave out --do_rasr.")
+        if settings.RASR and settings.NAC == 3 and settings.NULL_SPACE:
+            logger.warning(
+                "--rasr with --nac 3: the rotational conditions of a non-polar crystal are imposed on the total "
+                "constants. Official pheasy adds the moments of the dipole-dipole part of a three-dimensional polar "
+                "crystal; this program does not, and the second-order constants differ (2e-3 for GaN).")
+
         """Set dielectric tensor and Born effective charges."""
         if settings.NAC != 0:
             born = settings.BORN_FILE
@@ -710,6 +718,8 @@ class WorkFlow(object):
 
             if settings.RFORCE:
                 logger.info("Residual forces of perfect structure will be removed.")
+                if not os.path.isfile(rforce_file):
+                    rforce_file = rforce_file.replace("rforce", "offset")
                 rforces = read_interatomic_forces(rforce_file, format=file_format)
             else:
                 rforces = np.zeros((natoms, 3))
@@ -770,7 +780,7 @@ class WorkFlow(object):
                         )
                     for n in range(F_mean.shape[0]):
                         logger.info("\t {} eV / A".format(F_mean[n]))
-                        F_mat[3 * natoms * n : 3 * natoms * (n + 1), :] -= rforces
+                        F_mat[natoms * n : natoms * (n + 1)] -= rforces
                     FM = F_mat.flatten()
                 else:
                     force_list = read_interatomic_forces_aimd(
@@ -834,10 +844,8 @@ class WorkFlow(object):
                 else:
                     logger.info("Fix second-order IFCs during fitting.")
                     fc2_fmt = settings.FC2_FMT.upper()
-                    NS_harm = spmat.load_npz("ns_harm.npz").toarray()
-                    NS_anharm = self.NS_full.toarray()[
-                        NS_harm.shape[0] :, NS_harm.shape[1] :
-                    ]
+                    NS_harm = spmat.load_npz("ns_harm.npz")
+                    NS_anharm = self.NS_full.tocsr()[NS_harm.shape[0]:, NS_harm.shape[1]:]
                     if fc2_fmt == "PHONOPY":
                         if os.path.isfile("FORCE_CONSTANTS"):
                             fc2_filename = "FORCE_CONSTANTS"
@@ -857,9 +865,6 @@ class WorkFlow(object):
                         Phi2 = Phi2[0].flatten()
                     else:
                         Phi2 = Phi2.flatten()
-                    if settings.REMOVE_LR and settings.NAC != 0:
-                        # TODO
-                        pass
                 ifc2_num = self.CS_full.get_number_of_ifcs_each_order()[2]
                 # FIX: column slicing on CSR is slow; convert once to CSC.
                 if spmat.issparse(SM_prime):
@@ -1508,6 +1513,14 @@ class WorkFlow(object):
                     logger.warning(
                         "alpha_auto derivation failed (%s); falling back to manual "
                         "--mu_min/--mu_max grid.", _e)
+            if settings.MODEL.upper() == "LASSO" and settings.STANDARDIZE and not settings.ALPHA_AUTO:
+                # official pheasy scales the columns and the forces to unit variance, this program
+                # the columns to unit norm: the same penalty on the command line means the same fit
+                _unit = float(np.std(FM)) / np.sqrt(len(FM))
+                alpha_kwargs["alpha"] = _unit * np.logspace(
+                    settings.ALPHA_MIN, settings.ALPHA_MAX, settings.NALPHA)
+                logger.info("- --std: penalties of columns and forces with unit variance, as in official pheasy; "
+                            "the alphas below are these times %.3e" % _unit)
             optimizer = Optimizer(
                 settings.MODEL,
                 nalpha=settings.NALPHA,

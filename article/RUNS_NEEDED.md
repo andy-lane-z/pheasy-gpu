@@ -38,7 +38,16 @@ python article/figures/build_all.py fig2
   limit through the scheduler, because the official version needs more than 15 GB for the full SrTiO3 example.
 * 0.0.2 needs `numpy<2`; it builds the sensing matrix on one core and may hit `--limit`. That is a result too.
 * The program that comes first (`dev`) is the reference of `accuracy.csv`.
-* Send back `runs_official/stages.csv` and `runs_official/accuracy.csv`.
+* Use a commit of 25 December 2026 or later: before it, the penalties of the full SrTiO3 example meant something else
+  than in the official pheasy.
+* Every option of the official program, about ten minutes, no GPU:
+
+```bash
+python dev/official_options.py --examples pheasy-official/examples --out runs_options --jobs 4 \
+    --official /path/to/dev-env/bin/pheasy --ours pheasy-gpu
+```
+
+* Send back `runs_official/stages.csv`, `runs_official/accuracy.csv` and `runs_options/options.csv`.
 
 ## The naphthalene application
 

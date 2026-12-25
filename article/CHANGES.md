@@ -159,6 +159,22 @@ Main text about 2,800 words, Computational Methods 340, abstract 146 (limit 150)
   and row blocks of a sparse matrix are views instead of copies (6.8 to 3.6 GB there)
   (`dev/test_compact_fc3.py`, `dev/test_shengbte_text.py`, `dev/test_dense_product.py`).
 
+## Ninth pass: every option of the official pheasy (25 December 2026)
+
+`dev/official_options.py` runs 24 combinations of options through both programs. All agree now: 2e-15 to 3e-13 for OLS,
+2e-11 for LASSO on the same basis. What the comparison found, all in pheasy-gpu:
+
+* **`--mode AIMD` stopped with an error** when the residual force was subtracted.
+* **`espresso.fc` of a polar crystal held the total constants without Born charges.** It now holds the short-range part
+  and the Born charges, as q2r.x and pheasy write it. The reader of the XML format failed on Python 3.9 and later and
+  mixed up the cells of a supercell with unequal sides.
+* **`--no-alpha_auto --std -l LASSO` read `--alpha_min` and `--alpha_max` in another unit than pheasy.** The automatic
+  grid, which every other result of the article uses, was not affected. The LASSO fit of the full SrTiO3 example
+  (Fig 2, Table 2) was, and is measured again.
+* `--offset` is accepted as another name of `--rforce`; `--fix_fc2` no longer makes a dense copy of the null space.
+
+What still differs, and why, is in the README, "Same results as pheasy".
+
 ## Corrections
 
 1. **pheasy-gpu extends pheasy's methods; it does not keep them.** The pheasy
