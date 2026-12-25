@@ -50,8 +50,7 @@ def conf_axis(ax, rows):
     ax.xaxis.set_major_locator(FixedLocator(nn))
     ax.xaxis.set_major_formatter(FixedFormatter([str(v) for v in nn]))
     ax.xaxis.set_minor_formatter(NullFormatter())
-    ax.set_xlabel("configurations")
-    S.ygrid(ax)
+    ax.set_xlabel("Configurations")
 
 
 # ---------------------------------------------------------------- (a)
@@ -80,11 +79,10 @@ if times:
     axA.set_ylim(lo, hi * 4)
     conf_axis(axA, times)
     axA.legend(loc="upper left", fontsize=S.SMALL)
-    axA.set_ylabel("wall time (s)")
+    axA.set_ylabel("Wall time (s)")
 else:
-    S.pending(axA, "data/fit_times.csv", "configurations", "wall time (s)")
-S.title(axA, f"OLS fit, {natom}-atom {name}")
-S.panel_label(axA, "a", x=-0.19, y=1.02, ha="left")
+    S.pending(axA, "data/fit_times.csv", "Configurations", "Wall time (s)")
+S.title(axA, "a", f"OLS fit, {natom}-atom {name}")
 
 # ---------------------------------------------------------------- (b)
 if hold:
@@ -95,11 +93,10 @@ if hold:
     conf_axis(axB, hold)
     axB.set_ylim(0, 125 * max(float(r["heldout_rel_l2"]) for r in hold))
     axB.legend(loc="upper right", fontsize=S.SMALL)
-    axB.set_ylabel("held-out force error (%)")
+    axB.set_ylabel("Held-out force error (%)")
 else:
-    S.pending(axB, "data/holdout.csv", "configurations", "held-out force error (%)")
-S.title(axB, "Error on unseen configurations")
-S.panel_label(axB, "b", x=-0.19, y=1.02, ha="left")
+    S.pending(axB, "data/holdout.csv", "Configurations", "Held-out force error (%)")
+S.title(axB, "b", "Error on unseen data")
 
 # ---------------------------------------------------------------- (c)
 bars = [r for r in mem if r["kind"] in ("upstream", "dense", "gpu")]
@@ -116,25 +113,23 @@ if bars:
                  va="center", ha="left", fontsize=S.SMALL, color=S.TEXT, zorder=4,
                  bbox=dict(fc=S.SURFACE, ec="none", pad=0.8))
     axC.set_yticks(y, [r["label"] for r in bars])
-    axC.tick_params(axis="y", length=0)
+    S.name_axis(axC)
     axC.set_xscale("log")
     gmax = max(float(r["bytes"]) for r in bars) / GiB
     gmin = min(float(r["bytes"]) for r in bars) / GiB
     if card:
         gmin = min(gmin, float(card[0]["bytes"]) / GiB)
-    axC.set_xlim(gmin / 2, gmax * 12)
+    axC.set_xlim(gmin / 2, gmax * 45)
     if card:
         c = float(card[0]["bytes"]) / GiB
         axC.axvline(c, color=S.TEXT, lw=0.8, ls=(0, (3, 2)), zorder=3)
         axC.text(c * 1.08, -0.75, card[0]["label"], ha="left", va="center",
                  fontsize=S.SMALL - 0.5, color=S.TEXT2)
         axC.set_ylim(-1.1, len(bars) - 0.5)
-    S.xgrid(axC)
-    axC.set_xlabel("memory (GiB)")
+    axC.set_xlabel("Memory (GiB)")
 else:
-    S.pending(axC, "data/memory.csv", "memory (GiB)")
-S.title(axC, "Memory")
-S.panel_label(axC, "c", x=-0.55, y=1.02, ha="left")
+    S.pending(axC, "data/memory.csv", "Memory (GiB)")
+S.title(axC, "c", "Memory")
 
 out = S.save(fig, HERE / "fig4_large_production")
 print("\n".join(str(p) for p in out))

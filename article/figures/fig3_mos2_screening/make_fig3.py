@@ -34,9 +34,9 @@ free = {float(r["cutoff_A"]): int(r["free_ifcs"]) for r in scan if r["method"] =
 
 KUNIT = "W m$^{-1}$ K$^{-1}$"
 
-fig = plt.figure(figsize=(S.FULL_WIDTH, 2.45))
-gs = fig.add_gridspec(1, 3, width_ratios=[1.12, 0.86, 0.72], left=0.075, right=0.975,
-                      bottom=0.17, top=0.80, wspace=0.74)
+fig = plt.figure(figsize=(S.FULL_WIDTH, 2.5))
+gs = fig.add_gridspec(1, 3, width_ratios=[1.12, 0.86, 0.72], left=0.075, right=0.985,
+                      bottom=0.215, top=0.91, wspace=0.76)
 axA, axB, axC = (fig.add_subplot(gs[0, i]) for i in range(3))
 
 # ---------------------------------------------------------------- (a)
@@ -53,23 +53,15 @@ for m in S.METHODS:
     axA.plot([chosen], [kc], "o", ms=8.5, mfc="none", mec=col, mew=0.9, zorder=4)
 axA.set_xlim(3.35, 6.7)
 axA.set_ylim(65, 162)
-axA.set_xticks(cuts, [f"{c:.2f}" for c in cuts])
-axA.set_xlabel("FC3 cutoff (\u00c5)")
+axA.set_xticks(cuts, [f"{c:.2f}\n{free[c]:,}" for c in cuts], linespacing=1.3)
+axA.set_xlabel("FC3 cutoff (\u00c5); below: free constants")
 axA.set_ylabel(f"$\\kappa_\\mathrm{{2D}}$ at 300 K ({KUNIT})")
-S.ygrid(axA)
-top = axA.secondary_xaxis("top")
-top.set_xticks(cuts, [f"{free[c]:,}" for c in cuts])
-top.tick_params(labelsize=S.SMALL - 0.5, length=2)
-top.set_xlabel("free parameters", fontsize=S.SMALL, labelpad=2)
-top.spines["top"].set_visible(True)
-top.spines["top"].set_color(S.TEXT2)
-top.spines["top"].set_linewidth(0.6)
 axA.legend(ncol=2, loc="upper right", fontsize=S.SMALL - 0.5, handlelength=1.6,
            columnspacing=0.8, labelspacing=0.25, handletextpad=0.4)
 axA.text(0.02, 0.03, "ring = cutoff selected by\n5 % plateau criterion",
          transform=axA.transAxes, fontsize=S.SMALL - 0.5, color=S.TEXT2,
          ha="left", va="bottom")
-S.panel_label(axA, "a", x=-0.2, y=1.16, ha="left")
+S.title(axA, "a", "Cutoff scan")
 
 # ---------------------------------------------------------------- (b)
 order = sorted(S.METHODS, key=lambda m: float(sel[m]["kappa_2d_300K"]))
@@ -101,22 +93,17 @@ axB.annotate("", xy=(deb, jl - 0.5), xytext=(raw - 0.6, jl - 0.5),
 axB.text(deb - 0.5, jl - 0.5, f"debiased\n{deb:.1f} ({(deb - raw) / raw * 100:+.0f} %)",
          ha="right", va="center", fontsize=S.SMALL - 1.0, color=S.TEXT2, linespacing=0.95)
 axB.set_yticks(y, order)
-axB.tick_params(axis="y", length=0, pad=2)
+S.name_axis(axB)
 axB.set_xlim(72, 101)
 axB.set_xticks([75, 80, 85, 90, 95, 100])
 axB.set_ylim(-0.8, len(order) - 0.1)
 axB.set_xlabel(f"$\\kappa_\\mathrm{{2D}}$ at 300 K ({KUNIT})")
-axB.spines["left"].set_visible(False)
-spread = (vals.max() - vals.min()) / vals.min() * 100
-S.title(axB, "At each method's selected cutoff")
-axB.text((vals.min() + vals.max()) / 2, -0.62, f"{spread:.0f} % spread", ha="center",
-         va="center", fontsize=S.SMALL - 0.5, color=S.TEXT2)
+S.title(axB, "b", "Selected cutoff")
 axB.legend(handles=[Line2D([], [], marker="o", ls="", color=S.TEXT2, ms=4.5, label="plateau"),
                     Line2D([], [], marker="o", ls="", mfc=S.SURFACE, mec=S.TEXT2, ms=4.5,
                            label="no plateau\nby 6.50 \u00c5")],
            loc="lower right", fontsize=S.SMALL - 1.0, handletextpad=0.1,
            bbox_to_anchor=(1.0, 0.07), labelspacing=0.3)
-S.panel_label(axB, "b", x=-0.36, y=1.02, ha="left")
 
 # ---------------------------------------------------------------- (c)
 sp_err, sp_k = [], []
@@ -127,11 +114,11 @@ for c in cuts:
     sp_err.append((e.max() - e.min()) / e.mean() * 100)
     sp_k.append((k.max() - k.min()) / k.mean() * 100)
 axC.plot(cuts, sp_k, "-o", color=S.TEXT, ms=4, mec=S.SURFACE, mew=0.6, zorder=3)
-axC.text(cuts[-1] + 0.08, sp_k[-1], "$\\kappa$ at\n300 K", va="center", ha="left",
+axC.text(cuts[-1], sp_k[-1] * 1.35, "$\\kappa$ at 300 K", va="bottom", ha="right",
          fontsize=S.SMALL, color=S.TEXT)
 if np.isfinite(sp_err).all():
     axC.plot(cuts, sp_err, "--s", color=S.CPU, ms=3.6, mec=S.SURFACE, mew=0.6, zorder=3)
-    axC.text(cuts[-1] + 0.08, sp_err[-1], "force-fit\nerror", va="center", ha="left",
+    axC.text(cuts[-1], sp_err[-1] * 1.35, "force-fit error", va="bottom", ha="right",
              fontsize=S.SMALL, color=S.CPU)
 else:
     axC.text(0.5, 0.3, "DATA PENDING\nforce-fit error\nof each method", transform=axC.transAxes,
@@ -142,13 +129,11 @@ axC.set_ylim(0.02, 100)
 axC.yaxis.set_major_locator(FixedLocator([0.1, 1, 10, 100]))
 axC.set_yticks([0.1, 1, 10, 100], ["0.1", "1", "10", "100"])
 axC.yaxis.set_minor_formatter(NullFormatter())
-axC.set_xlim(3.3, 7.5)
+axC.set_xlim(3.3, 6.75)
 axC.set_xticks([3.5, 4.5, 5.5, 6.5])
 axC.set_xlabel("FC3 cutoff (\u00c5)")
-axC.set_ylabel("spread across 7 methods (%)")
-S.ygrid(axC)
-S.title(axC, "Same data, different $\\kappa$")
-S.panel_label(axC, "c", x=-0.36, y=1.02, ha="left")
+axC.set_ylabel("Spread across seven methods (%)")
+S.title(axC, "c", "Method spread")
 
 out = S.save(fig, HERE / "fig3_mos2_screening")
 print("\n".join(str(p) for p in out))

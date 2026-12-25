@@ -218,6 +218,17 @@ class MatrixFree(unittest.TestCase):
                                 ("0", mf.DisplacementSM(self.cs, self.u), False)):
             with mock.patch.dict(os.environ, PHEASY_SM_REDUCE_GB=limit):
                 self.assertEqual(mf.store_reduced(op, np.float64), want)
+        # without the setting: only from the fifth order on, whatever the size
+        few.shape = (10 ** 6, 40)
+        with mock.patch.dict(os.environ), mock.patch.object(few, "estimated_nnz", lambda: 1e9):
+            os.environ.pop("PHEASY_SM_REDUCE_GB", None)
+            top = max(few.terms, key=lambda t: t.order)
+            self.assertLess(top.order, 5)
+            self.assertFalse(mf.store_reduced(few, np.float64))
+            with mock.patch.object(top, "order", 5):
+                self.assertTrue(mf.store_reduced(few, np.float64))
+                os.environ["PHEASY_SM_REDUCE_GB"] = "inf"
+                self.assertFalse(mf.store_reduced(few, np.float64))
         self.assertEqual(mf.basis_id(self.NS), mf.basis_id(self.NS.tocoo()))
         self.assertNotEqual(mf.basis_id(self.NS), mf.basis_id(2 * self.NS))
 

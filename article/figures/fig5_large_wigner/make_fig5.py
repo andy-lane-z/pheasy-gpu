@@ -51,16 +51,14 @@ for yy, r in zip(y, km):
     axA.text(kp + kc + 0.02 * top, yy, f"{kp + kc:.2f}", va="center", ha="left",
              fontsize=S.SMALL, color=S.TEXT)
 axA.set_yticks(y, [f"{r['label']}\n{int(r['n_disp']):,} supercells" for r in km], fontsize=S.SMALL)
-axA.tick_params(axis="y", length=0)
+S.name_axis(axA)
 axA.set_xlim(0, top * 1.25)
-axA.set_ylim(-0.6, len(km) - 0.4)
+axA.set_ylim(-0.6, len(km) - 0.1)
 axA.legend(handles=[Patch(color=S.KP, label="$\\kappa_\\mathrm{P}$"),
                     Patch(color=S.KC, label="$\\kappa_\\mathrm{C}$")],
-           loc="lower right", ncol=2, bbox_to_anchor=(1.0, 1.0), borderaxespad=0.1)
-S.xgrid(axA)
+           loc="upper right", ncol=2, columnspacing=1.0)
 axA.set_xlabel(f"$\\kappa$ at {T} K ({KU})")
-S.title(axA, f"Wigner $\\kappa$\n{name}")
-S.panel_label(axA, "a", x=-0.52, y=1.04, ha="left")
+S.title(axA, "a", f"Wigner $\\kappa$ of {name}")
 
 # ---------------------------------------------------------------- (b)
 if kn:
@@ -86,14 +84,11 @@ if kn:
                         Line2D([], [], color=S.KC, marker="^", ms=3.5,
                                label="$\\kappa_\\mathrm{C}$")],
                loc="lower right", ncol=3, columnspacing=0.8, handlelength=1.4)
-    S.ygrid(axB)
-    axB.set_xlabel("training configurations")
+    axB.set_xlabel("Training configurations")
     axB.set_ylabel(f"$\\kappa$ ({KU})")
-    S.title(axB, f"Convergence with data\n{', '.join(used)}")
 else:
-    S.pending(axB, "data/kappa_vs_nconf.csv", "training configurations", f"$\\kappa$ ({KU})")
-    S.title(axB, "Convergence with data\n(production method)")
-S.panel_label(axB, "b", x=-0.30, y=1.04, ha="left")
+    S.pending(axB, "data/kappa_vs_nconf.csv", "Training configurations", f"$\\kappa$ ({KU})")
+S.title(axB, "b", "Convergence with data")
 
 # ---------------------------------------------------------------- (c)
 if cum:
@@ -112,13 +107,11 @@ if cum:
              ha="left", va="bottom", fontsize=S.SMALL - 1, color=S.TEXT2)
     axC.set_xlim(0, f[-1])
     axC.set_ylim(0, max(cp[-1], cc[-1]) * 1.12)
-    S.ygrid(axC)
-    axC.set_xlabel("frequency (THz)")
-    axC.set_ylabel(f"cumulative $\\kappa$ ({KU})")
+    axC.set_xlabel("Frequency (THz)")
+    axC.set_ylabel(f"Cumulative $\\kappa$ ({KU})")
 else:
-    S.pending(axC, "data/cumulative.csv", "frequency (THz)", f"cumulative $\\kappa$ ({KU})")
-S.title(axC, "Where the heat is carried\nproduction fit")
-S.panel_label(axC, "c", x=-0.30, y=1.04, ha="left")
+    S.pending(axC, "data/cumulative.csv", "Frequency (THz)", f"Cumulative $\\kappa$ ({KU})")
+S.title(axC, "c", "Cumulative $\\kappa$")
 
 out = S.save(fig, HERE / "fig5_large_wigner")
 print("\n".join(str(p) for p in out))

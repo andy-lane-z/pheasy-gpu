@@ -38,7 +38,7 @@ def total(r):
 
 
 fig = plt.figure(figsize=(S.FULL_WIDTH, 6.6))
-gt = fig.add_gridspec(1, 3, width_ratios=[1.05, 0.95, 1.0], left=0.205, right=0.985, bottom=0.445, top=0.91, wspace=0.10)
+gt = fig.add_gridspec(1, 3, width_ratios=[1.05, 0.95, 1.0], left=0.205, right=0.985, bottom=0.445, top=0.91, wspace=0.06)
 gb = fig.add_gridspec(1, 2, width_ratios=[1.0, 1.0], left=0.125, right=0.985, bottom=0.10, top=0.335, wspace=0.42)
 axA, axB, axC = (fig.add_subplot(gt[0, i]) for i in range(3))
 axD, axE = fig.add_subplot(gb[0, 0]), fig.add_subplot(gb[0, 1])
@@ -53,18 +53,15 @@ def rows_axis(ax, lo, hi, label, names=False):
     ax.set_xlim(lo, hi)
     ax.set_ylim(-0.62, len(rows) - 0.42)
     ax.set_yticks([Y[c] for c in rows], [CASES[c]["label"].replace("|", "\n") for c in rows] if names else [])
-    ax.tick_params(axis="y", length=0)
-    ax.spines["left"].set_visible(False)
+    S.name_axis(ax)
     ax.xaxis.set_minor_formatter(NullFormatter())
     ax.set_xlabel(label)
-    S.xgrid(ax)
     for y in range(len(rows) - 1):
         ax.axhline(y + 0.5, color=S.GRID, lw=0.6, zorder=0)
 
 
 # ---------------------------------------------------------------- (a) time, (b) memory
 XLIM_A = 4, 60000
-TITLE_Y = 1.03
 for ax, value, unit in ((axA, total, "s"), (axB, lambda r: S.num(r["peak_GB"]), "GB")):
     for (c, p), r in T.items():
         if c not in Y:
@@ -90,14 +87,14 @@ for ax, value, unit in ((axA, total, "s"), (axB, lambda r: S.num(r["peak_GB"]), 
         ax.plot([v], [y], mk, ms=4.6, color=col, mec=S.SURFACE, mew=0.6, zorder=3)
         txt = f"{v:.0f}" if v >= 10 else (f"{v:.1f}" if v >= 1 else f"{v:.2f}")
         ax.text(v * 1.18, y, txt, fontsize=S.SMALL - 0.5, color=S.TEXT, ha="left", va="center")
-rows_axis(axA, *XLIM_A, "wall time, all stages (s)", names=True)
-rows_axis(axB, 0.1, 40, "peak memory (GB)")
+rows_axis(axA, *XLIM_A, "Wall time, all stages (s)", names=True)
+rows_axis(axB, 0.1, 40, "Peak memory (GB)")
 axA.set_xticks([10, 100, 1000, 10000])
 axB.set_xticks([0.1, 1, 10])
 for ax in (axA, axB):
     ax.xaxis.set_major_formatter(FuncFormatter(plain))
-axA.text(0.0, TITLE_Y, "Time", transform=axA.transAxes, fontsize=S.FONT_SIZE, color=S.TEXT, va="baseline")
-axB.text(0.125, TITLE_Y, "Memory", transform=axB.transAxes, fontsize=S.FONT_SIZE, color=S.TEXT, va="baseline")
+S.title(axA, "a", "Time")
+S.title(axB, "b", "Memory")
 
 # ---------------------------------------------------------------- (c) difference from the official constants
 KIND = {"fc2": ("FC2", "o", 0.16), "fc3": ("FC3", "s", -0.10), "fc4": ("FC4", "D", -0.36)}
@@ -117,12 +114,9 @@ for c in rows:
     if CASES[c]["note_c"]:
         axC.text(3e-17, Y[c] - 0.10, CASES[c]["note_c"].replace("|", "\n"),
                  fontsize=S.SMALL - 1, color=S.TEXT2, ha="left", va="center", style="italic", linespacing=1.05)
-rows_axis(axC, 1e-17, 10, "relative difference from pheasy")
+rows_axis(axC, 1e-17, 10, "Relative difference from pheasy")
 axC.set_xticks([1e-15, 1e-10, 1e-5, 1])
-axC.text(0.115, TITLE_Y, "Difference in force constants", transform=axC.transAxes, fontsize=S.FONT_SIZE, color=S.TEXT, va="baseline")
-for ax, l, x in ((axA, "a", -0.63), (axB, "b", 0.0), (axC, "c", 0.0)):
-    ax.text(x, TITLE_Y, f"({l})", transform=ax.transAxes, fontsize=S.PANEL_LABEL_SIZE, fontweight="bold", color=S.TEXT,
-            ha="left", va="baseline")
+S.title(axC, "c", "Force constants")
 
 shown = [p for p in PROG if any(k[1] == p for k in T)]
 fig.legend(handles=[Line2D([], [], marker=PROG[p][2], ls="", ms=4.8, color=PROG[p][1], mec=S.SURFACE, mew=0.6,
@@ -151,18 +145,16 @@ for (c, p), yy in zip(bars, pos):
     axD.text(x + big * 0.012, yy, f"{x:.0f} s", fontsize=S.SMALL, color=S.TEXT, ha="left", va="center")
 short = {"0.0.2": "0.0.2", "dev": "development", "ours": "pheasy-gpu"}
 axD.set_yticks(pos, [short[p] for _, p in bars])
-axD.tick_params(axis="y", length=0)
+S.name_axis(axD)
 for c in dict.fromkeys(c for c, _ in bars):
     top = max(yy for (b, _), yy in zip(bars, pos) if b == c)
     axD.text(big * 0.008, top + 0.80, CASES[c]["short"], fontsize=S.SMALL, color=S.TEXT2, ha="left", va="center")
 axD.set_xlim(0, big * 1.13)
 axD.set_ylim(min(pos) - 0.55, max(pos) + 1.2)
-axD.set_xlabel("wall time on the CPU (s)")
-S.xgrid(axD)
-S.title(axD, "Where the time goes")
+axD.set_xlabel("Wall time on the CPU (s)")
+S.title(axD, "d", "Time by stage")
 axD.legend(handles=[Patch(color=col, label=n) for n, col in STAGE.values()], loc="upper center",
            bbox_to_anchor=(0.42, -0.25), ncol=4, columnspacing=0.8, handlelength=0.9, handletextpad=0.35, fontsize=S.SMALL - 0.7)
-S.panel_label(axD, "d", x=-0.27, y=1.03, ha="left")
 
 # ---------------------------------------------------------------- (e) selection
 CODE = {"pheasy-gpu": (S.GPU, "o"), "pheasy": (S.CPU, "D"), "hiPhive": ("#f47230", "^")}
@@ -184,14 +176,11 @@ for i, m in enumerate(meth):
         axE.text(xv, yy + (0.30 if up else -0.33), r["kept"], fontsize=S.SMALL - 0.5, color=S.TEXT2, ha="center", va="center")
         taken.append(xv if up else -1e9)
 axE.set_yticks(range(len(meth)), meth[::-1])
-axE.tick_params(axis="y", length=0)
-axE.spines["left"].set_visible(False)
+S.name_axis(axE)
 axE.set_ylim(-0.6, len(meth) - 0.4)
 axE.set_xlim(86, 119)
 axE.set_xlabel("$\\kappa$ of Si at 300 K (W m$^{-1}$ K$^{-1}$)")
-S.xgrid(axE)
-S.title(axE, "Selected coefficients (number kept)")
-S.panel_label(axE, "e", x=-0.38, y=1.03, ha="left")
+S.title(axE, "e", "Selected constants (number kept)")
 axE.legend(handles=[Line2D([], [], marker=mk, ls="", ms=4.8, color=col, mec=S.SURFACE, mew=0.6, label=n)
                     for n, (col, mk) in CODE.items()], loc="upper center", bbox_to_anchor=(0.42, -0.25), ncol=3,
            columnspacing=1.0, handletextpad=0.3)

@@ -274,12 +274,32 @@ derived numbers are in this repository.
   FALLBACK". Fixed on the CPU and the GPU. The fits of Fig 2 and Table 2 resolved all their penalties and are not affected.
 * The paper counts 2,858 constants for WS2. The development version and pheasy-gpu find 142 instead of 140 of second order.
 
+## Fourteenth pass: main line, figure style (25 December 2026)
+
+* **Main line.** Forces and transport are fast, so the fit limits large cells and high orders; pheasy-gpu removes that
+  limit in memory and time and returns the numbers of the official pheasy. Abstract, end of the introduction and
+  summary now say this in the same order. phono3py-gpu is cited for the shared design and is no longer the frame of
+  the text; Table 1 starts from what limits a fit instead of from the techniques of phono3py-gpu.
+* **pheasy-gpu is the only subject.** AutoZT is no longer named in the article text. The data statement has a
+  placeholder for one archive with a DOI. The notes page still says where the raw MoS2 data are.
+* **Filled in from measured data** (`figures/fig4_large_production/data`): the 432-atom fit has 90,569 free constants,
+  SM′ and A would take 376 GiB in dense form and the Gram matrix 61 GiB; it runs on **one** RTX 3090 with a peak of
+  8.4 GiB, or 2.5 GiB without cached products. The time of this fit is still open (R2, R3).
+* **Dropped placeholders** that no result depends on: memory bandwidth, time per shard, even against balanced split,
+  data-center GPUs.
+* **Figures.** All five follow the look of the figures in the phono3py-gpu paper (rules in `figures/README.md`). Fig 1 is a pure
+  schematic without callouts and pending numbers; its `key_numbers.csv` is gone. Fig 3a writes the free constants below the
+  cutoffs instead of on a second axis.
+* **Journal.** The format is still that of a JPCL Letter. The notes page says where the headings go for a JCTC
+  Article. The JCTC guidelines could not be opened during this pass, so check them first.
+* **Code.** Up to fourth order `sm_prime.npz` keeps the layout of a scipy CSR file, whatever its size, because other
+  programs read it. The smaller layout after the symmetry reduction is used from fifth order on.
+
 ## Placeholders still open
 
 * Authors, affiliations and e-mail.
 * The literature check on GPU regression in other codes.
 * GPU times on a host with idle cores (runs R5a and R11) and every GPU speedup.
-* Data-center GPU timings.
 * The force source for MnIn2Se4.
 * The naphthalene results (`RUNS_NEEDED.md`).
 * Acknowledgments and Supporting Information contents.

@@ -2,8 +2,9 @@
 
 Every figure script imports this module so all five figures and the TOC
 graphic share one look: Arial-metric sans (Liberation Sans when Arial is not
-installed), 7-8 pt text at final print size, recessive axes, and one fixed
-color assignment:
+installed), 6-8 pt text at final print size, closed axes with ticks pointing
+inward and a centered "(a) Title" over every panel, as in the phono3py-gpu
+paper, and one fixed color assignment:
 
     GPU (pheasy-gpu)      blue   -- the emphasized series everywhere
     CPU reference         gray   -- recessive
@@ -28,10 +29,10 @@ from matplotlib import font_manager  # noqa: E402
 # --------------------------------------------------------------------------
 # sizes (inches, points)
 FULL_WIDTH = 6.5          # text width of the manuscript page
-TOC_SIZE = (3.25, 1.75)   # JPCL TOC graphic
+TOC_SIZE = (3.25, 1.75)   # TOC graphic of the ACS journals
 FONT_SIZE = 7.5
 SMALL = 6.5
-PANEL_LABEL_SIZE = 9
+TITLE_SIZE = 8
 
 # --------------------------------------------------------------------------
 # colors (validated categorical order; see article/figures/README.md)
@@ -90,20 +91,22 @@ def apply() -> None:
         "mathtext.bf": f"{FONT}:bold",
         "mathtext.sf": FONT,
         "mathtext.cal": FONT,
-        "axes.titlesize": FONT_SIZE,
+        "axes.titlesize": TITLE_SIZE,
         "axes.titleweight": "normal",
-        "axes.titlepad": 4.0,
+        "axes.titlepad": 5.0,
         "axes.labelsize": FONT_SIZE,
         "axes.labelcolor": TEXT,
-        "axes.edgecolor": TEXT2,
-        "axes.linewidth": 0.6,
-        "axes.spines.top": False,
-        "axes.spines.right": False,
+        "axes.edgecolor": TEXT,
+        "axes.linewidth": 0.7,
+        "xtick.direction": "in",
+        "ytick.direction": "in",
+        "xtick.top": True,
+        "ytick.right": True,
         "axes.unicode_minus": True,
         "xtick.labelsize": SMALL + 0.5,
         "ytick.labelsize": SMALL + 0.5,
-        "xtick.color": TEXT2,
-        "ytick.color": TEXT2,
+        "xtick.color": TEXT,
+        "ytick.color": TEXT,
         "xtick.labelcolor": TEXT,
         "ytick.labelcolor": TEXT,
         "xtick.major.width": 0.6,
@@ -130,26 +133,14 @@ def apply() -> None:
     })
 
 
-def panel_label(ax, letter: str, x: float = -0.02, y: float = 1.0,
-                ha: str = "right") -> None:
-    """Bold (a)-style label at the top-left corner of an axes."""
-    ax.text(x, y, f"({letter})", transform=ax.transAxes,
-            fontsize=PANEL_LABEL_SIZE, fontweight="bold", color=TEXT,
-            ha=ha, va="bottom")
+def title(ax, letter: str, text: str, **kw) -> None:
+    """"(a) Title", centered over the panel."""
+    ax.set_title(f"({letter}) {text}", color=TEXT, **kw)
 
 
-def title(ax, text: str, loc: str = "left") -> None:
-    ax.set_title(text, loc=loc, color=TEXT, fontsize=FONT_SIZE)
-
-
-def ygrid(ax, which: str = "major") -> None:
-    ax.grid(axis="y", which=which, color=GRID, linewidth=0.5, zorder=0)
-    ax.set_axisbelow(True)
-
-
-def xgrid(ax, which: str = "major") -> None:
-    ax.grid(axis="x", which=which, color=GRID, linewidth=0.5, zorder=0)
-    ax.set_axisbelow(True)
+def name_axis(ax, axis: str = "y") -> None:
+    """An axis that lists names instead of values: no ticks."""
+    ax.tick_params(axis=axis, which="both", length=0)
 
 
 def fmt_s(v: float) -> str:
@@ -233,8 +224,6 @@ def pending(ax, what: str, xlabel: str = "", ylabel: str = "") -> None:
     """
     ax.set_xticks([])
     ax.set_yticks([])
-    for s in ("top", "right"):
-        ax.spines[s].set_visible(False)
     if xlabel:
         ax.set_xlabel(xlabel)
     if ylabel:

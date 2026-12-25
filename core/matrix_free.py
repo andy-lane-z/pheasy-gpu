@@ -70,10 +70,14 @@ def store_reduced(op, dtype):
 
     At the fifth and sixth order nearly every force depends on every constant: SM' is full,
     with one column per constant before symmetry, and may exceed the memory while the free
-    constants are few.  PHEASY_SM_REDUCE_GB: SM' up to this size (default 2) is stored as it
-    is, "inf" always; a larger one is reduced if that takes less than half of its size.
+    constants are few.  SM' above 2 GB is then reduced if that takes less than half of its size.
+    Up to the fourth order the file keeps the layout of scipy.sparse.save_npz, which other
+    programs read.  PHEASY_SM_REDUCE_GB replaces the 2, for every order; "inf": never reduced.
     """
-    limit = float(os.environ.get("PHEASY_SM_REDUCE_GB", "2")) * 1e9
+    given = os.environ.get("PHEASY_SM_REDUCE_GB", "").strip()
+    if not given and max((t.order for t in op.terms), default=0) < 5:
+        return False
+    limit = float(given or 2) * 1e9
     item, rows = np.dtype(dtype).itemsize, op.shape[0]
     if (item + 4) * rows * op.NS.shape[0] <= limit:
         return False

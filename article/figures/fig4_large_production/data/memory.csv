@@ -7,7 +7,7 @@
 #                   process on the card)
 # kind = device   : capacity of one card
 item,label,bytes,kind,measured,note
-sm_prime,"SM' dense, float64",215550720000,upstream,0,"n_rows * n_cluster * 8; formed by pheasy 0.0.2"
+sm_prime,"SM′ dense, float64",215550720000,upstream,0,"n_rows * n_cluster * 8; formed by pheasy 0.0.2"
 a_dense,"A dense, float64",187803878400,upstream,0,"n_rows * n_free * 8; formed by pheasy 0.0.2"
 gram,"Gram matrix",65621950088,dense,0,"n_free^2 * 8"
 gpu_auto,"pheasy-gpu, cache",9070182400,gpu,1,"one RTX 3090; nvidia-smi 8650 MiB, allocator reserved 8.41 GB (PHEASY_GPU_MF_CACHE_GB=auto)"

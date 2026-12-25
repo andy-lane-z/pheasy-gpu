@@ -145,8 +145,8 @@ times a product of displacements, so SM' repeats the same table once per configu
 fit stores the cluster table and the displacements and evaluates `SM' x` and `SM'^T r` from them
 (`core/matrix_free.py`); it is the same operator, not an approximation. The memory no longer grows with the
 number of nonzeros: 200 configurations of a 432-atom naphthalene cell (2.5e9 nonzeros, 60 GB for SM' and its
-transpose) need 0.4 GB of tables and the workspace below (counted from the arrays; not yet measured on a real
-card). `PHEASY_OLS_MATRIX_FREE=1`, the first name of the switch, still works.
+transpose) need 0.4 GB of tables and the workspace below. Measured on one RTX 3090 during the OLS fit without an FC2 cutoff
+(90,569 constants): peak 8.4 GiB with the cache below, 2.5 GiB without it. `PHEASY_OLS_MATRIX_FREE=1`, the first name of the switch, still works.
 
 | method | what it needs besides the tables | for p force constants |
 |---|---|---|
@@ -163,7 +163,8 @@ The dense matrices are the limit of the second group: 52 GB each at p = 80,000.
   before the symmetry reduction: 64 configurations of a 128-atom silicon cell to sixth order would take 12.4 GB
   (42,102 columns) for 2,239 free constants. `-d` then stores the matrix after the reduction, 0.44 GB, computed atom
   by atom. The fit reads either form and gives the same constants. This happens when the usual matrix is larger than
-  `PHEASY_SM_REDUCE_GB` (2) and more than twice the reduced one; `PHEASY_SM_REDUCE_GB=inf` turns it off. It needs the
+  2 GB and more than twice the reduced one. Up to the fourth order `sm_prime.npz` keeps its usual layout, which other
+  programs read. `PHEASY_SM_REDUCE_GB` replaces the 2 GB, for every order; `PHEASY_SM_REDUCE_GB=inf` turns it off. It needs the
   null space (`-c` before `-d`) and is not used with a fixed FC2 or polar rotational conditions.
 * The `-d` stage writes `sm_prime.npz` a few configurations at a time, equal to the normally built file, and
   never holds it in memory. The fit does not read it. `PHEASY_SM_SAVE=0` skips the file. Set the switch for `-d`
