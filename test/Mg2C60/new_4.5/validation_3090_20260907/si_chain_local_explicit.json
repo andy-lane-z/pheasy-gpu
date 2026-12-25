@@ -1,6 +1,6 @@
 {
-  "checkout": "/home/wangchao/software/pheasy-gpu",
-  "python": "/home/wangchao/miniconda3/envs/atomate2_p_a/bin/python",
+  "checkout": "<software>/pheasy-gpu",
+  "python": "<conda>/envs/atomate2_p_a/bin/python",
   "workdir": "/tmp/pheasy_si_chain_55yr4dc3",
   "gpu_requested": false,
   "gpu_calls": [],

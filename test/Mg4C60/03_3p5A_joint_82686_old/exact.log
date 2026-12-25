@@ -1031,14 +1031,14 @@ Detailed tracebacks of the workers should have been printed to stderr in the exe
 [2026-10-24 01:59:52,255] Fitting force constants via Recursive Feature Elimination (RFE-OLS) with OLS base estimator (scale-invariant importance, grouped CV).
 [HARM_DENSE] RFE: 74017 unpenalized (never pruned) columns, 16311 penalized
 [HARM_DENSE] RFE: 74017 protected (harmonic) columns are never eliminated; step/min_features apply to the 16311 eliminable ones
-<gpu-host>:/home/miniconda3/envs/mace-gpu/lib/python3.11/site-packages/torch/cuda/__init__.py:716: UserWarning: Can't initialize NVML
+<conda>/envs/mace-gpu/lib/python3.11/site-packages/torch/cuda/__init__.py:716: UserWarning: Can't initialize NVML
   warnings.warn("Can't initialize NVML")
 [GPU] PHEASY_GPU_DEVICE unset: auto-selected cuda:2 (most free VRAM: 23.43 GiB of 5 visible)
 [host] keeping canonical resident factors (8.03 GiB; MemAvailable 234.2 GiB)
-<gpu-host>:/home/software/pheasy-gpu-gh/core/gpu_backend.py:2583: UserWarning: Sparse CSR tensor support is in beta state. If you miss a functionality in the sparse tensor support, please submit a feature request to https://github.com/pytorch/pytorch/issues. (Triggered internally at ../aten/src/ATen/SparseCsrTensorImpl.cpp:53.)
+<software>/pheasy-gpu-gh/core/gpu_backend.py:2583: UserWarning: Sparse CSR tensor support is in beta state. If you miss a functionality in the sparse tensor support, please submit a feature request to https://github.com/pytorch/pytorch/issues. (Triggered internally at ../aten/src/ATen/SparseCsrTensorImpl.cpp:53.)
   return torch.sparse_csr_tensor(
 [RFE] START n_features=90328, step=0.10, cv=5, min_features=1, patience=5, solver=lstsq, ridge_alpha=1.00e-11
-[RFE] support override loaded: 82686 features from <gpu-host>:/data/taskflow/work/Mg4C60_c3scan_ols/_backup_20261023/6260_3p50_rfe_support.npy
+[RFE] support override loaded: 82686 features from <work>/Mg4C60_c3scan_ols/_backup_20261023/6260_3p50_rfe_support.npy
 [RFE] support override: n_active=82686 (rounds skipped)
 [RFE] final exact refit: Gram normal equations (454656 x 82686), blocks of 20000
 [RFE] final exact refit: Jacobi-scaled Cholesky ok (cond_est(scaled G) ~ 3.35e+05)

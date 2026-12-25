@@ -1053,7 +1053,7 @@ Detailed tracebacks of the workers should have been printed to stderr in the exe
 [RFE] argmin: n_active=8155, CV=6.899813e-03
 [RFE] selected: n_active=7360, CV=6.909496e-03 (+-1.51e-05)
 [RFE] final refit: direct least-squares solve (dense QR/SVD) on 7360 features
-<gpu-host>:/home/miniconda3/envs/mace-gpu/lib/python3.11/site-packages/torch/cuda/__init__.py:716: UserWarning: Can't initialize NVML
+<conda>/envs/mace-gpu/lib/python3.11/site-packages/torch/cuda/__init__.py:716: UserWarning: Can't initialize NVML
   warnings.warn("Can't initialize NVML")
 [GPU] PHEASY_GPU_DEVICE unset: auto-selected cuda:1 (most free VRAM: 23.43 GiB of 5 visible)
 [2026-10-31 11:15:30,702] [fix_fc2] relative force error: 7.712918e-03 of the total forces (9.143655e-02 of the anharmonic residual the fit saw)

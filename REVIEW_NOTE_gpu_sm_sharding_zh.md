@@ -244,7 +244,7 @@ python dev/check_gpu_sm_shards.py --npz $CASE/sm_prime.npz \
 | GitHub `main` | `6c3b013` | 已推送（原 `claude/quirky-dirac-wl1p62` 已合入） |
 | 本地 `~/software/pheasy-gpu` | `6c3b013` | 已同步，测试通过 |
 | 3090 `~/software/pheasy-gpu-gh` | `73cc175` → 待同步 | c3=4.5 拟合正在跑，本轮已安排同步 |
-| A800、jzzn | `73cc175` → 待同步 | 同上 |
+| A800、集群 J | `73cc175` → 待同步 | 同上 |
 
 `8b1e331` 推送前已 rebase 到 `340844a`（另一会话的 `test/Mg4C60/` κ 图提交），无冲突。
 

@@ -1,7 +1,7 @@
 {
   "engine": "pheasy",
-  "dataset_dir": "<gpu-host>:/data/taskflow/work/Mg4C60_thermal/step4_disp",
-  "dataset_dir_abs": "<gpu-host>:/data/taskflow/work/Mg4C60_thermal/step4_disp",
+  "dataset_dir": "<work>/Mg4C60_thermal/step4_disp",
+  "dataset_dir_abs": "<work>/Mg4C60_thermal/step4_disp",
   "dataset_signature": "arrays",
   "supercell": "2 2 1",
   "supercell_matrix": [

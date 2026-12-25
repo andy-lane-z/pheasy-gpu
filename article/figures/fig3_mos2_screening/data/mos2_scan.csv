@@ -1,0 +1,50 @@
+# Figure 3a/3c. Monolayer MoS2, 5x5x1 supercell (75 atoms), 36 PBEsol DFT configurations,
+# pheasy-gpu fits (7 methods x 6 FC3 cutoffs); phono3py 3.24.0 RTA, 18x18x1 q-mesh, isotope on.
+# kappa_2d = in-plane kappa at 300 K normalized to a layer thickness d = 6.7177 A (factor 3.721503).
+# fit_rel_err = in-sample relative force error over all 36 frames (pheasy metrics.re).
+# fit_rel_err is empty for six methods: the benchmark holds one file copied under their names (rerun R13).
+# Source: AutoZT-benchmark MoS2/pheasy-gpu_8methods (step5_fc/fit_metrics_by_cutoff.csv,
+#   step6_kappa/kappa_vs_cutoff_all.csv). Regenerate with prepare_data.py.
+method,cutoff_A,free_ifcs,fit_rel_err,kappa_2d_300K,kappa_inplane_300K,plateau_ok,is_chosen_cutoff
+OLS,3.54,169,,132.2375,35.5334,False,False
+OLS,4.19,236,,124.1371,33.3567,False,False
+OLS,4.73,338,,121.7317,32.7104,False,False
+OLS,5.24,566,,96.5810,25.9522,False,False
+OLS,5.86,796,,84.3995,22.6789,False,False
+OLS,6.50,1292,,80.1164,21.5280,False,True
+RIDGE,3.54,169,,133.5390,35.8831,False,False
+RIDGE,4.19,236,,123.9677,33.3112,False,False
+RIDGE,4.73,338,,122.9986,33.0508,False,False
+RIDGE,5.24,566,,97.8283,26.2873,False,False
+RIDGE,5.86,796,,82.8673,22.2672,True,True
+RIDGE,6.50,1292,,80.3985,21.6038,False,False
+LASSO,3.54,169,,133.3369,35.8288,False,False
+LASSO,4.19,236,,125.1243,33.6220,False,False
+LASSO,4.73,338,,121.8119,32.7319,False,False
+LASSO,5.24,566,,101.8111,27.3575,False,False
+LASSO,5.86,796,,89.5067,24.0512,False,False
+LASSO,6.50,1292,,98.5930,26.4928,False,True
+ALASSO,3.54,169,,134.6110,36.1711,False,False
+ALASSO,4.19,236,,122.7803,32.9921,False,False
+ALASSO,4.73,338,,115.1027,30.9291,False,False
+ALASSO,5.24,566,,97.0155,26.0689,False,False
+ALASSO,5.86,796,,84.2699,22.6441,True,True
+ALASSO,6.50,1292,,86.8806,23.3456,False,False
+RFE-OLS,3.54,169,,142.1077,38.1856,False,False
+RFE-OLS,4.19,236,,103.4513,27.7983,False,False
+RFE-OLS,4.73,338,,101.2713,27.2125,False,False
+RFE-OLS,5.24,566,,85.2175,22.8987,False,False
+RFE-OLS,5.86,796,,71.1231,19.1114,False,False
+RFE-OLS,6.50,1292,,75.2597,20.2229,False,True
+RFE-OLS-TSQR,3.54,169,,135.3571,36.3716,False,False
+RFE-OLS-TSQR,4.19,236,,121.1081,32.5428,False,False
+RFE-OLS-TSQR,4.73,338,,119.4356,32.0934,False,False
+RFE-OLS-TSQR,5.24,566,,92.6000,24.8824,False,False
+RFE-OLS-TSQR,5.86,796,,80.6402,21.6687,True,True
+RFE-OLS-TSQR,6.50,1292,,82.1824,22.0831,False,False
+ARDR,3.54,171,0.006016055605063679,132.8484,35.6975,False,False
+ARDR,4.19,238,0.0054213301231208644,124.7432,33.5196,False,False
+ARDR,4.73,340,0.0038712706323819745,121.8017,32.7292,False,False
+ARDR,5.24,568,0.0030295078267152838,96.8923,26.0358,False,False
+ARDR,5.86,798,0.002837978976802522,84.5405,22.7168,True,True
+ARDR,6.50,1294,0.002572230638877399,80.3804,21.5989,False,False

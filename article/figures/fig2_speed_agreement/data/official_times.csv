@@ -1,0 +1,18 @@
+# Figure 2a, 2b, 2d. The examples of the official pheasy repository and MnIn2Se4, same command lines, one
+# program at a time (dev/official_examples.py). Seconds per stage: median of `runs` runs. peak_GB: largest
+# peak memory of the four stages. status: empty, or the stage at which the program stopped.
+# Machine: 4 Intel Xeon cores at 2.1 GHz, 15 GB, no GPU, 24 and 25 December 2026
+case,program,s,c,d,f,runs,peak_GB,status
+NaCl,0.0.2,1.57,1.27,1.97,1.47,1,0.14,
+NaCl,dev,1.88,1.82,1.42,1.62,3,0.23,
+NaCl,ours,1.63,1.27,1.27,2.58,3,0.29,
+Si,0.0.2,7.15,3.18,33.12,6.44,1,0.44,
+Si,dev,7.20,3.74,4.89,6.55,3,0.79,
+Si,ours,6.70,2.78,2.83,6.44,3,0.43,
+MnIn2Se4,0.0.2,10.63,23.97,205.00,26.24,1,2.19,
+MnIn2Se4,dev,7.70,9.56,16.09,20.22,3,2.13,
+MnIn2Se4,ours,8.01,4.44,4.13,9.51,3,1.26,
+SrTiO3-4A,dev,7.25,44.84,255.09,10.63,1,5.08,
+SrTiO3-4A,ours,7.05,28.91,3.38,11.01,3,1.13,
+SrTiO3,dev,26.26,,,,1,12.85,-c stopped after 104.99 s (137)
+SrTiO3,ours,27.48,72.07,7.80,784.76,1,3.59,

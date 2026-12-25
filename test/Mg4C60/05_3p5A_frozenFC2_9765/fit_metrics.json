@@ -18,7 +18,7 @@
   "mem_probe": {
     "via": "import",
     "module": "pheasy_gpu.core.optimizer",
-    "file": "<gpu-host>:/home/software/pheasy-gpu-gh/core/optimizer.py",
+    "file": "<software>/pheasy-gpu-gh/core/optimizer.py",
     "md5": "846e8322f61a4467ddd1884b630745c1"
   },
   "driver_md5": "f069d1aa9a3af63a3242a1882ac84bfe",
@@ -65,11 +65,11 @@
     "manifest_code": {
       "optimizer": {
         "md5": "846e8322f61a4467ddd1884b630745c1",
-        "path": "<gpu-host>:/home/software/pheasy-gpu-gh/core/optimizer.py"
+        "path": "<software>/pheasy-gpu-gh/core/optimizer.py"
       },
       "run_pheasy": {
         "md5": "9390b4cd2a5416e6e8332d71a261512f",
-        "path": "<gpu-host>:/home/software/pheasy-gpu-gh/run_pheasy.py"
+        "path": "<software>/pheasy-gpu-gh/run_pheasy.py"
       }
     },
     "present": {

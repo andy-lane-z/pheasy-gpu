@@ -109,7 +109,7 @@ CUDA_VISIBLE_DEVICES=0,1,2,3,4,5
 [RFE] Round   3: n_active=    3  CV_RMSE=6.335423e-02 (+-1.44e-03)  nonzero=3
 [RFE] argmin: n_active=6, CV=1.011332e-04
 [RFE] selected: n_active=6, CV=1.011332e-04 (+-3.15e-06)
-/home/wangchaoyue852/software/pheasy-gpu-validation/20260906_mg2c60/src/pheasy_gpu/core/gpu_backend.py:1027: UserWarning: Sparse CSR tensor support is in beta state. If you miss a functionality in the sparse tensor support, please submit a feature request to https://github.com/pytorch/pytorch/issues. (Triggered internally at /pytorch/aten/src/ATen/SparseCsrTensorImpl.cpp:53.)
+<software>/pheasy-gpu-validation/20260906_mg2c60/src/pheasy_gpu/core/gpu_backend.py:1027: UserWarning: Sparse CSR tensor support is in beta state. If you miss a functionality in the sparse tensor support, please submit a feature request to https://github.com/pytorch/pytorch/issues. (Triggered internally at /pytorch/aten/src/ATen/SparseCsrTensorImpl.cpp:53.)
   return t.sparse_csr_tensor(crow, ccol, cval, size=m.shape,
 [GPU-SM] SpMV on 1 device(s), dtype=float64
 [RFE] START n_features=24, step=0.50, cv=3, min_features=3, patience=2, solver=qr, ridge_alpha=0.00e+00
@@ -138,14 +138,14 @@ CUDA_VISIBLE_DEVICES=0,1,2,3,4,5
 [RFE] selected: n_active=6, CV=1.011332e-04 (+-3.15e-06)
 [VALIDATE] twolevel/6_gpu PASS 2.47s
 {"passed": 14, "failed": 0}
-cluster: /home/wangchaoyue852/software/pheasy-gpu-validation/20260906_mg2c60/si_chain_gpu_v2/cluster.log
-constraints: /home/wangchaoyue852/software/pheasy-gpu-validation/20260906_mg2c60/si_chain_gpu_v2/constraints.log
-sensing: /home/wangchaoyue852/software/pheasy-gpu-validation/20260906_mg2c60/si_chain_gpu_v2/sensing.log
-fit: /home/wangchaoyue852/software/pheasy-gpu-validation/20260906_mg2c60/si_chain_gpu_v2/fit.log
+cluster: <software>/pheasy-gpu-validation/20260906_mg2c60/si_chain_gpu_v2/cluster.log
+constraints: <software>/pheasy-gpu-validation/20260906_mg2c60/si_chain_gpu_v2/constraints.log
+sensing: <software>/pheasy-gpu-validation/20260906_mg2c60/si_chain_gpu_v2/sensing.log
+fit: <software>/pheasy-gpu-validation/20260906_mg2c60/si_chain_gpu_v2/fit.log
 {
-  "checkout": "/home/wangchaoyue852/software/pheasy-gpu-validation/20260906_mg2c60/src/pheasy_gpu",
-  "python": "/home/wangchaoyue852/miniconda3/envs/wc/bin/python",
-  "workdir": "/home/wangchaoyue852/software/pheasy-gpu-validation/20260906_mg2c60/si_chain_gpu_v2",
+  "checkout": "<software>/pheasy-gpu-validation/20260906_mg2c60/src/pheasy_gpu",
+  "python": "<conda>/envs/wc/bin/python",
+  "workdir": "<software>/pheasy-gpu-validation/20260906_mg2c60/si_chain_gpu_v2",
   "gpu_requested": true,
   "gpu_calls": [
     {
@@ -171,14 +171,14 @@ fit: /home/wangchaoyue852/software/pheasy-gpu-validation/20260906_mg2c60/si_chai
   },
   "passed": true
 }
-cluster: /home/wangchaoyue852/software/pheasy-gpu-validation/20260906_mg2c60/si_chain_cpu_explicit/cluster.log
-constraints: /home/wangchaoyue852/software/pheasy-gpu-validation/20260906_mg2c60/si_chain_cpu_explicit/constraints.log
-sensing: /home/wangchaoyue852/software/pheasy-gpu-validation/20260906_mg2c60/si_chain_cpu_explicit/sensing.log
-fit: /home/wangchaoyue852/software/pheasy-gpu-validation/20260906_mg2c60/si_chain_cpu_explicit/fit.log
+cluster: <software>/pheasy-gpu-validation/20260906_mg2c60/si_chain_cpu_explicit/cluster.log
+constraints: <software>/pheasy-gpu-validation/20260906_mg2c60/si_chain_cpu_explicit/constraints.log
+sensing: <software>/pheasy-gpu-validation/20260906_mg2c60/si_chain_cpu_explicit/sensing.log
+fit: <software>/pheasy-gpu-validation/20260906_mg2c60/si_chain_cpu_explicit/fit.log
 {
-  "checkout": "/home/wangchaoyue852/software/pheasy-gpu-validation/20260906_mg2c60/src/pheasy_gpu",
-  "python": "/home/wangchaoyue852/miniconda3/envs/wc/bin/python",
-  "workdir": "/home/wangchaoyue852/software/pheasy-gpu-validation/20260906_mg2c60/si_chain_cpu_explicit",
+  "checkout": "<software>/pheasy-gpu-validation/20260906_mg2c60/src/pheasy_gpu",
+  "python": "<conda>/envs/wc/bin/python",
+  "workdir": "<software>/pheasy-gpu-validation/20260906_mg2c60/si_chain_cpu_explicit",
   "gpu_requested": false,
   "gpu_calls": [],
   "natoms": 16,

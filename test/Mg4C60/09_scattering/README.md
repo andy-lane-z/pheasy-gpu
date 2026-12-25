@@ -47,7 +47,7 @@ material for scattering-rate / mean-free-path figures.
 | case | source hdf5 | fc2 | fc3 |
 |---|---|---|---|
 | 3.5 A | 3090: Mg4C60_8cube_b3_wigner/kappa-m888.hdf5 | 313d0f61 | 6683f98e |
-| 3.0 A | jzzn: Mg4C60_wigner_b2/kappa-m888.hdf5 | 313d0f61 | d78fbaf2 |
+| 3.0 A | 集群 J: Mg4C60_wigner_b2/kappa-m888.hdf5 | 313d0f61 | d78fbaf2 |
 
 Both runs: phono3py 3.24.0, Wigner RTA, 8x8x8 mesh, 150 irreducible q-points,
 384 branches (128-atom primitive cell), 300 K, isotope scattering on.

@@ -145,9 +145,9 @@ class TestGpuRfe(unittest.TestCase):
         original_cv = opt._cv_rmse
         checked = []
         def audit(A, y, idx, solve, splits, **kw):
-            def resident_solve(cols, rows):
+            def resident_solve(cols, rows, **kw):
                 with patch.object(gb, "_to_numpy", side_effect=AssertionError("CV coefficient download")):
-                    coef = solve(cols, rows)
+                    coef = solve(cols, rows, **kw)
                 self.assertTrue(coef.is_cuda)
                 checked.append(coef.numel())
                 return coef

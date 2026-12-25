@@ -49,7 +49,7 @@ passes, `dev/test_cli_harmonic_chain.py --gpu` recovers the true Si fc2 to
 need a live device report `CUDA unavailable` on a CPU-only host). Re-record this
 count on the GPU host whenever `dev/` changes: the suite does not run in CI, so
 a stale count is worse than no count.
-LASSO/ALASSO default to debias (`PHEASY_LASSO_DEBIAS=1`): refit OLS on
+LASSO defaults to debias, ALASSO does not (since 24 December 2026, see README; `PHEASY_LASSO_DEBIAS=1/0` sets both): refit OLS on
 selected support, including full support; only empty support is skipped.
 `results["pre_debias_coef"]` preserves physical-coordinate coefficients before
 debias (without the final output threshold). Operator debias uses LSQR, with
@@ -93,11 +93,12 @@ from CPU-emulated scheduler tests.
 
 Dense OLS/Ridge and opt-in dense streamed TSQR use CUDA float64 kernels.
 
-`PHEASY_GPU_RFE_RESIDENT=1` retains dense matrices or sparse/TwoLevel factors and targets across RFE subset solves and CV predictions. It supports OLS and positive-alpha Ridge subsets and requires `n_jobs=1` (the existing Jacobi option applies only to operator inputs; `jacobi_applied` reports actual use), with a conservative workspace budget checked before upload. Metadata exposes `resident_subset_inputs` and `resident_fallback_reason`. Dense fits cache CV row indices and the current support matrix on CUDA; sparse/TwoLevel fits reuse factors through vector scatter/gather views without constructing subset matrices. Their solver is CGLS (`gpu_rfe_resident_iterative`), with per-solve convergence diagnostics and `PHEASY_LSQR_ATOL/BTOL/MAXITER` controls; nonconvergence aborts before elimination. `resident_row_index_uploads`, `resident_column_index_uploads`, and `resident_subset_builds` count this work. The pre-upload budget includes the support matrix and index caches (`resident_index_cache_budget_bytes`). An allocation failure during recursion currently aborts the fit; only initial input-upload failures use the fallback path. Training-fold coefficients and validation residuals stay on CUDA; only per-fold RMSE scalars are downloaded. BIC/AIC residual sums are reduced on CUDA and only RSS scalars are downloaded. With GPU ranking enabled, full-fit coefficients stay on CUDA until a tied/nonfinite importance requires NumPy fallback or the final public coefficient vector is produced. Verbose logs download only the nonzero count. With GPU ranking disabled, coefficients are downloaded each round for CPU importance calculation. Column norms are computed on CPU, uploaded once, then reused for CUDA importance and operator Jacobi scaling. Fold aggregation, support updates, patience and selection remain CPU. Metadata exposes `cv_fold_scoring="gpu"`. This is input residency, not a fully resident RFE loop. The existing validator supports `--benchmark-ridge-rfe --benchmark-rows 6000 --benchmark-columns 256` to compare CPU, legacy GPU and resident-input GPU fits. Add `--benchmark-input csr|twolevel` for sparse fixtures (10% density; TwoLevel uses identity NS). On the local RTX 4060, a 6000×256 CSR fixture gave CPU 0.3193 s versus resident GPU 0.5210 s median over three fits, with relative prediction difference 4.06e-10 (`tmp/csr_bench130.json`). A smaller 1200×96 TwoLevel fixture was also slower on GPU. These synthetic results do not establish a sparse speedup; keep residency opt-in and measure the actual workload.
+`PHEASY_GPU_RFE_RESIDENT=1` retains dense matrices or sparse/TwoLevel factors and targets across RFE subset solves and CV predictions. It supports OLS and positive-alpha Ridge subsets and requires `n_jobs=1` (the existing Jacobi option applies only to operator inputs; `jacobi_applied` reports actual use), with a conservative workspace budget checked before upload. Metadata exposes `resident_subset_inputs` and `resident_fallback_reason`. Dense fits cache CV row indices and the current support matrix on CUDA; sparse/TwoLevel fits reuse factors through vector scatter/gather views without constructing subset matrices. Their solver is CGLS (`gpu_rfe_resident_iterative`), with per-solve convergence diagnostics and `PHEASY_LSQR_ATOL/BTOL/MAXITER` controls; nonconvergence aborts before elimination. `resident_row_index_uploads`, `resident_column_index_uploads`, and `resident_subset_builds` count this work. The pre-upload budget includes the support matrix and index caches (`resident_index_cache_budget_bytes`). An allocation failure during recursion currently aborts the fit; only initial input-upload failures use the fallback path. Training-fold coefficients and validation residuals stay on CUDA; only per-fold RMSE scalars are downloaded. BIC/AIC residual sums are reduced on CUDA and only RSS scalars are downloaded. With GPU ranking enabled, full-fit coefficients stay on CUDA until a tied/nonfinite importance requires NumPy fallback or the final public coefficient vector is produced. Verbose logs download only the nonzero count. With GPU ranking disabled, coefficients are downloaded each round for CPU importance calculation. Column norms are computed on CPU, uploaded once, then reused for CUDA importance and operator Jacobi scaling. Fold aggregation, support updates, patience and selection remain CPU. Metadata exposes `cv_fold_scoring="gpu"`. This is input residency, not a fully resident RFE loop. The existing validator supports `--benchmark-ridge-rfe --benchmark-rfe-engine subset --benchmark-rows 6000 --benchmark-columns 256` to compare CPU, legacy GPU and resident-input GPU fits. Without `subset` it times the default RFE path, the exact per-fold Gram engine, which never reaches the resident subset path. Add `--benchmark-input csr|twolevel` for sparse fixtures (10% density; TwoLevel uses identity NS). On the local RTX 4060, a 6000×256 CSR fixture gave CPU 0.3193 s versus resident GPU 0.5210 s median over three fits, with relative prediction difference 4.06e-10 (`tmp/csr_bench130.json`). A smaller 1200×96 TwoLevel fixture was also slower on GPU. These synthetic results do not establish a sparse speedup; keep residency opt-in and measure the actual workload.
 
 A matched 6000x256 sweep on a confirmed-idle RTX 3090 (Torch 2.6.0+cu124; all six devices
-verified at 0% utilization before and after; median of three warm fits) gives the clearest
-current picture:
+verified at 0% utilization before and after; median of three warm fits; two CPU threads) gives
+this picture. It predates the per-fold Gram engine that RFE now uses by default, so it describes
+`--benchmark-rfe-engine subset` only:
 
 | input | CPU | GPU (non-resident) | GPU resident | required env (reconstructed from the code paths -- the original run did not record it) |
 | --- | --- | --- | --- | --- |
@@ -128,6 +129,125 @@ solved subset; resident TwoLevel is slower than CPU here and should stay opportu
 extrapolate any of these figures to larger problems in either direction -- re-measure the actual
 workload. Prediction agreement with CPU stayed at 1e-15 (dense/CSR) and ~4e-10 (CGLS paths).
 `PHEASY_GPU_OLS_RESIDENT=1` enables CUDA-resident CGLS for `TwoLevelSM` OLS.
+
+**Memory per card.** Each card stores a row block and a column block of SM', so N cards need about
+`2 * nnz * (value bytes + 4) / N * 1.1` each, plus about 0.7 GB: 2.7e9 nonzeros in float64 take 18.4 GB
+on each of four cards and do not fit on three 24 GB cards. `PHEASY_GPU_SM=1` stores the same two blocks
+for its own products. An OLS fit used to keep both copies (22 GB instead of 11 GB per card in one run);
+it now releases the first one before it uploads the second, but `PHEASY_GPU_SM=0` avoids uploading twice.
+`results["solver_info"]` and one `[OLS GPU]` log line give the cards, the upload, column-norm and solve
+times and torch's peak memory per card (nvidia-smi also counts the CUDA context). A solve of more than a
+minute prints `[GPU CGLS] iteration ...`, then every `PHEASY_PROGRESS_SECS`.
+Test: `python -m unittest dev.test_ols_sharded`.
+
+**Fits without a sensing matrix in memory (`PHEASY_MATRIX_FREE=1`).** An element of SM' is a fixed number
+times a product of displacements, so SM' repeats the same table once per configuration. With this switch the
+fit stores the cluster table and the displacements and evaluates `SM' x` and `SM'^T r` from them
+(`core/matrix_free.py`); it is the same operator, not an approximation. The memory no longer grows with the
+number of nonzeros: 200 configurations of a 432-atom naphthalene cell (2.5e9 nonzeros, 60 GB for SM' and its
+transpose) need 0.4 GB of tables and the workspace below (counted from the arrays; not yet measured on a real
+card). `PHEASY_OLS_MATRIX_FREE=1`, the first name of the switch, still works.
+
+| method | what it needs besides the tables | for p force constants |
+|---|---|---|
+| OLS, RIDGE, LASSO, ALASSO, RFE-OLS | vectors | grows with p |
+| ARDR | dense Gram matrices, built from rows evaluated a few configurations at a time | 8 p^2 bytes each |
+| RFE-OLS-TSQR, and the options that ask for exact Gram solves | the same dense blocks as with a stored matrix | 8 p^2 bytes or more |
+
+The dense matrices are the limit of the second group: 52 GB each at p = 80,000.
+
+* Without the switch, the `-d` stage builds the stored matrix from the same tables (`DisplacementSM.stored`): one
+  pass over the atoms, every configuration at once, written straight into the final CSR arrays. Displacements
+  that are zero store nothing.
+* The `-d` stage writes `sm_prime.npz` a few configurations at a time, equal to the normally built file, and
+  never holds it in memory. The fit does not read it. `PHEASY_SM_SAVE=0` skips the file. Set the switch for `-d`
+  and `-f` alike.
+* With a GPU enabled, RIDGE, LASSO, ALASSO and RFE run on the cards without further switches
+  (`PHEASY_GPU_RIDGE_RESIDENT`, `PHEASY_GPU_LASSO_RESIDENT`, `PHEASY_GPU_RFE_RESIDENT` = `0` turn one off).
+  `PHEASY_GPU_SM=1` uploads a stored matrix; there is none here, so it only selects those solvers.
+* `PHEASY_GPU_DEVICES=0,1,...` splits the configurations between cards (one card is enough for memory).
+* `PHEASY_GPU_MF_WORKSPACE_MB` (1024): transient buffer per card; smaller when little memory is free.
+* `PHEASY_GPU_MF_CACHE_GB` (`auto`): products of displacements kept on the card between iterations, up to half
+  of the free memory; `0` recomputes everything and shows the smallest memory. The result is the same.
+* `PHEASY_MF_THREADS`: CPU threads of the operator; the same code path without a card.
+* `PHEASY_MF_NORM_CONFIGS` (4): configurations sampled for the Jacobi scaling of OLS. A scaling changes the
+  iteration count, not the solution. The other methods use exact column norms (96 s on four CPU threads for
+  the naphthalene case).
+
+A product costs more than with a stored matrix that fits in memory: keep the stored matrix for small problems.
+Methods with cross-validation repeat the solve for every fold and penalty, whatever the operator.
+
+Always float64. Limits: displacements read from files (`--disp_file` or `--disp_matrix_file`), no `--fix_fc2`; other
+combinations are refused. Test: `python -m unittest dev.test_matrix_free` (every method against the stored
+matrix, on the CPU and on the cards).
+
+`dev/bench_matrix_free.py`, run in the directory of a fit, checks the products on the machine at hand against
+rows of the normally built matrix and prints their time, speedup and peak card memory for the thread and card
+counts asked for. For the naphthalene cell (200 configurations) a product and its adjoint take 4.7 s on one CPU
+thread and 1.6 s on four. CV folds that share one operator on a card take turns, so its transient buffers exist
+once.
+
+**Direct OLS for small stored matrices (`PHEASY_OLS_DIRECT`, on by default).** With at least as many rows as columns,
+2·m·n² ≤ 2 × 10¹² and enough memory, the matrix is formed and solved like a dense one (QR, SVD if rank deficient; on
+the card when the dense solver runs there). `PHEASY_OLS_DIRECT=0` keeps the iterative solver, and so does any of
+`PHEASY_OLS_RIDGE/JACOBI/ATOL/BTOL/MAXITER`, `PHEASY_GPU_OLS_RESIDENT`, `PHEASY_GPU_TSQR`, `PHEASY_GPU_DEVICES/NGPU`,
+`PHEASY_GPU_SM_DEVICES` or a checkpoint file name of your own. The log says which solver ran.
+
+**Interrupted OLS fits (`PHEASY_OLS_CHECKPOINT`).** `run_pheasy -f -l OLS` writes the state of the iterative
+solve to `ols_checkpoint.npz` every 10 minutes. After a time limit or a crash, start the same command in the
+same directory: it continues from the last save, so at most 10 minutes are lost. The coefficients and the
+iteration count are those of an uninterrupted fit, bit for bit on the CPU, and within the reproducibility of
+the products on a card.
+
+* The file is small (about 6 MB for the naphthalene case) and is deleted once the force constants are on disk.
+  A fit shorter than the interval writes none.
+* It is used only for the problem it was written for: same forces, shape, precision, ridge and Jacobi setting,
+  and the same `A^T y`, which changes with the displacements, cutoffs and constraints. Otherwise the log says
+  what differs and the fit starts from the beginning. The number of threads or cards may change.
+* The tolerances and `PHEASY_OLS_MAXITER` may change too: a fit refused at its iteration limit keeps the file
+  and goes on with a larger limit.
+* The CPU runs LSMR and the cards CGLS. If the fit moves from one to the other, the new solver starts from the
+  coefficients reached so far and needs part of the iterations again.
+* `PHEASY_OLS_CHECKPOINT=0` turns it off, another value is the file name; `PHEASY_OLS_CHECKPOINT_SECS` (600) is
+  the interval. For timings, start without a file left by an interrupted run; `solver_info["resumed_from"]` in
+  `fit_manifest.json` and a log line tell when a fit was continued.
+* Scripts that call `Optimizer` have to set `PHEASY_OLS_CHECKPOINT`, and call `discard_checkpoint()` after
+  saving the results.
+
+With `--fix_fc2` the solver is LSQR; it is saved the same way, and its iteration limit is `PHEASY_LSQR_MAXITER`.
+The exact normal-equation solve of small problems has nothing to save. Test:
+`python -m unittest dev.test_ols_checkpoint`.
+
+**Interrupted fits of the other methods (`PHEASY_FIT_CHECKPOINT`).** RIDGE, LASSO, ALASSO, RFE-OLS, RFE-OLS-TSQR
+and ARDR are sequences of solves: one per fold and penalty, one per elimination round, a refit on all the data.
+`run_pheasy -f` keeps the results of the finished ones and the states of the running ones in `fit_checkpoint/`,
+saved every 10 minutes. The same command, started again in the same directory, takes the finished solves from
+there and continues the others. Selected penalty, support and coefficients are those of an uninterrupted fit,
+bit for bit on the CPU, and within the reproducibility of the products on a card.
+
+* Every fit has its own subdirectory, named after the method, forces, shape, precision, folds and settings
+  (options and `PHEASY_*` variables). An interrupted fit with other settings is left alone, and the log names what
+  differs. `A^T y` is compared too: with other displacements, cutoffs or constraints the fit starts from the
+  beginning. Threads, cards and memory limits may change; going from the CPU to the cards or back does the
+  unfinished work again.
+* Iteration limits may change as well. Solves that had converged are reused, and those that had hit the limit are
+  done again; refits and elimination solves go on from their last iterate.
+* The subdirectory is deleted once the force constants are on disk. A fit that is not accepted keeps it. A fit
+  shorter than the interval writes nothing.
+* What starts over after an interruption: building Gram matrices, a dense factorization (Cholesky, QR,
+  eigendecomposition) that was running, and, for LASSO and ALASSO on a small dense matrix, the whole cross-validation
+  by coordinate descent (scikit-learn) or the current fold (card).
+* `PHEASY_FIT_CHECKPOINT=0` turns it off, another value is the directory; `PHEASY_FIT_CHECKPOINT_SECS` (600) is the
+  interval. For timings, start without a directory left by an interrupted run; `results["checkpoint"]` in
+  `fit_manifest.json` tells how many solves were reused and how long the earlier runs took.
+* Scripts that call `Optimizer` have to set `PHEASY_FIT_CHECKPOINT`, and call `discard_checkpoint()` after saving
+  the results.
+
+Test: `python -m unittest dev.test_fit_checkpoint`.
+
+On a card, sparse products repeat only to rounding, so two fits of the same data differ slightly, interrupted or
+not.  The difference is set by the solver tolerance: with rounding noise added to the products of a small RIDGE
+problem, two uninterrupted fits differed by up to 4e-3 at `PHEASY_LSQR_ATOL=1e-5` and 4e-6 at the default 1e-8.
 
 CGLS stopping tests use `normar <= atol * norma * normr` or
 `normr <= btol * normb + atol * norma * normx`. `norma` is a deterministic
@@ -215,6 +335,11 @@ once the recurrence has been caught lying. Measured on the c7 operator
 - with the repair, both configurations converge in 3-516 iterations, `normr`
   matches the float64 run digit for digit, and the relative coefficient
   difference against float64 is 1.7e-7 to 2.7e-5.
+
+An accepted x is judged by one recomputed residual. It used to be recomputed once
+more after the loop, and near the floor of float32 the second value, a few per cent
+larger, turned correct solves into `true_residual_check_failed`. A `precision_floor`
+is still measured twice; the larger value is reported, under the same cap of 1e-3.
 
 The recurrence residual was measured optimistic against the recomputed one by 8x
 at alpha=1e-2, 48x at 1e-4 and 370x at 1e-6, and the true achievable relative
@@ -310,7 +435,7 @@ bounded column blocks whose size is ADAPTIVE (`_norm_block_budget`): a quarter o
 free VRAM, capped at 8 GiB and never below a 512 MiB floor
 (`PHEASY_GPU_NORM_WORKSPACE_MB` pins it instead); the earlier 64-column cap made
 them ~3.5x slower than CPU.
-The optional LASSO OLS-debias stage is reported separately as `debias_backend`
+The OLS-debias stage (on by default for LASSO, off for ALASSO) is reported separately as `debias_backend`
 and `postfit_backend`. Dense and densified-sparse debias solve the support
 least-squares on the GPU (`debias_backend="gpu_dense_lstsq"` via `gb.lstsq`);
 the resident TwoLevel path solves it with GPU CGLS on the retained operator
@@ -476,11 +601,11 @@ into both variables. No new remote deployment is implied by these examples.
 
 | Method | CPU (scipy/sklearn) | GPU (torch/cuSOLVER) |
 |---|---|---|
-| OLS | `scipy.linalg.lstsq` (gelsd SVD) | `torch.linalg.svd` + rcond solve |
-| RIDGE | grouped K-fold CV (closed form) / operator LSMR | dense grouped SVD CV; opt-in TwoLevel/operator augmented CGLS |
+| OLS | QR of `[A y]` (LAPACK), `gelsd` SVD as fallback | the same with `torch.linalg.qr`, SVD as fallback |
+| RIDGE | grouped K-fold CV, one eigendecomposition per fold / operator LSMR | the same on the GPU; opt-in TwoLevel/operator augmented CGLS |
 | LASSO | `sklearn.LassoCV` (coordinate descent) | Gram-based FISTA (GPU by default) |
-| ALASSO | ridge pilot + `LassoCV` on scaled cols | ridge pilot + FISTA with per-column weights |
-| RFE | `scipy.linalg.lstsq` per subset | dense: rank-checked QR + `gels` per subset, SVD fallback; outer CV/orchestration remains CPU |
+| ALASSO | least-squares pilot + `LassoCV` on scaled cols | least-squares pilot + FISTA with per-column weights |
+| RFE | `scipy.linalg.lstsq` per subset | dense: per-fold Gram engine on the GPU, else QR per subset with SVD fallback; outer CV/orchestration remains CPU |
 | SM loading | `sm_prime @ NS` (sparse) on CPU | `torch.sparse.mm` on GPU (**holdout_eval only**) |
 | TwoLevelSM | two sparse matvecs on CPU | `PHEASY_GPU_SM=1`: matvec split across GPUs; opt-in resident OLS/Ridge/LASSO/ALASSO use CUDA CGLS/FISTA without densifying |
 
@@ -499,13 +624,45 @@ coef (debias off) agrees to ~3.5e-4 / 5.9e-6. Set
 sklearn coordinate-descent path when you want bit-identical LASSO against the
 original pheasy.
 
-**Dense RFE uses QR for the per-subset solves**, not the SVD. QR is
+**Dense OLS and RIDGE do not use the SVD** (`core/dense_ls.py`, same algorithm on
+CPU and GPU). One FP64 SVD of a 4536 x 3678 matrix took 23 s on an RTX 3090, and
+grouped RIDGE needed six of them.
+
+* *Least squares* (OLS, debias refits, `qr_solve`): Householder QR of `[A y]`
+  without Q, one triangular solve. The solution is used only if
+  `||R||_F ||R^-1||_F`, an upper bound of the condition number, stays ten times
+  below the rank cutoff of `gelsd`, and if it satisfies the normal equations to
+  1e-10. Everything else (rank deficient, underdetermined, nearly singular)
+  goes to the SVD as before and keeps the minimum-norm solution.
+* *RIDGE CV*: one symmetric eigendecomposition of `A_tr^T A_tr` per fold (of
+  `A_tr A_tr^T` if the fold is wide) gives all penalties. The Gram matrix squares
+  the condition number, so the solutions are refined against `A_tr` until the
+  correction is below 1e-12; above 1e-8 the fold uses the SVD. The final fit is a
+  QR of `[A y; sqrt(alpha) I 0]`.
+* `results["dense_factorizations"]` counts what a fit really used, for example
+  `{"qr": 1, "eigh": 5, "svd": 0}` for 5-fold RIDGE. `PHEASY_DENSE_LSTSQ=svd`
+  restores the SVD for both methods on both devices.
+
+CPU, 4 cores, synthetic 4536 x 3678 float64: OLS 6.3 s -> 1.1 s, RIDGE (20
+penalties, 5 folds) 63.9 s -> 16.4 s; the OLS coefficients agree to 2e-13. The GPU
+has not been timed yet. Tests: `dev/test_dense_ls.py`.
+
+**Dense RFE rounds run on the GPU** (`_RFEGramCVGpu`): one Gram matrix per fold, then
+one Cholesky solve per fold and round, with the minimum-norm eigendecomposition for
+rank-deficient folds. Until this change the rounds of a "GPU" fit were solved on the
+host although the backend was reported as `gpu_rfe_subsets`; the backend now says
+where the rounds ran (`gpu_rfe_gram_exact` or `cpu_rfe_gram_exact`). GPU timings of
+RFE-OLS taken before are mostly host timings. Both engines also stop accepting a
+Cholesky factor whose smallest pivot is rounding noise: with two identical columns
+the coefficients, and so the ranking, were arbitrary. `PHEASY_RFE_GRAM_DEVICE=cpu`
+restores the host engine.
+
+Without the Gram engine (`PHEASY_RFE_GRAM_GB=0`) **dense RFE uses QR for the
+per-subset solves**, not the SVD. QR is
 backward-stable for the full-rank subsets; a historical 3090 measurement reported
-~50x faster than the FP64 SVD, but this is not a current benchmark. `qr_solve` factorizes R only (`mode="r"`, no Q materialization),
-checks its diagonal (the same threshold as `_solve_qr`), falls back to the SVD
-for rank-deficient or wide subsets, then runs the fast cuSOLVER `gels` solve;
-CUDA `gels` silently returns NaN/inf on rank-deficient inputs, so the earlier
-try/except fallback never fired. Verified `qr_solve` vs
+~50x faster than the FP64 SVD, but this is not a current benchmark. `qr_solve` is the solver above: R only, no Q, SVD for rank-deficient or wide
+subsets. It does not call cuSOLVER `gels`, which silently returns NaN/inf on
+rank-deficient inputs. Verified `qr_solve` vs
 `numpy.linalg.lstsq` to ~5e-15 (full rank).
 
 **`RFE-OLS-TSQR` (alias `RFE-TSQR`) has a GPU dense subset-solve path.** Its dense
@@ -1005,7 +1162,7 @@ coordinate descent): pristine LASSO reported `execution_backend=None` with
 | OLS | `gpu_twolevel_tsqr` | - | metrics |
 | RIDGE | `gpu_resident_iterative` | - | metrics |
 | LASSO | `gpu_twolevel_resident` | debias `gpu_cgls` | metrics |
-| ALASSO | `gpu_twolevel_resident` | debias `gpu_cgls` | metrics |
+| ALASSO | `gpu_twolevel_resident` | none by default; debias `gpu_cgls` with `PHEASY_LASSO_DEBIAS=1` | metrics |
 | RFE | `gpu_rfe_resident_iterative` | `gpu_resident_iterative` | orchestration, ranking |
 | RFE-OLS-TSQR | `gpu_rfe_resident_iterative` | `gpu_resident_iterative` | orchestration, ranking |
 
@@ -1037,9 +1194,53 @@ OLS exposes iterative stopping diagnostics in `Optimizer.results["solver_info"]`
 LSQR/LSMR warn on iteration/condition limits. Check `converged` before accepting
 the coefficients. `PHEASY_OLS_MAXITER`, `PHEASY_OLS_ATOL`, and
 `PHEASY_OLS_BTOL` configure two-level OLS; RFE uses `PHEASY_LSQR_*`.
+On the CPU the two-level products use MKL (`sparse_dot_mkl`) up to 2^31 - 1
+nonzeros, the limit of its int32 indices. Beyond that, and without MKL, they run
+on `PHEASY_SPMV_THREADS` native threads (default: the job's cores) that share the
+matrix. This case used to fall back to scipy's one-threaded product, which also
+converts all column indices of the int64 `indptr` / int32 `indices` layout of
+`load_csr` on every call. Measured on 1.94e8 nonzeros and 4 cores: 0.10 s
+instead of 0.80 s for A v, 0.11 s instead of 0.36 s for A^T u, with no extra
+memory; A v is bit-identical and A^T u agrees to 2e-15. The transpose itself has
+to be a view as well: past 2^31 - 1 nonzeros scipy's `.T` converts all indices to
+int64 (21 GB per A^T u at 2.7e9 nonzeros, one core, about 70 s per iteration in one
+production fit); `SM_primeT` now shares the arrays. `python dev/probe_spmv.py
+DIR/sm_prime.npz` measures the seconds per iteration on a node in a few minutes,
+before a long fit is started. LSMR prints its pace
+after 20 iterations and then every `PHEASY_PROGRESS_SECS` (600; 0 = off).
+
 Exact two-level column norms use bounded row products. The CPU fallback's block
 budget is `PHEASY_COL_NORM_BLOCK_BYTES` (64 MiB) and the GPU path's is adaptive
 (see "Host cost is part of the GPU path" below).
+
+The CPU loop (the definition, and the auto-mode fallback when neither the
+resident nor the streamed GPU pass fits) runs its row blocks on
+`PHEASY_COL_NORM_THREADS` threads (default: the job's cores, at most 32) and
+sums them in block order, so the result does not depend on the thread count.
+Dense-ish block products are accumulated densely instead of being sorted by
+`sum_duplicates`. On a naphthalene-sized synthetic operator (259k x 95k, 8938
+blocks) this took the loop from 19.6 min to 8.7 min on one thread and 2.3 min
+on four, with bit-identical norms. The row blocks are built as views of
+SM_prime with one index type: `core.sparse_io.load_csr` gives SM_prime int64
+`indptr` and int32 `indices`, and scipy slicing of that mixed layout casts all
+indices on every call (an 11 GB copy per 29-row block on a 1.38e9-nnz
+naphthalene 2x3x2 operator: ~2.5 s per block serially, ~400 GiB RSS with 48
+threads, measured). The loop prints its size, its real cost
+(`sum_j nnz(SM_prime[:, j]) * nnz(NS[j, :])`, which a few dense sum-rule rows
+of NS can dominate), progress every `PHEASY_COL_NORM_PROGRESS_S` seconds
+(default 300; 0 disables) and its total time. In auto mode the fallback line
+names both the resident and the streamed-pass failure. The streamed pass
+densifies NS, so it only fits a narrow NS; it now checks that before building
+the dense copy.
+
+`PHEASY_COL_NORMS_FILE=<path>.npy` makes the norms a reusable artifact: when
+the file is missing, the norms are written there (with a `<path>.npy.json`
+signature: exact sparsity hash of both factors plus a value sample) by
+whichever path computed them; when it exists and the signature matches, the
+pass is skipped. The value check has a tolerance so the float32 and float64
+builds of the same factors share one file; another dataset, cutoff or
+displacement set is refused with the reason and the file is not overwritten.
+A file without a sidecar is still accepted on its length alone, as before.
 `PHEASY_OLS_JACOBI=1` uses these norms to scale columns before LSMR and
 returns coefficients in the original units. This can help when column scales
 differ substantially. It preserves the least-squares objective (and the
@@ -1389,6 +1590,8 @@ the end-to-end holdout drops from hours to minutes.
 > grouped splits as LASSO/ALASSO/RFE. The ~1700 s / ~16 s figures above were
 > measured with the old GCV (one SVD); grouped CV costs K SVDs per fit, so
 > re-measure before quoting RIDGE timing.
+>
+> The OLS and RIDGE rows also predate the QR / eigendecomposition solvers.
 
 Verified numerics (GPU vs CPU):
 * `lstsq` vs `numpy.linalg.lstsq`: ~1e-15
@@ -1439,7 +1642,7 @@ Peak GPU memory by operation:
 |---|---|
 | SM load (`sm_prime @ NS`, CSR sparse.mm) | ~2.3 GB |
 | dense SM tensor (float64) | 0.75 GB |
-| OLS / RIDGE SVD (`U`, `S`, `Vh` + workspace) | ~3.2 GB |
+| OLS / RIDGE SVD (`U`, `S`, `Vh` + workspace; now the fallback) | ~3.2 GB |
 | RFE / TSQR QR (rank-check + `gels` + workspace) | ~2.4 GB (re-measure) |
 | LASSO / ALASSO FISTA (per-fold Gram + A_va copies) | ~0.5-1.5 GB (see note) |
 
@@ -1467,7 +1670,8 @@ else; set these first to reproduce them:
 |---|---|---|
 | `PHEASY_CV_TOL` | `max(tol, 1e-3)` | GPU CV paths run at 1e-3, not the caller's `tol` (the CPU `_LassoCVIterative` path instead uses `tol` itself) |
 | `PHEASY_CV_MAX_ITER` | `min(max_iter, 400)` | resident two-level CV cap; the dense GPU `GpuLassoCV` uses `min(max_iter, 800)` and the CPU iterative path uses `max_iter` uncapped — the three backends do NOT share a CV budget, so a cross-backend alpha* comparison must set the env vars explicitly |
-| `PHEASY_LASSO_DEBIAS` | `1` | `results["coef"]` is the OLS refit on the support, not the raw FISTA/CD solution |
+| `PHEASY_LASSO_DEBIAS` | LASSO `1`, ALASSO `0` | with `1`, `results["coef"]` is the OLS refit on the support, not the raw FISTA/CD solution |
+| `PHEASY_ALASSO_RIDGE_ALPHA` | `0` | ridge of the first estimate behind the ALASSO weights, on the scaled columns (1e-3 on the CPU and the dense GPU path until 25 December 2026; the resident path ignored it) |
 
 Run a small case twice and diff:
 
@@ -1479,7 +1683,7 @@ PHEASY_USE_GPU=0 python holdout_eval.py <data_dir> --methods OLS LASSO --n-confi
 diff <(grep -E "OLS|LASSO" gpu.out) <(grep -E "OLS|LASSO" cpu.out)
 ```
 
-OLS should match to ~1e-8 (identical SVD). LASSO/ALASSO match to ~1e-9..1e-7 in
+OLS should match to ~1e-8 (same algorithm). LASSO/ALASSO match to ~1e-9..1e-7 in
 the sparse regime (nnz < 60%), degrading to ~1e-6 as nnz -> 100%. That is the
 joint relaxation of the two solvers' stopping criteria in the near-OLS regime,
 not a GPU-specific limit.  NOTE (verified by reading the defaults, not by a GPU
@@ -1494,6 +1698,49 @@ The recheck's raw (debias-off) LASSO 3.5e-4 at ~92% nnz is a tol=1e-6 artifact,
 not a conditioning floor. To force the identical sklearn solver for a bit-exact
 LASSO diff, add `PHEASY_GPU_LASSO=0` to both runs.
 
+## Large host Gram matrices: threaded SYRK is not trustworthy
+
+OpenBLAS' multi-threaded `dsyrk` (also reached through `B.T @ B` in numpy and
+through the Cholesky `dpotrf`) returns silently wrong numbers above a size that
+depends on the CPU kernel and the thread count. With the OpenBLAS 0.3.30 of the
+scipy 1.17.1 wheel and 703-row blocks:
+
+| kernel | threads | n | sampled entries wrong |
+| --- | --- | --- | --- |
+| SkylakeX | 1 | 24000 | 0 |
+| SkylakeX | 4 | 24000 | 1.5 %, up to 0.2 of the diagonal |
+| Haswell | 4 | 28000 | 0 |
+| Haswell | 4 | 34000 | 9 %, as large as the diagonal |
+| Haswell | 8 | 40000 | 15 % |
+
+No error is raised. An exact OLS fit with 47702 coefficients on 8 threads came
+back with R^2 = 0.326 and `converged: true`, where the iterative solver on the
+same data gives 0.99998. In a 24000-column test with a known answer the old code
+declared a well-conditioned Gram "numerically singular"; the fixed code recovers
+the coefficients to 8e-15.
+
+* `core/safe_blas.py` holds the replacements. Above 8192 columns the Gram is
+  accumulated in GEMM column panels and the Cholesky is blocked (small `dpotrf`,
+  TRSM, GEMM); below that the LAPACK routine is called as before. The Gram costs
+  the same as `dsyrk`, the Cholesky about 1.5x the threaded `dpotrf`.
+* Every exact solve now checks its result against the operator: if the relative
+  normal-equation residual exceeds `max(1e-6, 10 sqrt(p eps))` it prints
+  `REJECTED` and the iterative solver takes over. The value is reported as
+  `normal_residual` in `solver_info`.
+* The eigendecomposition fallback uses `dsyevr` when numpy is linked to a
+  32-bit-integer LAPACK and n > 32766, where the `dsyevd` workspace size
+  overflows.
+* The exact path also reads its row blocks as single-index-type views now (see
+  the column-norm note above); before, each block copied every index of SM_prime.
+
+**Results produced by an exact path (`cpu_gram_exact`, `cpu_rfe_gram_exact`,
+host-Gram ARDR) with more than about 14000 columns before this change
+should be recomputed** or checked against the operator residual. Fits that went
+through CGLS/LSMR or the GPU Gram are not affected.
+
+`PHEASY_TEST_BIG_BLAS=1 python -m unittest dev.test_safe_blas` runs the
+24000-column check on your machine (5 GB, about a minute).
+
 ## Limitations
 
 * Legacy `PHEASY_GPU_SM=1` accelerates sparse matvecs while the solver iteration and NS multiplication remain on the CPU. The separate resident OLS/Ridge/LASSO/ALASSO flags keep their supported solver vectors and factors on CUDA.
@@ -1504,8 +1751,8 @@ LASSO diff, add `PHEASY_GPU_LASSO=0` to both runs.
   GPU acceleration (OLS/LASSO/ALASSO/RIDGE, and dense RFE subset solves); RFE
   orchestration/postprocessing and optional debias remain CPU.
 * `torch.linalg.lstsq` on CUDA only exposes `driver="gels"`, so `lstsq()` here
-  reimplements the SVD (gelsd) solve with `torch.linalg.svd` -- numerically
-  equivalent to scipy, at a small constant-factor cost.
+  uses QR for full-rank systems and reimplements the SVD (gelsd) solve with
+  `torch.linalg.svd` for the rest.
 * FP64 throughput on a consumer 3090 is ~1/64 of FP32. The 10-60x dense-fit
   comparison is historical and workload-specific, not a current benchmark or a
   guarantee for grouped Ridge/RFE end-to-end pipelines.

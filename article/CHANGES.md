@@ -1,0 +1,235 @@
+# Revision of the JPCL draft (2026-12-22)
+
+`pheasy-gpu_JPCL_draft.docx` is the revised draft. The first two pages are notes
+for the authors, to be deleted before submission. All figures are rebuilt from
+`figures/` (see `figures/README.md`).
+
+## Code change after the seventh pass: fits without a sensing matrix in memory
+
+* `PHEASY_MATRIX_FREE=1` evaluates SM′ from the displacements instead of loading it (`core/matrix_free.py`,
+  `GPU.md`), for all methods. For naphthalene the stored sparse matrix and its transpose take about 60 GB, the
+  tables 0.4 GB (null space included). `sm_prime.npz` is still written, a few configurations at a time.
+* ARDR and RFE-OLS-TSQR also need dense p × p matrices (52 GB each for naphthalene), so they stay on MoS2.
+* A fit stopped by a time limit continues when the same command is started again (`ols_checkpoint.npz` for OLS,
+  `fit_checkpoint/` for the other methods). Runs that are timed must not start from such files.
+* The runs R2, R3 and R7 now use it, on one RTX 3090. The draft text still describes the stored two-level
+  operator; it changes when R2 has numbers from a real card.
+
+## Seventh pass: naphthalene is the large supercell
+
+* **System.** Pentacene is replaced by crystalline naphthalene (C10H8, P2₁/c, 36 atoms per cell) in a
+  2 × 3 × 2 supercell (432 atoms), on the 9 × 13 × 9 mesh of refs 17 and 25. Pentacene would need about
+  170 GB in sparse form (estimate).
+* **OLS only.** The production fit uses OLS; the seven methods are compared on MoS2.
+* **Figures.** Fig 4 now has three panels (time, error on unseen configurations, memory). Fig 5a compares
+  the fit with the finite-difference result instead of the methods. Table 3 has the same rows.
+* **Filled in.** SM′ is 259,200 × 103,950 with 2.7 × 10⁹ nonzeros, 201 GiB in dense float64 (8·n·pc).
+  Reference κP 0.328, κC 0.090, κ 0.418 W/m·K and 140,022 displaced supercells (ref 25).
+* **Still open.** p, the FC2 cutoff, all times, the resident memory and the κ of the fits.
+* The run list is rewritten for naphthalene (R1–R7); the MoS2 rerun is now R13.
+
+## Sixth pass: RVM removed, copied MoS2 errors withdrawn
+
+* RVM is removed from pheasy-gpu (it ran on the CPU only and needs the full Gram matrix), so the paper
+  now counts seven methods, five of them new on the command line. Changed: abstract, introduction,
+  methods paragraph, MoS2 paragraph, summary, Table 3, Figs 1a and 3 and their captions, TOC graphic.
+* Withdrawn: "all methods fit the forces equally well", "equal force error" and the error curve of
+  Fig 3c. Six methods of the MoS2 benchmark share one identical `cutoff_scan.json`, so the errors were
+  copied. The κ values differ per method and stay; their spread is unchanged (7 % to 28 %).
+  Run R13 replaces the errors.
+* The large fit is no longer said to run with every method, or on one card: placeholders [N] cards
+  and [methods run at production size].
+
+## Fifth pass: new dense solvers
+
+* OLS and RIDGE use QR and one eigendecomposition per fold instead of SVDs, on the CPU and on the GPU.
+  The sentence on the dense solvers in the "Table 1 maps…" paragraph now describes this.
+* The rounds of RFE-OLS now run on the GPU; the 172 s in Table 2 and Fig 2a were mostly host time.
+* Removed: the 6000 × 256 residency timings (0.162 / 0.338 / 0.532 s), a path RFE no longer takes.
+* Outdated until R11 is repeated: the GPU times of OLS, RIDGE, LASSO, ALASSO and RFE-OLS in the text,
+  Table 2 and Fig 2a, and the 10⁻¹⁵ agreement values of Fig 2c.
+
+## Fourth pass: the CPU speedups are withdrawn
+
+* **Withdrawn numbers.** 42–69× (dense regime), 44× / 32× (against 16 workers), 55×, > 56×,
+  "4.6 min against more than 4.3 h", and 68× / 3.7× (iterative regime), with the CPU times behind them.
+* **Why.** The dense CPU runs shared a host that other jobs kept 44 to 56 of 56 cores busy.
+  A check on 4 cores of another machine shows how far off they are: NumPy `lstsq` (SVD) on a
+  synthetic 4,536 × 3,678 float64 matrix takes 7–8 s, for a random matrix and for one with
+  condition number 10⁸. The withdrawn CPU time for the OLS fit stage was 967.6 s, and the GPU
+  time is 23.1 s. The fit stage may do more than one solve, so this check is not a replacement
+  baseline. The host load during the iterative CPU runs was not recorded.
+* **Kept.** All GPU times, all GPU–CPU agreement checks, and the residency timings
+  (0.162 / 0.338 / 0.532 s; removed in the fifth pass).
+* **Where.** Abstract, introduction, results text, Table 2, summary, Computational Methods and
+  notes page; captions of Figs 1 and 2; Figs 1b, 2a, 2b and the TOC graphic. Each place now holds
+  a red placeholder. The CPU cells of the figure CSVs are empty; the scripts draw the comparison
+  again once they are filled (run R11 of `RUNS_NEEDED.md`).
+
+## Third pass: pentacene is the large supercell
+
+* **System.** The draft now names crystalline pentacene (C22H14, P1̄, 72 atoms
+  per cell) in a 2 × 2 × 2 supercell (576 atoms). Forces come from the
+  moment-tensor potential of Legenstein et al. Wigner κ is computed at 300 K on
+  the 9 × 9 × 7 mesh that phono3py-gpu used, without isotope scattering. This
+  is stated in the abstract, introduction, P42, P46, Fig 4/5 captions, Table 3,
+  the summary and the Computational Methods. The numbers stay red placeholders
+  until the runs in `RUNS_NEEDED.md` are done.
+* **Reference.** Legenstein et al., npj Comput. Mater. 2025, 11, 29, is new
+  ref 25. Old refs 25–27 become 26–28, and their citations in the outlook and
+  the Methods are renumbered.
+* **Comparison point.** P46 quotes phono3py-gpu: with the potential of ref 25,
+  κC is 32.6 % of κ at 300 K.
+* **Figures.** `system.csv` of Figs 4 and 5 now holds the pentacene name,
+  supercell and mesh, so the panel titles name it.
+
+## Second pass: Mg4C60 and Mg2C60 removed
+
+Neither magnesium–fullerene system is used any more. The large-supercell
+application is now a template for a system still to be computed; the runs are
+in `RUNS_NEEDED.md`.
+
+* **Text.** Every Mg4C60 number has been removed from the abstract, the
+  introduction, the engine description, Tables 1–3, the speed and agreement
+  section, the application section, the outlook, the summary, the
+  Computational Methods, the Supporting Information and the data availability
+  statement. Where the paper needs a number from the new system, red bracketed
+  text names it.
+* **Figure 1.** Callouts (c) and (d) now state the memory scaling, O(nnz) and
+  1/k of the nonzeros per card, instead of Mg4C60 values. The shard bars are
+  marked as schematic. Panel (a) marks the six methods that pheasy does not
+  offer on its command line.
+* **Figure 2b.** The Mg4C60 RIDGE slice is gone; the panel shows LASSO and
+  ALASSO on MnIn2Se4.
+* **Figures 4 and 5.** These are now `fig4_large_production` and
+  `fig5_large_wigner`. Each has its scripts and CSV headers ready. A panel whose
+  CSV is still empty is drawn as a frame marked DATA PENDING.
+  * Fig 4: GPU time against configurations, GPU against CPU at production size,
+    grouped holdout by method, and memory (pheasy 0.0.2, dense A, Gram, resident).
+  * Fig 5: Wigner κ by method against a reference, κ against configurations,
+    and cumulative κP and κC against frequency.
+* **TOC graphic.** The memory half has become the method count: 2 fitting
+  methods on the pheasy command line against 8 in pheasy-gpu.
+* **Tables.** In Table 2, the two Mg4C60 rows are replaced by one placeholder
+  row. Table 3 is now Wigner κ by fitting method, with a reference row.
+
+## Advantages now stated with numbers
+
+| Advantage | Number | Where in the draft |
+|---|---|---|
+| Speed | **pending**: GPU times are measured (five methods in 4.6 min on MnIn2Se4); the CPU baseline is run R11 | abstract, Table 2, Figs 1b, 2a, 2b, TOC, text |
+| Same answer as the CPU | exact solves agree to 10⁻¹⁵; LASSO selects the same penalty, support and RMSE | Fig 2c, 2d, text |
+| More methods | 7 against 2 (OLS, LASSO) in the released pheasy 0.0.2 and 3 (with adaptive LASSO) in its development version | abstract, introduction, Fig 1a, TOC |
+| Memory, as a scaling | pheasy needs 8·n·(pc + p) bytes; pheasy-gpu needs only the nonzeros of SM′ and NS | introduction, Fig 1c |
+| Drop-in use | inputs and scripts unchanged; GPU errors raise instead of falling back silently; every fit certified by a manifest | Fig 1a, text |
+| Method choice needs fast fits | MoS2: κ differs by up to 28 % between fits of equal force error | abstract, Fig 3, text |
+| Naphthalene (432 atoms): memory, production speedup, κ | **pending**: see `RUNS_NEEDED.md` | abstract, Fig 4, Fig 5, Tables 2–3 |
+
+Main text about 2,800 words, Computational Methods 340, abstract 146 (limit 150).
+
+## Comparison with the official pheasy paper
+
+* Ref 12 is now (a) the paper of the code, npj Comput. Mater. 2026, 12, 343, and (b) the 2022 paper on invariance
+  conditions that was cited alone before. Both were checked, so the asterisk is gone.
+* Statements about pheasy now say which version they describe: the released 0.0.2 or the development version of
+  December 2026 (commit `555e64a`). The adaptive LASSO of the latter is no longer presented as missing.
+* Agreement and time per stage against both versions: `RUNS_NEEDED.md`, "Official pheasy".
+* Table 3 has the measured values of the 100-pair fit.
+* The sensing matrix is now built for all configurations at once in sparse form. The draft and Fig 1a no longer
+  call the stages before the fit unchanged, and the outlook no longer says that they dominate large calculations.
+
+## Eighth pass: the official pheasy as the baseline (24 December 2026)
+
+* **Fig 2, Table 2 and the speed and accuracy text are new.** They compare whole runs of the official examples (NaCl, Si,
+  SrTiO3) and of MnIn2Se4 with the official pheasy, version by version and stage by stage: time, memory, force constants.
+  The old panels (single fits on a shared host, GPU–CPU agreement) are gone; what is still valid is in the text and in
+  the lower half of Table 2. `dev/official_examples.py` repeats the comparison on any machine.
+* **Which coefficients a method keeps is now checked against other codes** (scikit-learn/hiPhive, the official adaptive
+  LASSO), with κ of silicon as the measure (Fig 2e).
+* **ALASSO is no longer refitted after the selection.** The refit lowered κ by about 8 % on silicon and moved it away
+  from the official pheasy, from hiPhive and from the known answer of a synthetic test. All ALASSO values made before
+  this change (MoS2, Fig 3) need a rerun: run R13. `PHEASY_LASSO_DEBIAS=1` gives the old behaviour.
+* **Sixth order was wrong before this pass.** A tolerance in the null-space step removed every free constant of a
+  sixth-order fit. Second to fifth order were not affected. `dev/test_high_order.py` covers it.
+* pheasy-gpu now reads the input files and options of the official examples unchanged.
+* **Three slow or large steps outside the solvers.** Writing `fc3.hdf5` and `fc4.hdf5` took most of the fit stage of
+  small systems; only the blocks that hold constants are now compressed, in threads. The ShengBTE text files are
+  formatted a block at a time. All files are identical to the ones before. The dense sensing matrix of a sparse product
+  no longer makes a dense copy of the null space, which had run out of 15 GB on the full SrTiO3 example,
+  and row blocks of a sparse matrix are views instead of copies (6.8 to 3.6 GB there)
+  (`dev/test_compact_fc3.py`, `dev/test_shengbte_text.py`, `dev/test_dense_product.py`).
+
+## Ninth pass: every option of the official pheasy (25 December 2026)
+
+`dev/official_options.py` runs 24 combinations of options through both programs. All agree now: 2e-15 to 3e-13 for OLS,
+2e-11 for LASSO on the same basis. What the comparison found, all in pheasy-gpu:
+
+* **`--mode AIMD` stopped with an error** when the residual force was subtracted.
+* **`espresso.fc` of a polar crystal held the total constants without Born charges.** It now holds the short-range part
+  and the Born charges, as q2r.x and pheasy write it. The reader of the XML format failed on Python 3.9 and later and
+  mixed up the cells of a supercell with unequal sides.
+* **`--no-alpha_auto --std -l LASSO` read `--alpha_min` and `--alpha_max` in another unit than pheasy.** The automatic
+  grid, which every other result of the article uses, was not affected. The LASSO fit of the full SrTiO3 example
+  (Fig 2, Table 2) was, and has been measured again, now also without the refit that pheasy does not do: 892 s instead of
+  272 s (the penalties are 65 times smaller), a minimum inside the grid instead of at its lower end, and constants closer to
+  the shipped ones (FC3 2.2 %, FC4 14 %). Two groups of configurations left out of the fit show that the refit does not
+  help at the selected penalty of this example (README).
+* `--offset` is accepted as another name of `--rforce`; `--fix_fc2` no longer makes a dense copy of the null space.
+
+What still differs, and why, is in the README, "Same results as pheasy".
+
+## Tenth pass: the choices that differ from pheasy, tested against the literature (25 December 2026)
+
+* **Rotational conditions of polar crystals are now those of pheasy.** With `--rasr` and `--nac 3` the conditions
+  include the moments of the dipole-dipole part (Lin, Poncé, Marzari, npj Comput. Mater. 2022, 8, 236). Seven more
+  combinations of options agree with pheasy, 31 in all.
+* **ALASSO starts from least squares** instead of a ridge fit, as in Zou's method, ALAMODE and the pheasy paper; the
+  resident GPU path did so already. On silicon with 2 to 8 configurations the force error is up to 17 % lower and never
+  more than 1 % higher; κ is the same within the noise. Repeating the weights, as the code of pheasy and hiPhive do, or
+  computing them again in every fold improved neither the forces nor κ and is not used.
+* **LASSO keeps its refit, but the refit is not better in general.** With it the forces are predicted less well, and κ comes
+  out a little low instead of too high: closer to a dense set of known constants, further from a sparse one (Fig 2e
+  text, README). `PHEASY_LASSO_DEBIAS=0` gives the LASSO of pheasy, hiPhive and ALAMODE.
+* **Fewer equations than unknowns.** The dense CPU solver kept singular values that are only rounding: silicon with one
+  configuration gave constants a million times too large. It now has the cutoff of the GPU solver. Full-rank fits are
+  unchanged.
+* **ALASSO on a card without enough memory** fell back to plain LASSO without saying so. It now falls back to ALASSO.
+* **Fig 2e and its text.** The ALASSO row is new. The κ of known constants came from one draw of the noise, which happened to
+  be a low one; it is now the mean of ten draws (`selection_known.csv`). The text also gives what pheasy's LASSO does at
+  its default tolerance.
+* ALASSO values made before this change (MoS2, Fig 3) need the rerun R13 in any case.
+
+## Corrections
+
+1. **pheasy-gpu extends pheasy's methods; it does not keep them.** The pheasy
+   0.0.2 command line offers only OLS and LASSO (`basic_io.py`, option
+   `-l/--model`). Its ridge code is not exposed. It forms SM′ and A as dense
+   float64 arrays before fitting (`run_pheasy.py`). The draft said pheasy-gpu
+   "keeps its fitting methods".
+2. **"ALM reference" for MoS2.** In AutoZT, `METHOD=alm` names the
+   random-displacement mode, not ALAMODE. The reference is the converged
+   production result of the same workflow: pheasy-gpu RFE-OLS-TSQR at 6.50 Å,
+   138 × 138 × 1 mesh, κ2D = 100.8 W m⁻¹ K⁻¹.
+3. **Units.** Memory is quoted in GiB throughout, as in the figures.
+4. **Figure panels and captions** now match the new figures:
+   * Fig 2 compares with the official pheasy: time, memory, force constants, time per stage, selected coefficients.
+   * Fig 3b now shows κ at the selected cutoff and Fig 3c the spread across methods.
+
+## Open data question (in red on the notes page)
+
+In AutoZT-benchmark `MoS2/pheasy-gpu_8methods`, six methods (OLS, RIDGE,
+LASSO, ALASSO, RFE-OLS, RFE-OLS-TSQR) report the same in-sample fit error, to
+all 16 digits, at every cutoff. Answer: their `cutoff_scan.json` files are byte-identical
+copies. See the sixth pass and run R13.
+
+## Placeholders still open
+
+* Authors, affiliations and e-mail.
+* The literature check on GPU regression in other codes.
+* GPU times on a host with idle cores (runs R5a and R11) and every GPU speedup.
+* Data-center GPU timings.
+* The force source for MnIn2Se4.
+* The naphthalene results (`RUNS_NEEDED.md`).
+* Acknowledgments and Supporting Information contents.
+* License, release version and DOI.
+* The references marked with an asterisk.

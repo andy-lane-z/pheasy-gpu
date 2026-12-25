@@ -86,6 +86,48 @@ class GramEngineTests(unittest.TestCase):
                 self.assertIn("exact Gram CV from round 0", log)
                 self._assert_matches_reference(got, rounds)
 
+    def test_gpu_engine_gives_the_host_engine_s_numbers(self):
+        """_RFEGramCVGpu on a CPU torch device: same rounds, support, coefficients."""
+        try:
+            import torch
+        except ImportError:
+            self.skipTest("Torch required")
+        dup = np.hstack([self.A, self.A[:, 30:33]])          # rank deficient: eigh branch
+        up = lambda A, dtype=None: torch.as_tensor(np.ascontiguousarray(A)).to(dtype or torch.float64)
+        splits = opt._make_cv_splits(len(self.y), 4, 0, int(self.env["PHEASY_CV_GROUP_SIZE"]))
+        with patch.object(gb, "_to_torch", up):
+            for M in (self.A, self.A.astype("f4"), sp.csr_matrix(self.A), dup):
+                for ridge in (0.0, 1e-3):
+                    cols = np.arange(M.shape[1])
+                    host = opt._RFEGramCV(M, self.y, cols, splits, ridge_alpha=ridge)
+                    dev = opt._RFEGramCVGpu(gb, M, self.y, cols, splits, ridge_alpha=ridge, block_rows=97)
+                    for loc in (cols, cols[::3]):
+                        h, d = host.round(loc), dev.round(loc)
+                        tol = 1e-7 if M is dup else 1e-10
+                        np.testing.assert_allclose(d[0], h[0], rtol=0, atol=tol * np.abs(h[0]).max())
+                        np.testing.assert_allclose(d[1:], h[1:], rtol=1e-8)
+                    self.assertEqual(dev.methods, host.methods)
+
+    def test_device_choice(self):
+        splits = opt._make_cv_splits(len(self.y), 4, 0, 30)
+        cols = np.arange(self.A.shape[1])
+        make = lambda M: type(opt._rfe_gram_cv(M, self.y, cols, splits)).__name__
+        S = sp.csr_matrix(self.A)
+        with patch.object(opt, "_RFEGramCVGpu", wraps=opt._RFEGramCVGpu) as G, \
+                patch.object(opt, "_gpu", return_value=gb), contextlib.redirect_stdout(io.StringIO()):
+            G.fits.return_value = True
+            G.side_effect = lambda *a, **k: G
+            self.assertIs(opt._rfe_gram_cv(self.A, self.y, cols, splits), G)     # dense: GPU
+            self.assertEqual(make(S), "_RFEGramCV")                                # other input: host
+            with patch.dict(os.environ, {"PHEASY_RFE_GRAM_DEVICE": "gpu"}):
+                self.assertIs(opt._rfe_gram_cv(S, self.y, cols, splits), G)
+            with patch.dict(os.environ, {"PHEASY_RFE_GRAM_DEVICE": "cpu"}):
+                self.assertEqual(make(self.A), "_RFEGramCV")
+            G.side_effect = RuntimeError("CUDA out of memory")
+            self.assertEqual(make(self.A), "_RFEGramCV")
+            with patch.dict(os.environ, {"PHEASY_RFE_GRAM_DEVICE": "gpu"}), self.assertRaises(RuntimeError):
+                make(self.A)
+
     def test_iterative_float32_path_is_what_the_engine_replaces(self):
         # The same float32 sparse input on the old iterative path (engine off)
         # delivers an LSQR iterate; the engine delivers the exact refit.

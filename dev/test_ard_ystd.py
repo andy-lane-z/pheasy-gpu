@@ -1,16 +1,13 @@
 #!/usr/bin/env python3
-"""[FIX ARD-YSTD] / [FIX RVM-CYCLE] regression tests.
+"""[FIX ARD-YSTD] / [FIX ARD-CV] regression tests.
 
-* ARDR / RVM prune on an absolute precision threshold (lambda_t = 1e4, from
+* ARDR prunes on an absolute precision threshold (lambda_t = 1e4, from
   hiphive / trainstation).  trainstation standardizes the columns AND the
   target; --std here scaled only the columns, so the threshold sat in force
   units and the selected model depended on the units of F (measured: 18 of 1303
   features and 17 % relative error, against 586 and 0.86 % without --std).
-* fast_rvm clamped a re-estimated precision above alpha_ceiling back onto the
-  ceiling the basis already sat on: a no-op that won every step until
-  max_steps (and the add path had the same stall).
 * [FIX ARD-CV] lambda_t is chosen by grouped CV from per-fold Grams unless one
-  value is given (PHEASY_ARDR_THRESHOLD / PHEASY_RVM_THRESHOLD).
+  value is given (PHEASY_ARDR_THRESHOLD).
 """
 import contextlib
 import io
@@ -25,7 +22,6 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from core import optimizer as opt          # noqa: E402
-from core.fast_rvm import fast_rvm         # noqa: E402
 
 
 def problem(seed=0, n=600, p=60, k=25, noise=1e-3):
@@ -51,7 +47,7 @@ class TargetStandardizationTests(unittest.TestCase):
         self.A, self.y = problem()
 
     def test_selection_does_not_depend_on_force_units(self):
-        for method in ("ARDR", "RVM"):
+        for method in ("ARDR",):
             with self.subTest(method=method):
                 a = fit(method, self.A, self.y)
                 b = fit(method, self.A, 1000.0 * self.y)
@@ -74,7 +70,7 @@ class TargetStandardizationTests(unittest.TestCase):
     def test_reported_fit_quality_is_in_force_units(self):
         # the model is fitted on y / std(y): its reported RMSE (CV or in-sample)
         # must come back in the units of y, i.e. follow a change of units exactly
-        for method in ("ARDR", "RVM"):
+        for method in ("ARDR",):
             with self.subTest(method=method):
                 a = fit(method, self.A, self.y)
                 b = fit(method, self.A, 1000.0 * self.y)
@@ -82,7 +78,7 @@ class TargetStandardizationTests(unittest.TestCase):
                                        1000.0, delta=1e-3)
                 self.assertAlmostEqual(b.metrics["rmse_path_mean"] / a.metrics["rmse_path_mean"],
                                        1000.0, delta=1e-3)
-        m = fit("RVM", self.A, self.y, PHEASY_RVM_THRESHOLD="1e4")   # one lambda_t: in-sample
+        m = fit("ARDR", self.A, self.y, PHEASY_ARDR_THRESHOLD="1e4", PHEASY_ARDR_GRAM="1")   # in-sample
         rmse = float(np.sqrt(np.mean((self.A @ np.asarray(m.results["coef"]) - self.y) ** 2)))
         self.assertAlmostEqual(m._model.best_rmse_cv_ / rmse, 1.0, delta=1e-6)
 
@@ -115,18 +111,10 @@ class ThresholdCvTests(unittest.TestCase):
         self.assertAlmostEqual(float(np.sqrt(np.mean(mse))) * s,
                                rmse[m._model.threshold_], delta=1e-6 * rmse[m._model.threshold_])
 
-    def test_rvm_cv_selects_from_the_grid(self):
-        m = fit("RVM", self.A, self.y)
-        info = m.results["regularized_solver_info"]
-        self.assertTrue(m._model.cv_evaluated)
-        rmse = {float(t): v for t, v in info["threshold_cv"].items()}
-        self.assertEqual(sorted(rmse), sorted(opt._ARD_LAMBDA_GRID))
-        self.assertEqual(info["threshold_lambda"], min(rmse, key=rmse.get))
-
     def test_explicit_threshold_disables_the_cv(self):
         # one lambda_t: no grid is searched (dense ARDR still reports the CV
         # score of that one value, as before)
-        for method, key in (("ARDR", "PHEASY_ARDR_THRESHOLD"), ("RVM", "PHEASY_RVM_THRESHOLD")):
+        for method, key in (("ARDR", "PHEASY_ARDR_THRESHOLD"),):
             with self.subTest(method=method):
                 m = fit(method, self.A, self.y, **{key: "1e5"})
                 info = m.results["regularized_solver_info"]
@@ -144,22 +132,6 @@ class ThresholdCvTests(unittest.TestCase):
         self.assertFalse(m._model.cv_evaluated)
         self.assertEqual(m._model.threshold_, 1e4)
         self.assertTrue(any("lambda_t CV unavailable" in str(x.message) for x in w))
-
-
-class RvmCycleTests(unittest.TestCase):
-    def test_precision_at_the_ceiling_does_not_stall_the_loop(self):
-        # seed 2 stalled the old loop at max_steps (an add / re-estimate whose
-        # precision lands above alpha_ceiling was a no-op that kept winning)
-        r = np.random.default_rng(2)
-        n, p, k = 200, 60, 20
-        X = r.standard_normal((n, p))
-        w = np.zeros(p)
-        w[:k] = r.standard_normal(k) * np.geomspace(3, 1e-3, k)
-        y = X @ w + 1e-3 * r.standard_normal(n)
-        out = fast_rvm(X.T @ X, X.T @ y, float(y @ y), n, y_var=float(np.var(y)),
-                       beta_iters=3, alpha_ceiling=1e6, max_steps=3000)
-        self.assertTrue(out["converged"])
-        self.assertLess(out["n_steps"], 3000)
 
 
 if __name__ == "__main__":

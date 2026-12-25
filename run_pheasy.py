@@ -20,106 +20,18 @@ from pheasy_gpu.structure.force_constants import ForceConstants
 from pheasy_gpu.core.cluster_orbit import CSGenerator, ClusterSpace
 from pheasy_gpu.core.symmetry_constraints import SymmetryConstraints
 from pheasy_gpu.core.utilities import get_exclude_set, assert_uniform_dtype
-from pheasy_gpu.core.optimizer import Optimizer
+from pheasy_gpu.core.optimizer import Optimizer, dense_product
 from pheasy_gpu.core.displacements import (
     move_atoms_simple,
     generate_displacements_from_file,
     generate_displacements_from_aimd,
-    build_sensing_matrix,
 )
-from joblib import Parallel, delayed
-
-# ===================================================================
-# [PATCH] sparse-in-worker wrapper
-# 让并行 worker 直接返回 CSR (默认 float32), 避免主进程累积大量 dense f64.
-# 拟合结果完全等价于原始路径; 下游代码无需修改.
-# [FIX] 精度由 get_sm_dtype() 决定, 不再硬编码 float32.
-# ===================================================================
-def _build_sensing_matrix_sparse(CS_full, u):
-    """Worker-side: build dense sensing block then immediately convert to CSR
-    inside the worker, so the dense f64 block (~1.3 GB) is freed before
-    pickling back to the main process.
-
-    [FIX P14-regression] the cast used to HARDCODE float32, so
-    PHEASY_SM_DTYPE=float64 was silently ignored whenever PHEASY_N_JOBS>1
-    (the parallel path): SM_prime stayed float32 and the later
-    .astype(_sm_dtype()) upcast it losslessly into a float64 *container*,
-    hiding the bug. Now it honours get_sm_dtype(); float32 is still the
-    default so the memory win is unchanged, and a float64 run pays the
-    pickle cost it asked for."""
-    import numpy as _np
-    import scipy.sparse as _sp
-    from pheasy_gpu.core.utilities import get_sm_dtype as _get_sm_dtype
-    _dt = _get_sm_dtype()
-    _mat = build_sensing_matrix(CS_full, u)
-    if _sp.issparse(_mat):
-        return _mat.tocsr().astype(_dt, copy=False)
-    return _sp.csr_matrix(_mat.astype(_dt, copy=False))
-
-
-def _build_sensing_chunk(CS_full, u_chunk):
-    """Worker-side batch wrapper: build several configs in one task.
-
-    joblib re-pickles the task args per task, and CS_full's pickle is ~100 MB,
-    so a per-config task granularity made the parent's serial pickling the
-    wall-clock bottleneck -- measured 239 s for 8 configs vs ~121 s serial
-    (Parallel ~2x SLOWER). Batching configs into contiguous chunks pickles
-    CS_full once per worker instead of once per configuration.
-    """
-    return [_build_sensing_matrix_sparse(CS_full, u) for u in u_chunk]
-
 from pheasy_gpu.core.forces import read_interatomic_forces, read_interatomic_forces_aimd
 try:  # [PATCH sm-dtype]
     from .core.utilities import get_sm_dtype as _sm_dtype
 except ImportError:
     from pheasy_gpu.core.utilities import get_sm_dtype as _sm_dtype
 
-
-
-def _cap_n_jobs_by_memory(n_jobs, cs_full, n_configs=0, per_config_bytes=0):
-    """[FIX P04] Cap joblib workers so the pickled cluster space fits in RAM.
-
-    Each worker receives its own copy of ``cs_full``; on a memory-tight node
-    that silently triggers the OOM killer and joblib reports nothing useful.
-    Override the safety margin with ``PHEASY_SM_MEM_FRACTION`` (default 0.6)
-    or bypass entirely with ``PHEASY_N_JOBS_NO_CAP=1``.
-    """
-    import os as _os
-    import pickle as _pk
-
-    if n_jobs in (0, 1):
-        return 1
-    if _os.environ.get("PHEASY_N_JOBS_NO_CAP", "").lower() in ("1", "true", "yes"):
-        return n_jobs
-    # MemAvailable (+ cgroup headroom), not MemFree: the same helper the
-    # solvers size themselves by ([FIX MEMAVAIL] in core/optimizer.py)
-    from pheasy_gpu.core.optimizer import _available_memory_bytes
-    avail = _available_memory_bytes()
-    if avail is None:
-        return n_jobs
-    try:
-        per_worker_cs = len(_pk.dumps(cs_full, protocol=_pk.HIGHEST_PROTOCOL))
-    except Exception:
-        return n_jobs
-    if per_worker_cs <= 0:
-        return n_jobs
-    # x3: pickle buffer in the parent + unpickled object in the child + slack
-    per_worker_cs *= 3.0
-    _chunk_size = max(1, int(np.ceil(n_configs / max(1, n_jobs))))
-    per_worker = per_worker_cs + _chunk_size * max(0, per_config_bytes)
-    if per_worker <= 0:
-        return n_jobs
-    frac = float(_os.environ.get("PHEASY_SM_MEM_FRACTION", "0.6"))
-    budget = max(1, int(avail * frac / per_worker))
-    n_cpu = _os.cpu_count() or 1
-    capped = max(1, min(n_jobs if n_jobs > 0 else n_cpu, budget, n_cpu))
-    if capped < n_jobs:
-        logger.warning(
-            "- PHEASY_N_JOBS=%d would need ~%.1f GB for the cluster-space copies + chunk results "
-            "but only %.1f GB is available; capping to %d worker(s).",
-            n_jobs, n_jobs * per_worker / 1e9, avail / 1e9, capped,
-        )
-    return capped
 
 
 class WorkFlow(object):
@@ -263,9 +175,27 @@ class WorkFlow(object):
             if os.path.isfile(settings.PW_HEADER_FILE):
                 scell.read_pw_header(settings.PW_HEADER_FILE)
 
+        """Long-range dipole-dipole forces: --nac -3 is official pheasy's --nac 3 --lr."""
+        if settings.NAC < 0:
+            settings.NAC, settings.REMOVE_LR = -settings.NAC, True
+        if settings.REMOVE_LR and settings.NAC != 0 and settings.FIT_IFC:
+            if settings.CUT2 is not None:
+                raise NotImplementedError(
+                    "--lr with a second-order cutoff: the dipole-dipole forces beyond the "
+                    "cutoff are not removed by this program. Fit without --c2.")
+            logger.info("--lr: all pairs of the supercell are fitted, so the second-order "
+                        "constants contain the dipole-dipole part and removing it first "
+                        "would give the same total. The total is fitted and written.")
+
+        if settings.RASR and settings.NAC and str(settings.DO_RASR).upper() == "PP" and settings.NULL_SPACE:
+            raise NotImplementedError("--do_rasr PP with --nac is not implemented; leave out --do_rasr.")
+
         """Set dielectric tensor and Born effective charges."""
         if settings.NAC != 0:
-            born_info = io.read_dielectrics(settings.BORN_FILE)
+            born = settings.BORN_FILE
+            if born == "BORN" and not os.path.isfile(born) and os.path.isfile("born.fmt"):
+                born = "born.fmt"            # the name official pheasy uses
+            born_info = io.read_dielectrics(born)
             if np.shape(born_info[1])[0] != natom:
                 logger.error("Shape of Born effective charge tensor is wrong.")
                 raise ValueError
@@ -542,9 +472,86 @@ class WorkFlow(object):
                     settings.MAX_ORDER
                 )
 
+    def _read_dataset(self, given, default, pattern, read):
+        """(configurations, atoms, 3) from the file named on the command line, else from
+        the pickle in the working directory, else from one file per configuration."""
+        ndata, natoms = self.settings.NDATA, self.scell.get_global_number_of_atoms()
+        path = given or (default if os.path.isfile(default) else None)
+        if path:
+            with open(path, "rb") as file:
+                x = np.load(file) if path.endswith(".npy") else pickle.load(file)
+            x = np.asarray(x, dtype=np.float64)
+            x = (x.reshape(-1, natoms, 3) if x.ndim == 2 and given else x)[:ndata]
+        else:
+            path = "%s ... %s" % (pattern.format(1), pattern.format(ndata))
+            x = np.array([read(pattern.format(n + 1)) for n in range(ndata)], dtype=np.float64)
+        if x.ndim != 3 or x.shape[1:] != (natoms, 3):
+            raise ValueError("%s: shape %s, expected (configurations, %d, 3)" % (path, x.shape, natoms))
+        logger.info("- %s: %d configurations." % (path, len(x)))
+        return x
+
+    def _read_displacements(self):
+        logger.info("Reading displaced configurations from file.")
+        qe = self.settings.QE
+        return self._read_dataset(
+            self.settings.DISP_MATRIX_FILE, "disp_matrix.pkl",
+            "DISP.in.{:03d}" if qe else "DISP.POSCAR.{:03d}",
+            lambda name: generate_displacements_from_file(
+                self.scell, name, "qe" if qe else "vasp").get_atomic_displacements())
+
+    def _read_forces(self, rforces):
+        """Residual forces are subtracted from per-configuration files only: matrix files
+        hold the forces to fit."""
+        qe = self.settings.QE
+        return self._read_dataset(
+            self.settings.FORCE_MATRIX_FILE, "force_matrix.pkl",
+            "DISP.out.{:03d}" if qe else "vasprun.xml.{:03d}",
+            lambda name: read_interatomic_forces(name, format="qe" if qe else "vasp") - rforces)
+
+    def _build_sensing_matrix(self, u_vecs):
+        """SM_prime as CSR for the displacements (configurations, atoms, 3)."""
+        from pheasy_gpu.core.matrix_free import DisplacementSM
+        start = datetime.datetime.now()
+        # PHEASY_N_JOBS=N: N threads; not set: the cores of the job.  At most 16: part of
+        # the work holds the interpreter lock, and more threads mostly wait for it.
+        n_jobs = int(os.environ.get("PHEASY_N_JOBS", "").strip() or 0)
+        op = DisplacementSM(self.CS_full, np.asarray(u_vecs, dtype=np.float64),
+                            threads=n_jobs if n_jobs > 0 else None)
+        op.tables.threads = min(op.tables.threads, 16)
+        dtype = np.dtype(_sm_dtype())
+        logger.info("- Sensing matrix: %d configurations at once, %d thread(s), at most %d "
+                    "nonzeros (%.2f GB)." % (op.nconf, op.tables.threads, op.explicit_nnz(),
+                                             op.explicit_nnz() * (dtype.itemsize + 4) / 1e9))
+        matrix = op.stored(dtype)
+        logger.info("- Sensing matrix: shape %s, %d nonzeros, %.2f GB (%s CSR), %.1f s."
+                    % (matrix.shape, matrix.nnz,
+                       (matrix.data.nbytes + matrix.indices.nbytes + matrix.indptr.nbytes) / 1e9,
+                       dtype.name, (datetime.datetime.now() - start).total_seconds()))
+        return matrix
+
     def run_sensing_matrix(self):
         """Create displaced configurations and construct sensing matrix."""
         settings = self.settings
+
+        from pheasy_gpu.core import matrix_free as _mfree
+        if _mfree.requested() and (settings.SENSING_MAT or settings.FIT_IFC):
+            # the fit evaluates SM_prime from disp_matrix.pkl: the file is written one
+            # configuration after the other for other uses, and not loaded
+            _mfree.check_settings(settings)
+            self.SM_prime = None
+            if settings.SENSING_MAT and _mfree.save_requested():
+                _u = self._read_displacements()
+                _t0 = datetime.datetime.now()
+                _size = _mfree.DisplacementSM(self.CS_full, _u).save_npz(
+                    self.SensingMatrixFile, _sm_dtype())
+                logger.info("PHEASY_MATRIX_FREE=1: sensing matrix of %d configurations written "
+                            "to %s (%.2f GB) in %.0f s, never held in memory."
+                            % (len(_u), self.SensingMatrixFile, _size / 1e9,
+                               (datetime.datetime.now() - _t0).total_seconds()))
+            if settings.FIT_IFC:
+                logger.info("PHEASY_MATRIX_FREE=1: the fit evaluates the sensing matrix from "
+                            "the displacements; %s is not read." % self.SensingMatrixFile)
+            return
 
         if settings.SENSING_MAT:
             start_time_sub = datetime.datetime.now()
@@ -557,78 +564,14 @@ class WorkFlow(object):
                 file_format = "vasp"
                 filename_pattern = "DISP.POSCAR.{{0:0{0}d}}".format(3)
 
-            sensing_mat_list = deque()
-
             if settings.MODE.upper() == "RANDOM":
-                if settings.DISP_FILE:
-                    logger.info("Reading displaced configurations from file.")
-                    with open("disp_matrix.pkl", "rb") as file:
-                         u_matrix = pickle.load(file)
-                    _n_jobs = int(os.environ.get("PHEASY_N_JOBS", "1"))
-                    _ndata = min(settings.NDATA, u_matrix.shape[0])
-                    _u_list = [u_matrix[n, :, :] for n in range(_ndata)]
-                    # [FIX P04] joblib 会把整个 CS_full pickle 给每个 worker
-                    # (大体系可达 GB 级/进程)。原代码既不限并发也不捕获 worker
-                    # 被 OOM-killer 干掉的情况, 日志停在 "N workers." 之后什么
-                    # 都没有, 看起来像卡死。这里: 先按可用内存压 n_jobs, 再对
-                    # worker 崩溃做串行回退。
-                    # [C1] per-config block estimate: n_rows x n_cols x
-                    # (8+4 bytes/nnz) x 0.1 density (conservative; observed
-                    # ~0.055 for 2+3-body SM). Feeds the chunk-aware cap.
-                    try:
-                        _per_cfg_bytes = int(
-                            u_matrix.shape[1] * 3
-                            * self.CS_full.total_number_of_ifcs()
-                            * 12 * 0.1)
-                    except Exception:
-                        _per_cfg_bytes = int(64e6)
-                    _n_jobs = _cap_n_jobs_by_memory(
-                        _n_jobs, self.CS_full, len(_u_list), _per_cfg_bytes)
-                    if _n_jobs != 1:
-                        logger.info(
-                            "- Parallel sensing matrix construction: {} workers.".format(_n_jobs)
-                        )
-                        try:
-                            # [FIX] joblib re-pickles task args per task; CS_full's
-                            # pickle is ~100 MB, so per-config granularity made the
-                            # parent's serial pickling dominate (Parallel measured
-                            # ~2x SLOWER than serial for 8 configs). Batch configs
-                            # into contiguous chunks: CS_full pickled once per
-                            # worker instead of once per configuration.
-                            # [C2] np.array_split gives exactly _n_jobs balanced chunks
-                            # (ceil() can strand workers: ndata=10, n_jobs=8 -> 5 chunks).
-                            _chunks = [list(c) for c in np.array_split(
-                                np.asarray(_u_list, dtype=object), _n_jobs)
-                                if len(c)]
-                            _results = Parallel(n_jobs=_n_jobs)(
-                                delayed(_build_sensing_chunk)(self.CS_full, _chunk)
-                                for _chunk in _chunks
-                            )
-                            for _res in _results:
-                                sensing_mat_list.extend(_res)
-                            del _results, _res
-                        except Exception as _e:
-                            logger.error(
-                                "- Parallel sensing-matrix workers failed (%s: %s). "
-                                "This is almost always the OOM killer: every worker "
-                                "holds its own copy of the cluster space. Falling back "
-                                "to serial construction; set PHEASY_N_JOBS=1 to skip "
-                                "this attempt next time.",
-                                type(_e).__name__, _e,
-                            )
-                            sensing_mat_list.clear()
-                            _n_jobs = 1
-                    if _n_jobs == 1:
-                        for _i, _u in enumerate(_u_list):
-                            sensing_mat = build_sensing_matrix(self.CS_full, _u)
-                            sensing_mat_list.append(sensing_mat)
-                            if (_i + 1) % 10 == 0 or (_i + 1) == len(_u_list):
-                                logger.info("- Sensing matrix: {} / {} configurations."
-                                            .format(_i + 1, len(_u_list)))
+                if settings.DISP_FILE or settings.DISP_MATRIX_FILE:
+                    u_vecs_list = self._read_displacements()
                 else:
                     logger.info(
                         "Displacing atoms randomly by {} A.".format(settings.U_VAL)
                     )
+                    u_vecs_list = []
                     for n in range(settings.NDATA):
                         filename = filename_pattern.format(n + 1)
                         disp_scell = move_atoms_simple(
@@ -636,14 +579,12 @@ class WorkFlow(object):
                             seed=None if settings.RAND_SEED is None
                             else int(settings.RAND_SEED) + n)
                         disp_scell.automatic_write(filename, file_format)
-                        u_vecs = disp_scell.get_atomic_displacements()
+                        u_vecs_list.append(disp_scell.get_atomic_displacements())
                         logger.info(
                             "- Generating displaced configuration {} of {}.".format(
                                 n + 1, settings.NDATA
                             )
                         )
-                        sensing_mat = build_sensing_matrix(self.CS_full, u_vecs)
-                        sensing_mat_list.append(sensing_mat)
 
             elif settings.MODE.upper() == "AIMD":
                 logger.info("Reading displaced configurations from AIMD trajectories.")
@@ -667,20 +608,6 @@ class WorkFlow(object):
                 u_vecs_list = deque(
                     map(lambda x: x.get_atomic_displacements(), disp_scell_list)
                 )
-                _n_jobs = int(os.environ.get("PHEASY_N_JOBS", "1"))
-                if _n_jobs != 1:
-                    logger.info(
-                        "- Parallel sensing matrix construction: {} workers.".format(_n_jobs)
-                    )
-                    _results = Parallel(n_jobs=_n_jobs)(
-                        delayed(_build_sensing_matrix_sparse)(self.CS_full, _u)
-                        for _u in u_vecs_list
-                    )
-                    sensing_mat_list.extend(_results)
-                else:
-                    for u_vecs in u_vecs_list:
-                        sensing_mat = build_sensing_matrix(self.CS_full, u_vecs)
-                        sensing_mat_list.append(sensing_mat)
 
                 F_mean = deque()
                 force_list = deque(map(lambda x: x.get_forces(), disp_scell_list))
@@ -691,37 +618,7 @@ class WorkFlow(object):
                     self.ForceMatrixFile, F=F_mat, mean=np.array(F_mean)
                 )
 
-            # FIX: avoid 577 GiB dense vstack. Stream-convert each dense
-            # block (~1.34 GB) to CSR float32 (~0.06 GB), pop as we go to
-            # release dense memory, then sparse-vstack at the end.
-            import time as _t_sm
-            print(f'[SM] streaming dense->sparse {np.dtype(_sm_dtype()).name} conversion of '
-                  f'{len(sensing_mat_list)} blocks...', flush=True)
-            _t0 = _t_sm.time()
-            _sparse_blocks = []
-            # [PATCH] worker 已返回 CSR f32, 跳过转换; 仅做格式/精度校验
-            while sensing_mat_list:
-                _b = sensing_mat_list.popleft()
-                if spmat.issparse(_b):
-                    if _b.format != 'csr':
-                        _b = _b.tocsr()
-                    if _b.dtype != np.dtype(_sm_dtype()):   # [FIX P06]
-                        _b = _b.astype(_sm_dtype())
-                else:
-                    # 串行 fallback 路径仍可能给 dense
-                    _b = spmat.csr_matrix(_b, dtype=_sm_dtype())
-                _sparse_blocks.append(_b)
-            print(f'[SM] blocks converted in {_t_sm.time()-_t0:.1f}s, vstacking...',
-                  flush=True)
-            _t0 = _t_sm.time()
-            self.SM_prime = spmat.vstack(_sparse_blocks, format='csr')
-            del _sparse_blocks
-            _mem = (self.SM_prime.data.nbytes
-                    + self.SM_prime.indices.nbytes
-                    + self.SM_prime.indptr.nbytes) / 1e9
-            print(f'[SM] vstack done in {_t_sm.time()-_t0:.1f}s: '
-                  f'shape={self.SM_prime.shape}, nnz={self.SM_prime.nnz}, '
-                                  f'mem={_mem:.2f} GB ({self.SM_prime.dtype} sparse CSR)', flush=True)
+            self.SM_prime = self._build_sensing_matrix(u_vecs_list)
             # [FIX save-speed] compressed=npz runs zlib on 30+ GB of SM data;
             # on a loaded shared box that takes hours. Store uncompressed
             # (load_npz handles both; the fit re-materializes the same CSR).
@@ -773,45 +670,51 @@ class WorkFlow(object):
             # CSR row slicing is O(nnz_of_slice). Downstream uses .dot(dense)
             # which works natively on sparse, producing dense output of size
             # (n_keep, n_free_NS) only.
-            _n_keep = 3 * natoms * settings.NDATA
-            _sm = self.SM_prime
-            if not spmat.issparse(_sm):
-                _sm = spmat.csr_matrix(_sm)
-            elif not isinstance(_sm, spmat.csr_matrix):
-                _sm = _sm.tocsr()
-            if _n_keep < _sm.shape[0]:
-                SM_prime = _sm[:_n_keep, :]
+            from pheasy_gpu.core import matrix_free as _mfree
+            _mf = _mfree.requested()
+            _fm_dtype = np.float64 if _mf else _sm_dtype()
+            if _mf:
+                _mfree.check_settings(settings)
             else:
-                SM_prime = _sm
-            if SM_prime.dtype != np.dtype(_sm_dtype()):     # [FIX P06]
-                SM_prime = SM_prime.astype(_sm_dtype())
-            _mem = (SM_prime.data.nbytes
-                    + SM_prime.indices.nbytes
-                    + SM_prime.indptr.nbytes) / 1e9
-            logger.info(
-                f'SM_prime kept sparse {SM_prime.dtype} CSR: shape={SM_prime.shape}, '
-                f'nnz={SM_prime.nnz}, mem={_mem:.2f} GB'
-            )
-            # [FIX P06] SM / NS / FM now all follow PHEASY_SM_DTYPE (default
-            # float64). float32 halves the memory at the cost of lsmr only
-            # reaching ~1e-7 relative accuracy (istop=5).
-            if _mem > float(os.environ.get('PHEASY_SM_MEM_HINT_GB', '8')):
-                logger.warning(
-                    '- SM_prime is %.1f GB in %s. Set PHEASY_SM_DTYPE=float32 '
-                    'to halve it (all matrices stay consistent).',
-                    _mem, SM_prime.dtype)
+                _n_keep = 3 * natoms * settings.NDATA
+                _sm = self.SM_prime
+                if not spmat.issparse(_sm):
+                    _sm = spmat.csr_matrix(_sm)
+                elif not isinstance(_sm, spmat.csr_matrix):
+                    _sm = _sm.tocsr()
+                if _n_keep < _sm.shape[0]:
+                    SM_prime = _sm[:_n_keep, :]
+                else:
+                    SM_prime = _sm
+                if SM_prime.dtype != np.dtype(_sm_dtype()):     # [FIX P06]
+                    SM_prime = SM_prime.astype(_sm_dtype())
+                _mem = (SM_prime.data.nbytes
+                        + SM_prime.indices.nbytes
+                        + SM_prime.indptr.nbytes) / 1e9
+                logger.info(
+                    f'SM_prime kept sparse {SM_prime.dtype} CSR: shape={SM_prime.shape}, '
+                    f'nnz={SM_prime.nnz}, mem={_mem:.2f} GB'
+                )
+                # [FIX P06] SM / NS / FM now all follow PHEASY_SM_DTYPE (default
+                # float64). float32 halves the memory at the cost of lsmr only
+                # reaching ~1e-7 relative accuracy (istop=5).
+                if _mem > float(os.environ.get('PHEASY_SM_MEM_HINT_GB', '8')):
+                    logger.warning(
+                        '- SM_prime is %.1f GB in %s. Set PHEASY_SM_DTYPE=float32 '
+                        'to halve it (all matrices stay consistent).',
+                        _mem, SM_prime.dtype)
 
             if settings.QE:
                 file_format = "qe"
                 rforce_file = "rforce.out"
-                filename_pattern = "DISP.out.{{0:0{0}d}}".format(3)
             else:
                 file_format = "vasp"
                 rforce_file = "rforce.xml"
-                filename_pattern = "vasprun.xml.{{0:0{0}d}}".format(3)
 
             if settings.RFORCE:
                 logger.info("Residual forces of perfect structure will be removed.")
+                if not os.path.isfile(rforce_file):
+                    rforce_file = rforce_file.replace("rforce", "offset")
                 rforces = read_interatomic_forces(rforce_file, format=file_format)
             else:
                 rforces = np.zeros((natoms, 3))
@@ -832,38 +735,14 @@ class WorkFlow(object):
                         settings.NDATA
                     )
                 )
-                force_list = deque()
-                #for n in range(settings.NDATA):
-                #    filename = filename_pattern.format(n + 1)
-                #    if (n + 1) in ex_set:
-                #        continue
-                #    forces = read_interatomic_forces(filename, format=file_format)
-                #   res = forces.mean(axis=0)
-                #  force_list.append(forces - rforces)
-                #  logger.info("- {}, average force per atom:".format(filename))
-                #  logger.info("\t {} eV / A".format(res))
-                with open("force_matrix.pkl", "rb") as file:
-                     f_matrix = pickle.load(file)
-                     f_matrix_use = []
-                     _n_avail = int(f_matrix.shape[0])
-                     if _n_avail < settings.NDATA:
-                         logger.warning("- force_matrix.pkl holds %d of %d requested "
-                                        "configurations; using the first %d"
-                                        % (_n_avail, settings.NDATA, _n_avail))
-                     for n in range(settings.NDATA):
-                        if n >= _n_avail:
-                            break
-                        # [FIX] --exclude was applied to SM_prime only: FM kept all
-                        # NDATA configurations, so the fit died with "Shape
-                        # mismatch: a and b should have the same number of rows".
-                        # The pre-pickle reader did filter here; the filter was
-                        # lost in the move to force_matrix.pkl.
-                        if (n + 1) in ex_set:
-                            continue
-                        f_matrix_new = f_matrix[n,:,:]
-                        f_matrix_use.append(f_matrix_new)
-                FM = np.vstack(f_matrix_use).flatten().astype(_sm_dtype())
-                if settings.EXCLUDE is not None:
+                f_matrix = self._read_forces(rforces)
+                _n_avail = len(f_matrix)
+                if _n_avail < settings.NDATA:
+                    logger.warning("- forces of %d of %d requested configurations; using the "
+                                   "first %d" % (_n_avail, settings.NDATA, _n_avail))
+                f_matrix_use = [f for n, f in enumerate(f_matrix) if (n + 1) not in ex_set]
+                FM = np.vstack(f_matrix_use).flatten().astype(_fm_dtype)
+                if settings.EXCLUDE is not None and not _mf:
                     sensing_mat_list = deque()
                     for n in range(settings.NDATA):
                         if (n + 1) in ex_set:
@@ -896,7 +775,7 @@ class WorkFlow(object):
                         )
                     for n in range(F_mean.shape[0]):
                         logger.info("\t {} eV / A".format(F_mean[n]))
-                        F_mat[3 * natoms * n : 3 * natoms * (n + 1), :] -= rforces
+                        F_mat[natoms * n : natoms * (n + 1)] -= rforces
                     FM = F_mat.flatten()
                 else:
                     force_list = read_interatomic_forces_aimd(
@@ -935,7 +814,34 @@ class WorkFlow(object):
             
             np.savez_compressed(self.ForceArrayFile, F=FM)
 
-            if settings.FIX_FC2:
+            # forces and constants that the fit does not determine: those of a fixed FC2, or of
+            # the constants that carry the rotational conditions of a polar crystal
+            self._given_forces = None
+            _phi_given = None if settings.FIX_FC2 else SymmetryConstraints.read_particular(
+                self.CS_full.get_number_of_ifcs_each_order()[2], settings)
+            if _phi_given is not None and not _mf:
+                self._given_forces = np.asarray(
+                    SM_prime @ np.pad(_phi_given, (0, SM_prime.shape[1] - len(_phi_given)))).ravel()
+
+            if _mf:
+                _u = self._read_displacements()
+                _keep = [n for n in range(min(settings.NDATA, _u.shape[0], _n_avail))
+                         if (n + 1) not in ex_set]
+                _t_mf = datetime.datetime.now()
+                _mfree.prefer_gpu()
+                SM = _mfree.DisplacementSM(self.CS_full, _u[_keep], self.NS_full)
+                _nnz_mf = SM.explicit_nnz()
+                logger.info(
+                    "Matrix-free operator: %d x %d (%d configurations, %d force constants "
+                    "before symmetry), tables %.2f GB instead of %.1f GB for the sensing "
+                    "matrix (%.3g nonzeros), built in %.1f s"
+                    % (SM.shape + (len(_keep), SM.NS.shape[0], SM.table_bytes() / 1e9,
+                                   12e-9 * _nnz_mf, _nnz_mf,
+                                   (datetime.datetime.now() - _t_mf).total_seconds())))
+                if _phi_given is not None:
+                    self._given_forces = SM.SM_prime @ np.pad(
+                        _phi_given, (0, SM.NS.shape[0] - len(_phi_given)))
+            elif settings.FIX_FC2:
                 if settings.MAX_ORDER == 2:
                     logger.info(
                         "No force constants left for fitting "
@@ -945,10 +851,8 @@ class WorkFlow(object):
                 else:
                     logger.info("Fix second-order IFCs during fitting.")
                     fc2_fmt = settings.FC2_FMT.upper()
-                    NS_harm = spmat.load_npz("ns_harm.npz").toarray()
-                    NS_anharm = self.NS_full.toarray()[
-                        NS_harm.shape[0] :, NS_harm.shape[1] :
-                    ]
+                    NS_harm = spmat.load_npz("ns_harm.npz")
+                    NS_anharm = self.NS_full.tocsr()[NS_harm.shape[0]:, NS_harm.shape[1]:]
                     if fc2_fmt == "PHONOPY":
                         if os.path.isfile("FORCE_CONSTANTS"):
                             fc2_filename = "FORCE_CONSTANTS"
@@ -968,9 +872,6 @@ class WorkFlow(object):
                         Phi2 = Phi2[0].flatten()
                     else:
                         Phi2 = Phi2.flatten()
-                    if settings.REMOVE_LR and settings.NAC != 0:
-                        # TODO
-                        pass
                 ifc2_num = self.CS_full.get_number_of_ifcs_each_order()[2]
                 # FIX: column slicing on CSR is slow; convert once to CSC.
                 if spmat.issparse(SM_prime):
@@ -985,7 +886,7 @@ class WorkFlow(object):
                 # (one vector): the anharmonic residual left in FM can be mostly
                 # noise, so the relative error and the per-config alignment gate
                 # are taken on the TOTAL forces, as in a joint fit.
-                self._fixfc2_harm_forces = np.asarray(
+                self._given_forces = np.asarray(
                     SM2_prime.dot(Phi2), dtype=np.float64).ravel()
                 FM -= SM2_prime.dot(Phi2)
                 del SM2_prime  # release ifc2 columns
@@ -1137,26 +1038,11 @@ class WorkFlow(object):
                         print(f'[SM-cache fix_fc2] loaded in {_ts.time()-_t0:.1f}s', flush=True)
                         del SM3_prime  # NS_anharm needed later for APhi=NS_anharm.dot(coef)
                     else:
-                        # Materialize NS_anharm dense if sparse
-                        if spmat.issparse(NS_anharm):
-                            _NS3 = NS_anharm.toarray().astype(_sm_dt)
-                        else:
-                            _NS3 = NS_anharm.astype(_sm_dt) if NS_anharm.dtype != _sm_dt else NS_anharm
-                        _n_thr = int(_os_p.environ.get('PHEASY_DOT_THREADS',
-                                                       _os_p.environ.get('OMP_NUM_THREADS','64')))
-                        print(f'[PATCH fix_fc2] parallel sparse.dot: '
-                              f'{SM3_prime.shape} x {_NS3.shape}, threads={_n_thr}', flush=True)
-                        SM = _np_p.empty((SM3_prime.shape[0], _NS3.shape[1]), dtype=_sm_dt)
-                        _rs = SM3_prime.shape[0]
-                        _cs = max(1, (_rs + _n_thr - 1) // _n_thr)
-                        def _fc_fix(i):
-                            s = slice(i, min(i + _cs, _rs))
-                            SM[s] = _np_p.asarray(SM3_prime[s].dot(_NS3))
-                        from joblib import Parallel as _Par, delayed as _del
-                        _Par(n_jobs=_n_thr, prefer='threads')(
-                            _del(_fc_fix)(i) for i in range(0, _rs, _cs))
-                        print(f'[PATCH fix_fc2] parallel sparse.dot done, SM={SM.shape}', flush=True)
-                        del _NS3, SM3_prime  # NS_anharm needed later for APhi=NS_anharm.dot(coef)
+                        _t0 = datetime.datetime.now()
+                        SM = dense_product(SM3_prime, NS_anharm, _sm_dt)
+                        print(f'[SM fix_fc2] {SM3_prime.shape} x {NS_anharm.shape} as a dense '
+                              f'matrix, {datetime.datetime.now() - _t0}', flush=True)
+                        del SM3_prime  # NS_anharm needed later for APhi=NS_anharm.dot(coef)
                         import time as _ts
                         _t0 = _ts.time()
                         print(f'[SM-cache fix_fc2] saving {_SM_F} '
@@ -1321,17 +1207,15 @@ class WorkFlow(object):
                                   flush=True)
                     else:
                         _lasso_twolevel = False
-                    # [ARDR-GRAM / RVM-GRAM] ARDR and the fast RVM consume a
-                    # matrix-free TwoLevelSM: their updates only need X^T X and
+                    # [ARDR-GRAM] ARDR consumes a matrix-free
+                    # TwoLevelSM: its updates only need X^T X and
                     # X^T y, which optimizer._build_gram_matrix builds from
                     # SM_prime and NS. Without this the CLI materializes
                     # sm_dense.npy and defeats the point on a large system.
                     _model_name = settings.MODEL.upper()
-                    _is_gram = _model_name in ('ARDR', 'RVM')
+                    _is_gram = _model_name == 'ARDR'
                     _gram_twolevel = (
-                        _os_p.environ.get('PHEASY_ARDR_TWOLEVEL','1').lower() in ('1','true','yes')
-                        if _model_name == 'ARDR' else
-                        _os_p.environ.get('PHEASY_RVM_TWOLEVEL','1').lower() in ('1','true','yes'))
+                        _os_p.environ.get('PHEASY_ARDR_TWOLEVEL','1').lower() in ('1','true','yes'))
                     _twolevel = ((_is_ols and _ols_twolevel)
                                  or ((_is_rfe or _is_rfe_tsqr) and _rfe_twolevel)
                                  or (_is_lasso_family and _lasso_twolevel)
@@ -1504,20 +1388,11 @@ class WorkFlow(object):
                             print(f'[SM-cache] loaded in {_ts.time()-_t0:.1f}s', flush=True)
                             del SM_prime
                         else:
-                            _NS = self.NS_full.toarray().astype(_sm_dtype())
-                            _n_thr = int(_os_p.environ.get('PHEASY_DOT_THREADS', _os_p.environ.get('OMP_NUM_THREADS','64')))
-                            print(f'[PATCH] parallel sparse.dot: {SM_prime.shape} x {_NS.shape}, threads={_n_thr}', flush=True)
-                            SM = _np_p.empty((SM_prime.shape[0], _NS.shape[1]),
-                                             dtype=_sm_dtype())     # [FIX P06]
-                            _rs = SM_prime.shape[0]
-                            _cs = max(1, (_rs + _n_thr - 1) // _n_thr)
-                            def _fc(i):
-                                s = slice(i, min(i + _cs, _rs))
-                                SM[s] = _np_p.asarray(SM_prime[s].dot(_NS))
-                            from joblib import Parallel as _Par, delayed as _del
-                            _Par(n_jobs=_n_thr, prefer='threads')(_del(_fc)(i) for i in range(0, _rs, _cs))
-                            print(f'[PATCH] parallel sparse.dot done, SM={SM.shape}', flush=True)
-                            del _NS, SM_prime
+                            _t0 = datetime.datetime.now()
+                            SM = dense_product(SM_prime, self.NS_full, _sm_dtype())
+                            print(f'[SM] {SM_prime.shape} x {self.NS_full.shape} as a dense '
+                                  f'matrix, {datetime.datetime.now() - _t0}', flush=True)
+                            del SM_prime
                             import time as _ts
                             _t0 = _ts.time()
                             print(f'[SM-cache] saving {_SM_F} ({SM.nbytes/1e9:.1f} GB)...', flush=True)
@@ -1529,6 +1404,8 @@ class WorkFlow(object):
                             except Exception as _e:
                                 print(f'[SM-cache] save fail: {_e}', flush=True)
                 FM = FM.astype(_sm_dtype())
+            if _phi_given is not None:
+                FM = (FM - self._given_forces).astype(FM.dtype)
 
             # [FIX] 值级 dtype 一致性: 容器 dtype 相同还不够, 若 float64 容器的值
             # 经 float32 往返无损, 说明是遗漏的硬编码 astype(np.float32) 被上转掩盖.
@@ -1645,6 +1522,14 @@ class WorkFlow(object):
                     logger.warning(
                         "alpha_auto derivation failed (%s); falling back to manual "
                         "--mu_min/--mu_max grid.", _e)
+            if settings.MODEL.upper() == "LASSO" and settings.STANDARDIZE and not settings.ALPHA_AUTO:
+                # official pheasy scales the columns and the forces to unit variance, this program
+                # the columns to unit norm: the same penalty on the command line means the same fit
+                _unit = float(np.std(FM)) / np.sqrt(len(FM))
+                alpha_kwargs["alpha"] = _unit * np.logspace(
+                    settings.ALPHA_MIN, settings.ALPHA_MAX, settings.NALPHA)
+                logger.info("- --std: penalties of columns and forces with unit variance, as in official pheasy; "
+                            "the alphas below are these times %.3e" % _unit)
             optimizer = Optimizer(
                 settings.MODEL,
                 nalpha=settings.NALPHA,
@@ -1693,12 +1578,6 @@ class WorkFlow(object):
                     "Regression (ARDR; sklearn ARDRegression evidence loop, lambda_t %s)."
                     % (os.environ.get("PHEASY_ARDR_THRESHOLD")
                        or "chosen by grouped CV"))
-            elif settings.MODEL.upper() == "RVM":
-                logger.info(
-                    "Fitting force constants via the fast marginal-likelihood RVM "
-                    "(Tipping & Faul 2003; active-set, no p x p factorization, "
-                    "lambda_t %s)." % (os.environ.get("PHEASY_RVM_THRESHOLD")
-                                       or "chosen by grouped CV"))
             elif settings.MODEL.upper() in ("RFE-OLS-TSQR", "RFE_TSQR", "RFE-TSQR"):
                 logger.info(
                     "Fitting force constants via strict OLS + RFE "
@@ -1712,7 +1591,7 @@ class WorkFlow(object):
             else:
                 _msg = (
                     "Unknown linear model for fitting force constants: {!r}. "
-                    "Expected one of OLS, LASSO, ALASSO, RVM, ARDR, RFE, RFE-OLS, "
+                    "Expected one of OLS, LASSO, ALASSO, ARDR, RFE, RFE-OLS, "
                     "RFE-OLS-TSQR, RIDGE."
                 ).format(settings.MODEL)
                 logger.error(_msg)
@@ -1748,6 +1627,11 @@ class WorkFlow(object):
                             break
             except Exception:
                 pass
+            # a fit cut off by a time limit continues when it is started again; =0 turns it off
+            if settings.MODEL.upper() == "OLS":
+                os.environ.setdefault("PHEASY_OLS_CHECKPOINT", "ols_checkpoint.npz")
+            else:
+                os.environ.setdefault("PHEASY_FIT_CHECKPOINT", "fit_checkpoint")
             optimizer.fit(SM, FM)
             fit_results = optimizer.results
             fit_metrics = optimizer.metrics
@@ -1755,15 +1639,15 @@ class WorkFlow(object):
             # anharmonic residual forces, so its "re" is relative to those (it
             # can sit near 1 when they are mostly noise).  Add the joint-fit
             # equivalent: the same absolute error over the TOTAL forces.
-            _hf = getattr(self, "_fixfc2_harm_forces", None)
-            if settings.FIX_FC2 and _hf is not None and "re" in fit_metrics:
+            _hf = self._given_forces
+            if _hf is not None and "re" in fit_metrics:
                 _fm64 = np.asarray(FM, dtype=np.float64).ravel()
                 _tot = float(np.linalg.norm(_fm64 + _hf))
                 if _tot > 0:
                     fit_metrics["re_total_forces"] = float(
                         fit_metrics["re"] * np.linalg.norm(_fm64) / _tot)
-                    logger.info("[fix_fc2] relative force error: %.6e of the total "
-                                "forces (%.6e of the anharmonic residual the fit saw)"
+                    logger.info("Relative force error: %.6e of the total "
+                                "forces (%.6e of the part the fit saw)"
                                 % (fit_metrics["re_total_forces"], fit_metrics["re"]))
 
             # Persist a reproducibility manifest before any material output.
@@ -1795,6 +1679,9 @@ class WorkFlow(object):
             # probing its own interpreter can load a different copy than the fit
             _code = {}
             for _cname, _cmod in (("optimizer", "pheasy_gpu.core.optimizer"),
+                                  ("matrix_free", "pheasy_gpu.core.matrix_free"),
+                                  ("ols_checkpoint", "pheasy_gpu.core.ols_checkpoint"),
+                                  ("fit_checkpoint", "pheasy_gpu.core.fit_checkpoint"),
                                   ("run_pheasy", __name__)):
                 try:
                     import hashlib as _hl
@@ -1922,20 +1809,6 @@ class WorkFlow(object):
                 logger.info("- selected features: {} of {} (zero-precision pruned)".format(
                     int(np.count_nonzero(fit_results["coef"])),
                     fit_results["coef"].shape[0]))
-            elif settings.MODEL.upper() == "RVM":
-                logger.info("- fast RVM converged after {} active-set steps.".format(
-                    fit_results.get("n_iter")))
-                logger.info("- noise precision beta: {}".format(
-                    fit_results.get("rvm_beta")))
-                _rvm_info = fit_results.get("regularized_solver_info") or {}
-                logger.info("- pruning threshold lambda_t: {}".format(
-                    _rvm_info.get("threshold_lambda")))
-                logger.info("- {} RMSE: {} eV/A".format(
-                    "in-sample (Gram mode, no CV)" if _rvm_info.get("cv_skipped") else "best CV",
-                    fit_metrics["rmse_path_mean"]))
-                logger.info("- selected features: {} of {} (evidence-pruned)".format(
-                    int(np.count_nonzero(fit_results["coef"])),
-                    fit_results["coef"].shape[0]))
             elif settings.MODEL.upper() == "RIDGE":
                 logger.info("- alpha_opt: {}".format(fit_results.get("alpha")))
             logger.info("- RMSE: {} eV/A".format(fit_metrics["rmse"]))
@@ -1986,8 +1859,8 @@ class WorkFlow(object):
                     # the anharmonic residual alone can be noise-dominated (a
                     # correct fit then "fails"), and the fixed FC2's own atom
                     # order is only tested through the total
-                    _hf = getattr(self, "_fixfc2_harm_forces", None)
-                    if settings.FIX_FC2 and _hf is not None and _hf.size == _fm_gate.size:
+                    _hf = self._given_forces
+                    if _hf is not None and _hf.size == _fm_gate.size:
                         _fit_prediction = _fit_prediction + _hf
                         _fm_gate = _fm_gate + _hf
                     _worst = 1.0
@@ -2027,6 +1900,8 @@ class WorkFlow(object):
                 FC_model.set_force_constants(Phi)
             else:
                 Phi = self.NS_full.dot(fit_results["coef"])
+                if _phi_given is not None:
+                    Phi[:len(_phi_given)] += _phi_given
                 np.savez_compressed(self.ForceConstantArrayFile, Phi=Phi)
                 FC_model.set_force_constants(Phi)
 
@@ -2050,6 +1925,9 @@ class WorkFlow(object):
             if not _skip_fc and settings.MAX_ORDER > 3:
                 FC_model.write_force_constants(settings, self.CS_full, order=4)
                 logger.info("Writing fourth-order force constants into file.")
+
+            if fit_results.get("fit_accepted", True):
+                optimizer.discard_checkpoint()
 
             end_time_sub = datetime.datetime.now()
             time_cost = end_time_sub - start_time_sub
@@ -2101,9 +1979,11 @@ class WorkFlow(object):
 
             # Symmetrize harmonic force constants
             logger.info("Symmetrizing harmonic force constants.")
-            linear_model = LinearRegression(fit_intercept=False).fit(NS_harm, Phi2)
+            _given = SymmetryConstraints.read_particular(len(Phi2), settings)
+            _given = np.zeros(len(Phi2)) if _given is None else _given
+            linear_model = LinearRegression(fit_intercept=False).fit(NS_harm, Phi2 - _given)
             Phi2_reduced = linear_model.coef_
-            Phi2_sym = np.dot(NS_harm, Phi2_reduced)
+            Phi2_sym = np.dot(NS_harm, Phi2_reduced) + _given
             FC_model.set_force_constants(Phi2_sym)
             FC_model.write_force_constants(settings, self.CS_full, order=2)
             logger.info("Writing harmonic force constants into file.")

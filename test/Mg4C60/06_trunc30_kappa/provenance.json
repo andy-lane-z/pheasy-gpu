@@ -34,7 +34,7 @@
     "asr_violation_ratio_pct_of_max_entry": 1.765
   },
   "kappa_job": {
-    "cluster": "jzzn",
+    "cluster": "cluster J",
     "jobid": "5872569",
     "chunks": 25,
     "mesh": "8x8x8",

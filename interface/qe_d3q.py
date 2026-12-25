@@ -12,7 +12,6 @@ import numpy as np
 import pheasy_gpu.constants as const
 from pheasy_gpu.basic_io import logger
 from pheasy_gpu.core.utilities import get_permutation_tensor
-from pheasy_gpu.structure.symmetry import get_ir_reciprocal_grid
 
 
 def read_ifc2(scell, clusters, filename="espresso.fc", full=True):
@@ -73,24 +72,24 @@ def read_ifc2(scell, clusters, filename="espresso.fc", full=True):
             dielectric_info.attrib["epsil"] == "true"
             and dielectric_info.attrib["zstar"] == "true"
         ):
-            has_born = True
+            has_born = "T"
             epsilon = dielectric_info.find("EPSILON").text.replace("\n", "").split()
             epsilon = np.float64(epsilon).reshape([3, 3])
             zeff = np.zeros([natom, 3, 3])
-            for i, zstar in enumerate(dielectric_info.find("ZSTAR").getchildren()):
+            for i, zstar in enumerate(dielectric_info.find("ZSTAR")):
                 zeff[i] = np.float64(zstar.text.replace("\n", "").split()).reshape(
                     [3, 3]
                 )
         else:
-            has_born = False
+            has_born = "F"
 
         Phi_tmp = np.zeros((natom, natoms, 3, 3), dtype="double", order="C")
         for i, j, k, l, m in np.ndindex((natom, natom, *dim)):
-            icell = m + l * dim[1] + k * dim[1] * dim[2]
+            icell = k + l * dim[0] + m * dim[0] * dim[1]
             Phi_blk = np.zeros([3, 3])
             for ifc_child in ifc_info.find(
                 f"s_s1_m1_m2_m3.{i+1}.{j+1}.{k+1}.{l+1}.{m+1}"
-            ).getchildren():
+            ):
                 Phi_blk += np.float64(ifc_child.text.replace("\n", "").split()).reshape(
                     [3, 3]
                 )
@@ -135,6 +134,7 @@ def read_ifc2(scell, clusters, filename="espresso.fc", full=True):
                     Phi_tmp[i, j * ndim + i_dim, k, l] = np.float64(
                         line.split()[3:]
                     ).sum()
+    Phi_tmp *= const.RY_TO_EV * const.ANGSTROM_TO_BOHR ** 2
 
     if full:
         Phi = Phi_tmp
@@ -143,11 +143,7 @@ def read_ifc2(scell, clusters, filename="espresso.fc", full=True):
         Phi = np.zeros((clus_num, 3, 3))
         for idx, orbit in enumerate(clusters):
             i, j = orbit[0].atom_index
-            Phi[idx] = (
-                Phi_tmp[i // ndim, j, :, :]
-                * const.RY_TO_EV
-                * const.ANGSTROM_TO_BOHR ** 2
-            )
+            Phi[idx] = Phi_tmp[i // ndim, j, :, :]
 
     if has_born == "T":
         return (Phi, epsilon, zeff)
@@ -208,8 +204,7 @@ def write_ifc2(Phi, scell, clusters, nac=False, xml=False):
     symbols = np.array(scell.get_chemical_symbols())[np.sort(idx)]
     symbols_full = np.array(scell.get_chemical_symbols())[scell.pmap]
     typs = scell.get_atomic_types()[scell.pmap]
-    _, weights = get_ir_reciprocal_grid(scell, dim)
-    nqpts = len(weights)
+    nqpts = ndim
 
     if xml:
         """Force constants in xml"""
@@ -337,7 +332,7 @@ def write_ifc2(Phi, scell, clusters, nac=False, xml=False):
         node.appendChild(text)
         for j, i in np.ndindex((natom, natom)):
             for k, l, m in np.ndindex(*dim[::-1]):
-                icell = m + l * dim[1] + k * dim[0] * dim[1]
+                icell = m + l * dim[0] + k * dim[0] * dim[1]
                 ifc2_part = ifc2[i, j * ndim + icell]
                 node = fc_xml.createElement(
                     f"s_s1_m1_m2_m3.{j+1}.{i+1}.{m+1}.{l+1}.{k+1}"

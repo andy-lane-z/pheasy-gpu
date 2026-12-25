@@ -38,6 +38,8 @@ class SymmetryConstraints(object):
 
     """
 
+    ParticularFile = "phi_p_harm.npz"
+
     def __init__(
         self,
         scell,
@@ -89,6 +91,7 @@ class SymmetryConstraints(object):
             self._rasr = None
         self._do_rasr = do_rasr
         self._nac = nac
+        self._particular = None
 
     @property
     def number_of_free_parameters_cluster(self):
@@ -273,7 +276,7 @@ class SymmetryConstraints(object):
                     else:
                         # Wide B: project ns onto orthogonal complement of row-space
                         _, s, Vh = _np.linalg.svd(B, full_matrices=False)
-                        tol = eps * float(s[0]) if len(s) > 0 else eps
+                        tol = eps * max(float(s[0]), 1.0) if len(s) > 0 else eps
                         r = int(_np.sum(s > tol))
                         if r > 0:
                             Vh_r = Vh[:r, :].astype(_np.float64, copy=False)  # (r, n)
@@ -407,13 +410,23 @@ class SymmetryConstraints(object):
                     _eliminated = 0
                     _skipped = 0
                     for _ci, _cm in enumerate(cons_asr):
+                        # all rows of the block at once, again after each elimination:
+                        # most rows hold already and need no product of their own
+                        _prod = None
                         for _ri in range(_cm.shape[0]):
-                            _row = _cm.getrow(_ri)
-                            _b = _row.dot(ns_mat)
+                            if _prod is None:
+                                _prod = _cm.dot(ns_mat).tocsr()
+                                _open = _np.asarray(
+                                    abs(_prod).max(axis=1).todense()).ravel() >= self._eps
+                            if not _open[_ri]:
+                                _skipped += 1
+                                continue
+                            _b = _prod[_ri]
                             _n_before = ns_mat.shape[1]
                             ns_mat = _eliminate_row(ns_mat, _b, self._eps)
                             if ns_mat.shape[1] == _n_before - 1:
                                 _eliminated += 1
+                                _prod = None
                             elif ns_mat.shape[1] == _n_before:
                                 _skipped += 1
                             if ns_mat.shape[1] == 0:
@@ -537,9 +550,11 @@ class SymmetryConstraints(object):
                 ns_mat = ns_mat.toarray()
                 blocks = [np.asarray(cm.toarray() if spmat.issparse(cm) else cm)
                           for cm in cons_rasr]
-                blocks = [b for b in blocks if b.size and np.any(b)]
-                if blocks:
-                    raw = np.vstack(blocks)
+                if self.dipole_conditions(self._rasr, self._do_rasr, self._nac):
+                    self._particular = self._particular_solution(ns_mat, np.vstack(blocks), clusters[2])
+                raw = np.vstack(blocks)
+                raw = raw[np.any(raw, axis=1)]
+                if len(raw):
                     prod = raw.dot(ns_mat)
                     _, sv, vh = np.linalg.svd(prod, full_matrices=True)
                     scale = float(np.linalg.norm(raw, axis=1).max())
@@ -632,6 +647,11 @@ class SymmetryConstraints(object):
                     )
                 )
                 spmat.save_npz("ns_harm", null_space_list[order - 2])
+                if self._particular is not None:
+                    np.savez_compressed(self.ParticularFile, phi_p=self._particular,
+                                        nac=self._nac, rasr=self._rasr)
+                elif os.path.isfile(self.ParticularFile):
+                    os.remove(self.ParticularFile)          # of an earlier run
             else:
                 logger.info(
                     "- ANHARM{} | IFC number: {:<5d} | Free IFC number: {}".format(
@@ -837,7 +857,7 @@ class SymmetryConstraints(object):
 
         if self._rasr in ["BH", "BHH"]:
             """Born-Huang rotational invariance"""
-            for iat in range(natoms):
+            for iat in range(0, natoms, ndim):
                 cons_mat = np.zeros((9, nclus * 9))
                 nac_sum = np.zeros(9)
                 if iat % ndim == 0:
@@ -998,6 +1018,57 @@ class SymmetryConstraints(object):
             return cons_list, np.hstack(nac_sum_list)
         else:
             return cons_list
+
+    @staticmethod
+    def dipole_conditions(rasr, do_rasr, nac):
+        """Whether the rotational conditions include the dipole-dipole part (three-dimensional polar crystals)."""
+        return bool(rasr) and str(do_rasr).upper() == "FIT" and abs(nac) == 3
+
+    def _particular_solution(self, ns_mat, rows, clusters):
+        """Second-order constants that satisfy the inhomogeneous conditions of a polar crystal.
+
+        rows . phi equals the moments of `dipole.rotational_target`.  As in official pheasy the solution lives on the
+        shortest pairs that can satisfy them, so that it does not depend on the size of the supercell.
+        """
+        from pheasy_gpu.core.dipole import rotational_target
+
+        want = rotational_target(self._scell, self._rasr)
+        dist = np.round(np.repeat([orbit[0].max_dist for orbit in clusters], 9), 6)
+        left = np.inf
+        for shell in np.unique(dist):
+            basis = ns_mat[:, ~np.any(np.abs(ns_mat[dist > shell]) > 1e-12, axis=0)]
+            if not basis.shape[1]:
+                continue
+            prod = rows @ basis
+            scale = np.maximum(np.linalg.norm(prod, axis=1), 1.0)
+            phi = basis @ np.linalg.lstsq(prod / scale[:, None], want / scale, rcond=1e-10)[0]
+            left = np.abs(rows @ phi - want).max()
+            if left < 1e-8:
+                break
+        if left > 1e-6:
+            raise ValueError(
+                "The rotational conditions of this polar crystal cannot be met with the pairs of --c2 (%.1e left): "
+                "increase the second-order cutoff, or check that the Born charges add up to zero." % left)
+        logger.info("- [RASR] dipole-dipole moments (largest %.3g) met by constants up to %.2f A (%.1e left)"
+                    % (np.abs(want).max(), shell, left))
+        return phi
+
+    @classmethod
+    def read_particular(cls, n_ifc2, settings):
+        """The constants written by _particular_solution, or None when the conditions have none."""
+        wanted = cls.dipole_conditions(settings.RASR, settings.DO_RASR, settings.NAC)
+        if not os.path.isfile(cls.ParticularFile):
+            if wanted:
+                raise FileNotFoundError(
+                    "%s: run -c with the same --rasr and --nac before the fit." % cls.ParticularFile)
+            return None
+        with np.load(cls.ParticularFile) as data:
+            phi, made = data["phi_p"], (str(data["rasr"]), abs(int(data["nac"])))
+        if phi.shape != (n_ifc2,) or made != (str(settings.RASR).upper(), abs(settings.NAC)):
+            raise ValueError(
+                "%s was made with --rasr %s --nac %d and %d constants: give the same options to the fit, or run -c "
+                "again." % ((cls.ParticularFile,) + made + (phi.size,)))
+        return phi
 
     def build_high_order_rotational_invariance(self):
         # TODO

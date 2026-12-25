@@ -1,13 +1,13 @@
 # 基准链测试: Si_diamond (DFT-PBEsol, 4x4x4, 128 atoms)
 
 ## 数据源
-- jzzn kl-dft-cpu: /public/home/wangchao/Fullerene_Network/work/Si_diamond/kl-dft-cpu
+- 集群 J kl-dft-cpu: <work>/Si_diamond/kl-dft-cpu
 - DFT 位移/力: 10 随机位移构型 (rms 0.017 A, max 0.064 A), FORCES from OUTCAR via phono3py_params.yaml
 - 参考 fc: kl symfc/alm 拟合 (FC3_CUTOFF=6); 参考 kappa: phono3py 15^3 RTA 300K = 88.81, ShengBTE(官方 CPU) 15^3 RTA 300K = 94.355
 
 ## 腿1: DFT-kl fc -> shengbte-gpu (3090)  [数值验证]
 - 3090 shengbte-gpu (2020 CUDA fork, ~/software/taskflow/shengbte-gpu/ShengBTE), grid15 RTA, scalebroad 0.1, autoisotopes
-- 与 jzzn 官方 CPU ShengBTE 逐温度对比: 100K 487.92 vs 487.93; 300K 94.354 vs 94.355; 800K 33.255 vs 33.255 (相对差 ~1e-5)
+- 与 集群 J 官方 CPU ShengBTE 逐温度对比: 100K 487.92 vs 487.93; 300K 94.354 vs 94.355; 800K 33.255 vs 33.255 (相对差 ~1e-5)
 - 结论: 整条 DFT-kl fc -> shengbte-gpu 输入链与引擎数值验证通过
 
 ## 腿2: DFT 位移/力 -> pheasy-gpu 拟合 (3090) -> shengbte-gpu
@@ -16,13 +16,13 @@
 - shengbte-gpu 同参数 grid15 RTA: 300K kappa = 34.19 W/mK (symfc 参考 94.35)
 - 结论: pheasy-gpu 链路跑通 (fit/export/shengbte 全通), 但 10 构型 OLS fc3 噪声 -> kappa 系统性偏低 ~2.7x; 提示 fc3 需要更多位移构型 (数据量问题, 非管线问题)
 
-## 产物 (3090 /home/wangchaoyue852/)
+## 产物 (3090 ~/)
 - si_grid15_repro/: 腿1 输入+结果 (94.354@300K)
 - si_pheasy_fit/: pheasy pkl + fc2/3.hdf5 + FORCE_CONSTANTS_2ND/3RD (腿2 fc)
 - si_pheasy_sb/: 腿2 shengbte 运行 (34.19@300K)
 
 ## 下一步
-- 结构 #2/#3: 从 jzzn 已有 bulk kl-dft 结果选, 或新起 kl-dft (需确认)
+- 结构 #2/#3: 从 集群 J 已有 bulk kl-dft 结果选, 或新起 kl-dft (需确认)
 - 闭合腿2 差距: 更多位移构型重拟, 或与 symfc 同构型同误差对比
 ## 腿2 差距诊断: fc 交叉拼接 (grid15 RTA 300K, W/mK)
 | fc2 \ fc3 | symfc fc3 | pheasy fc3 |
@@ -35,14 +35,14 @@
 - 修复方向 = 更多位移构型 (kl 随机位移数), 非管线问题
 
 ## Round4: 结构 #2/#3 候选盘点
-- jzzn 现有 kl-dft 数据: 3D bulk 只有 Si_diamond(完成); 其余有 fc 的非 Si 都是 2D (AlN/ZnO step5_fc 完成无 step6; MoS2 2D 完整)
-- 新 3D bulk (MgO/GaAs) 需经 taskflow tf 建项目 + jzzn VASP (多步, 数小时)
-- tf v2 编排器: /home/wangchao/software/taskflow-v2.0/bin/tf; 项目根 /mnt/d/tf_data 或 test/tf_test
+- 集群 J 现有 kl-dft 数据: 3D bulk 只有 Si_diamond(完成); 其余有 fc 的非 Si 都是 2D (AlN/ZnO step5_fc 完成无 step6; MoS2 2D 完整)
+- 新 3D bulk (MgO/GaAs) 需经 taskflow tf 建项目 + 集群 J VASP (多步, 数小时)
+- tf v2 编排器: <software>/taskflow-v2.0/bin/tf; 项目根 <projects> 或 test/tf_test
 
 ## Round5: 结构 #2 = MnInTe (Mn1In2Te4, 7原子原胞, 2x2x2=56原子超胞)
-- fc 来源: jzzn /public/home/wangchao/vaspwork/MnInTe (pheasy 拟合产物, FORCE_CONSTANTS 56x56 + FORCE_CONSTANTS_3RD 3877块)
+- fc 来源: 集群 J ~/vaspwork/MnInTe (pheasy 拟合产物, FORCE_CONSTANTS 56x56 + FORCE_CONSTANTS_3RD 3877块)
 - shengbte-gpu (3090): I-42m 检出(8 ops), fc 读入正常; kappa_RTA 4^3 300K = 0.326 (xx/yy) / 0.577 (zz) W/mK
-- 待补: phono3py 同 fc 参考 kappa (3090 可直接跑); pheasy-gpu 重拟合腿(数据在 jzzn)
+- 待补: phono3py 同 fc 参考 kappa (3090 可直接跑); pheasy-gpu 重拟合腿(数据在 集群 J)
 - 结构 #3 候选: PbSb2S4 (fix_them, pheasy 数据齐)
 
 ## 用户质疑核查 (fc2 -18% 不能用数据量解释) - Round5
@@ -67,7 +67,7 @@
 ## 最终基准汇总
 | 结构 | 链 | shengbte-gpu kappa | 参考 kappa | 一致性 |
 |---|---|---|---|---|
-| Si (DFT-kl symfc fc) | 腿1: DFT fc -> shengbte-gpu | 94.354 (15^3,300K) | jzzn 官方 ShengBTE 94.355; phono3py 88.81 | ~1e-5 |
+| Si (DFT-kl symfc fc) | 腿1: DFT fc -> shengbte-gpu | 94.354 (15^3,300K) | 集群 J 官方 ShengBTE 94.355; phono3py 88.81 | ~1e-5 |
 | Si (10构型 DFT) | 腿2: pheasy-gpu OLS -> shengbte-gpu | 34.19 | 94.35 (symfc 同数据) | fc3 数据量不足 (拼接定位: fc3 -51%, fc2 -18%) |
 | MnInTe (pheasy fc) | DFT数据(fc现成) -> shengbte-gpu | 0.326/0.577 (4^3) | phono3py 0.443-0.526/0.938-0.959 | 同量级同各向异性 (粗网格求解器差 25-40%) |
 - 管线结论: dft-kl 产物 -> shengbte-gpu 输入链 + 引擎数值验证通过; pheasy-gpu 拟合腿可跑通, fc3 精度受位移构型数限制 (数据量问题)

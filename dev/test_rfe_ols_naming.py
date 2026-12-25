@@ -3,7 +3,7 @@
 
 * "RFE-OLS" is the canonical name.  The CLI still maps "RFE" to it; the shell
   wrappers (pheasy_fit.sh, fit_3090.sh) accept only the full name and also
-  take ARDR / RVM.
+  take ARDR.
 * RFE-OLS-TSQR shares RFE-OLS's elimination and differs in how the feature
   count is chosen: AIC by default (PHEASY_TSQR_CRITERION=aic|bic|cv).
 * The AIC/BIC n is the number of force-component rows: with the
@@ -143,13 +143,13 @@ class NamingTests(unittest.TestCase):
                                  cwd=d, capture_output=True, text=True, timeout=60, env=env)
         return out.returncode, out.stdout + out.stderr
 
-    def test_wrappers_take_the_full_names_and_ardr_rvm(self):
+    def test_wrappers_take_the_full_names_and_ardr(self):
         for script in ("pheasy_fit.sh", "fit_scripts/fit_3090.sh"):
-            for method in ("RFE-OLS", "RFE-OLS-TSQR", "ARDR", "RVM"):
+            for method in ("RFE-OLS", "RFE-OLS-TSQR", "ARDR"):
                 with self.subTest(script=script, method=method):
                     rc, text = self._fit_sh(script, method)
                     self.assertIn("POSCAR", text)      # got past the method check
-            for method in ("RFE", "RFE-TSQR"):
+            for method in ("RFE", "RFE-TSQR", "RVM"):
                 with self.subTest(script=script, method=method):
                     rc, text = self._fit_sh(script, method)
                     self.assertEqual(rc, 2)

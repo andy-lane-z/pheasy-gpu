@@ -18,7 +18,9 @@ References:
   D. J. C. MacKay, "Bayesian interpolation", Neural Comput. 4 (1992) 415.
 """
 import contextlib
+import functools
 import os
+import time
 import warnings
 
 import numpy as np
@@ -26,6 +28,10 @@ import scipy.sparse as sp
 from scipy import linalg as spla
 from scipy.sparse.linalg import LinearOperator, lsmr as _lsmr
 
+from . import dense_ls as _dls
+from . import fit_checkpoint as _fit_ckpt
+from . import ols_checkpoint as _ols_ckpt
+from . import safe_blas as _sb
 from sklearn.linear_model import LassoCV, Ridge, RidgeCV
 from sklearn.metrics import (
     mean_absolute_error,
@@ -155,25 +161,173 @@ except Exception:                                   # pragma: no cover
     _mkl_dot = None
 
 
-def _sp_mv(M, v):
-    """Sparse matvec, MKL-multithreaded when sparse_dot_mkl is installed.
+# MKL's LP64 interface indexes with int32: a matrix with more nonzeros than this
+# cannot be passed to it at all.
+_MKL_NNZ_MAX = 2 ** 31 - 1
+_SPMV_MIN_NNZ = 5000000          # below this a thread hand-off costs more than it saves
+_SPMV_POOL = None                # (pid, threads, ThreadPoolExecutor), shared by every caller
+_SPMV_NOTED = set()              # fallback messages already printed
 
-    scipy's CSR matvec is single-threaded and holds the GIL -- the reason the
-    LSMR fit only showed ~1.9 cores. sparse_dot_mkl wraps mkl_sparse_?_mv
-    (multithreaded, GIL-releasing) over the same CSR layout; a 1-D right-hand
-    side is reshaped to a column and raveled back. Falls back to scipy's plain
-    matmul (and to the native matmul for non-sparse M) when unavailable.
+
+def _spmv_threads():
+    """Threads of the native sparse matvec: PHEASY_SPMV_THREADS, else the job's cores."""
+    raw = os.environ.get("PHEASY_SPMV_THREADS", "").strip()
+    return max(1, int(raw)) if raw else _avail_cores()
+
+
+def _spmv_pool(threads):
+    """One pool per process.  Sharing it bounds the thread count when several CV
+    folds call _sp_mv at once; a forked child must not reuse its parent's pool."""
+    global _SPMV_POOL
+    if _SPMV_POOL is None or _SPMV_POOL[:2] != (os.getpid(), threads):
+        from concurrent.futures import ThreadPoolExecutor
+        _SPMV_POOL = (os.getpid(), threads, ThreadPoolExecutor(max_workers=threads))
+    return _SPMV_POOL[2]
+
+
+def _threaded_mv(M, v):
+    """[FIX SPMV-THREADS] M @ v on several threads, without copying M.
+
+    scipy's compiled kernels release the GIL and work on any contiguous block of
+    rows (columns), so CSR rows are split between threads writing to
+    disjoint parts of the result (bit-identical to scipy), and CSC columns
+    between threads that each fill a private vector, summed in a fixed order
+    (rounding-level difference).  There is no limit on the number of nonzeros.
+    Every block gets its own pointers, counted from its first nonzero, in the
+    dtype of the indices: core.sparse_io.load_csr returns int64 indptr with int32
+    indices, and the kernels convert the whole index array of such a mixed pair
+    on every call (scipy's own M @ v does, too).
+    Returns None when M @ v should be left to scipy.
+    """
+    if not sp.issparse(M) or M.format not in ("csr", "csc") or M.nnz < _SPMV_MIN_NNZ:
+        return None
+    threads = _spmv_threads()
+    v = np.ascontiguousarray(v)
+    if threads < 2 or v.ndim != 1 or v.shape[0] != M.shape[1]:
+        return None
+    # A result wider than the data would make the kernel convert the whole data
+    # array in every thread.
+    if np.result_type(M.dtype, v.dtype) != M.dtype or M.dtype.kind != "f":
+        return None
+    v = v.astype(M.dtype, copy=False)
+    try:
+        from scipy.sparse._sparsetools import csr_matvec, csc_matvec
+    except ImportError:                             # pragma: no cover
+        return None
+    n_row, n_col = M.shape
+    ptr, idx, data = M.indptr, M.indices, M.data
+    csr = M.format == "csr"
+    # below 2**30 nonzeros a block, so that its pointers fit int32
+    blocks = max(4 * threads if csr else threads, int(M.nnz >> 29) + 1)
+    edges = np.searchsorted(ptr, np.linspace(0, int(ptr[-1]), blocks + 1))
+    edges[0], edges[-1] = 0, len(ptr) - 1
+    spans = [(int(a), int(b)) for a, b in zip(edges[:-1], edges[1:]) if b > a]
+
+    def block(a, b):
+        lo, hi = int(ptr[a]), int(ptr[b])
+        return (ptr[a:b + 1] - ptr[a]).astype(idx.dtype, copy=False), idx[lo:hi], data[lo:hi]
+    if csr:
+        out = np.zeros(n_row, dtype=M.dtype)
+
+        def rows(span):
+            a, b = span
+            csr_matvec(b - a, n_col, *block(a, b), v, out[a:b])
+        list(_spmv_pool(threads).map(rows, spans))
+        return out
+
+    def cols(span):
+        a, b = span
+        part = np.zeros(n_row, dtype=M.dtype)
+        csc_matvec(n_row, b - a, *block(a, b), v[a:b], part)
+        return part
+    out = np.zeros(n_row, dtype=M.dtype)
+    for part in _spmv_pool(threads).map(cols, spans):
+        out += part
+    return out
+
+
+def _transpose_view(M):
+    """M.T that always shares M's arrays.
+
+    scipy's own .T re-derives one dtype for both index arrays.  For the layout of
+    core.sparse_io.load_csr past 2**31 - 1 nonzeros (int64 indptr, int32 indices)
+    that converts all indices to int64: 21 GB, on one core, for every A^T u of a
+    2.7e9-nonzero fit.  _threaded_mv takes the mixed pair as it is.
+    """
+    if M.format != "csr" or M.indptr.dtype == M.indices.dtype:
+        return M.T
+    out = sp.csc_matrix((M.shape[1], M.shape[0]), dtype=M.dtype)
+    out.data, out.indices, out.indptr = M.data, M.indices, M.indptr
+    return out
+
+
+def _factor_mv_f64(M, v):
+    """M @ v in float64 for a factor M, threaded when M itself is float64."""
+    out = _threaded_mv(M, v)
+    return np.asarray(M @ v if out is None else out, dtype=np.float64).ravel()
+
+
+def _sp_mv(M, v):
+    """Sparse matvec: MKL when sparse_dot_mkl can take M, else native threads.
+
+    sparse_dot_mkl wraps mkl_sparse_?_mv over the same CSR layout; a 1-D
+    right-hand side is reshaped to a column and raveled back.  Without it, and
+    for a matrix with more nonzeros than MKL's int32 indices can count, the
+    product runs on _threaded_mv.  That case used to drop to scipy's
+    single-threaded matmul: a 2.7e9-nonzero fit kept 1 of its 48 cores busy.
     """
     if _mkl_dot is not None and sp.issparse(M) and getattr(M, "_mkl_ok", True):
-        try:
-            out = _mkl_dot(M, np.ascontiguousarray(v).reshape(-1, 1), cast=False)
-            return np.asarray(out).ravel()
-        except Exception as e:
-            M._mkl_ok = False
-            print("[sp_mv] MKL unavailable for %s dtype=%s idx=%s (%s); "
-                  "falling back to scipy"
-                  % (M.shape, M.dtype, M.indices.dtype, e), flush=True)
-    return M @ v
+        reason = None
+        if M.nnz > _MKL_NNZ_MAX:
+            reason = "%d nonzeros exceed MKL's int32 index range" % M.nnz
+        else:
+            try:
+                out = _mkl_dot(M, np.ascontiguousarray(v).reshape(-1, 1), cast=False)
+                return np.asarray(out).ravel()
+            except Exception as e:
+                reason = str(e)
+        M._mkl_ok = False
+        # Noted per shape: M may be a fresh .T view on every call.
+        if (M.shape, M.format) not in _SPMV_NOTED:
+            _SPMV_NOTED.add((M.shape, M.format))
+            print("[sp_mv] MKL unavailable for %s dtype=%s idx=%s (%s); using %s"
+                  % (M.shape, M.dtype, M.indices.dtype, reason,
+                     "%d native threads" % _spmv_threads()
+                     if M.nnz >= _SPMV_MIN_NNZ and _spmv_threads() > 1 else "scipy"),
+                  flush=True)
+    out = _threaded_mv(M, v)
+    return M @ v if out is None else out
+
+
+class _MatvecProgress(LinearOperator):
+    """Pass-through operator that reports the pace of a Krylov solve.
+
+    scipy's LSMR prints nothing until it returns, so a fit that would outlive
+    its wall-time limit looked the same as one about to finish.  Prints after 20
+    iterations and then every PHEASY_PROGRESS_SECS seconds (default 600, 0 = off).
+    """
+
+    def __init__(self, op, label, maxiter, done=0):
+        super().__init__(np.dtype(np.float64), op.shape)
+        self._done = done                       # iterations of an interrupted run
+        self._op, self._label, self._maxiter = op, label, maxiter
+        self._every = float(os.environ.get("PHEASY_PROGRESS_SECS", "600"))
+        self._n, self._t0, self._last = 0, time.time(), None
+
+    def _matvec(self, v):
+        return self._op.matvec(v)
+
+    def _rmatvec(self, u):
+        out = self._op.rmatvec(u)
+        self._n += 1
+        now = time.time()
+        if self._every > 0 and self._n >= 20 and (
+                self._last is None or now - self._last >= self._every):
+            self._last = now
+            print("[%s] iteration %d (limit %d), %.2f s/iteration, %.1f min elapsed"
+                  % (self._label, self._n + self._done, self._maxiter,
+                     (now - self._t0) / self._n, (now - self._t0) / 60), flush=True)
+        return out
 
 
 __all__ = ["Optimizer", "TwoLevelSM"]
@@ -428,8 +582,15 @@ def _colnorm_cpu_fallback(gb, exc, A):
               % (exc,), flush=True)
         return np.asarray(_streamed, dtype=np.float64)
     if not required:
-        print("[optimizer] GPU column norms unavailable (%s); using the bounded "
-              "CPU column-norm loop instead (auto mode)" % exc, flush=True)
+        # [FIX COLNORM-LOG] say why the streamed pass failed too: without it the
+        # log only showed the resident reason, and a run that then spent hours in
+        # the CPU loop gave no hint that streaming had been tried at all.
+        print("[optimizer] GPU column norms unavailable (resident: %s; streamed: %s); "
+              "using the bounded CPU column-norm loop instead (auto mode; "
+              "PHEASY_COL_NORM_THREADS sets its threads, PHEASY_COL_NORMS_FILE "
+              "saves the result for the next run)"
+              % (exc, ("%s: %s" % (type(_stream_exc).__name__, _stream_exc))
+                 if _stream_exc is not None else "not attempted"), flush=True)
         return None
     try:
         work = _colnorm_cpu_work(A, gb)
@@ -449,6 +610,145 @@ def _colnorm_cpu_fallback(gb, exc, A):
            ("%s: %s" % (type(_stream_exc).__name__, _stream_exc))
            if _stream_exc is not None else "not attempted")
     ) from exc
+
+
+_COLNORM_FILE_FORMAT = "pheasy-colnorms-1"
+
+
+def _colnorm_factor_signature(A):
+    """What a saved column-norm vector has to match to be reused for A.
+
+    [FIX COLNORM-FILE] Structure is hashed exactly (shapes, nnz, every row pointer,
+    a strided sample of the column indices); values are kept as a small sample
+    and compared with a tolerance on load.  The tolerance is deliberate: the
+    same factors built as float32 and as float64 must match (the norms are a
+    preconditioner / standardization scale, and a float64 run's norms are a
+    valid answer for the float32 run), while any other dataset, cutoff or
+    displacement set changes the structure or the sampled values.
+    """
+    import hashlib
+    h = hashlib.blake2b(digest_size=16)
+    samples = {}
+    for tag, M in (("SM_prime", A.SM_prime), ("NS", A.NS)):
+        if sp.issparse(M):
+            if M.format not in ("csr", "csc"):
+                M = M.tocsr()
+            h.update(("%s|%s|%d|%d|%d" % (tag, M.format, M.shape[0], M.shape[1],
+                                          int(M.nnz))).encode())
+            h.update(np.ascontiguousarray(M.indptr, dtype=np.int64).tobytes())
+            idx = M.indices
+            step = max(1, int(idx.size) >> 20)
+            h.update(np.ascontiguousarray(idx[::step], dtype=np.int64).tobytes())
+            data = M.data
+        else:
+            arr = np.asarray(M)
+            h.update(("%s|dense|%s" % (tag, arr.shape)).encode())
+            data = arr.reshape(-1)
+        if data.size:
+            pos = np.unique(np.linspace(0, data.size - 1, 256).astype(np.int64))
+            samples[tag] = [float(x) for x in np.asarray(data[pos], dtype=np.float64)]
+        else:
+            samples[tag] = []
+    return {"format": _COLNORM_FILE_FORMAT, "structure": h.hexdigest(),
+            "shape": [int(A.shape[0]), int(A.shape[1])], "samples": samples}
+
+
+def _colnorm_signature_matches(saved, now):
+    """True when a sidecar written for `saved` describes the factors `now`."""
+    if not isinstance(saved, dict):
+        return False, "sidecar is not a JSON object"
+    if saved.get("format") != now["format"]:
+        return False, "sidecar format %r" % (saved.get("format"),)
+    if list(saved.get("shape", [])) != now["shape"]:
+        return False, "operator shape %s, saved for %s" % (now["shape"], saved.get("shape"))
+    if saved.get("structure") != now["structure"]:
+        return False, "sparsity structure differs (other dataset, cutoff or basis)"
+    for tag, cur in now["samples"].items():
+        old = np.asarray(saved.get("samples", {}).get(tag, []), dtype=np.float64)
+        cur = np.asarray(cur, dtype=np.float64)
+        if old.shape != cur.shape:
+            return False, "%s value sample size differs" % tag
+        if cur.size:
+            scale = float(np.max(np.abs(cur))) or 1.0
+            if not np.allclose(cur, old, rtol=1e-5, atol=1e-6 * scale):
+                return False, "%s values differ (other forces/displacements)" % tag
+    return True, "structure and values match"
+
+
+def _colnorm_file_load(path, A):
+    """Norms from PHEASY_COL_NORMS_FILE, or None (with the reason printed)."""
+    import json
+    try:
+        pre = np.load(path)
+    except Exception as e:
+        print("[optimizer] could not load PHEASY_COL_NORMS_FILE %s: %s" % (path, e),
+              flush=True)
+        return None
+    if not (pre.shape == (A.shape[1],) and np.all(np.isfinite(pre)) and np.all(pre > 0)):
+        print("[optimizer] %s has shape %s, expected (%d,) finite positive values; "
+              "ignoring" % (path, pre.shape, A.shape[1]), flush=True)
+        return None
+    side = path + ".json"
+    if os.path.isfile(side):
+        try:
+            with open(side) as fh:
+                saved = json.load(fh)
+            ok, why = _colnorm_signature_matches(saved, _colnorm_factor_signature(A))
+        except Exception as e:
+            ok, why = False, "sidecar unreadable (%s)" % e
+        if not ok:
+            print("[optimizer] %s was written for other factors (%s); ignoring it and "
+                  "computing the norms" % (path, why), flush=True)
+            return None
+        print("[optimizer] column norms loaded from %s (%d values; %s, written by %s)"
+              % (path, pre.size, why, saved.get("source", "?")), flush=True)
+    else:
+        print("[optimizer] column norms loaded from %s (%d values; no %s sidecar, so "
+              "only the length was checked)" % (path, pre.size, os.path.basename(side)),
+              flush=True)
+    return np.asarray(pre, dtype=np.float64)
+
+
+def _colnorm_file_save(path, A, norms, source, seconds=None):
+    """Write the norms (and their factor signature) where PHEASY_COL_NORMS_FILE
+    points, atomically, never over an existing file.  Failure only warns."""
+    import json
+    import time as _time
+    if os.path.exists(path):
+        return
+    side = path + ".json"
+    tmp = "%s.tmp%d" % (path, os.getpid())
+    try:
+        meta = _colnorm_factor_signature(A)
+        meta.update(source=source, seconds=None if seconds is None else round(float(seconds), 1),
+                    sm_dtype=str(getattr(A.SM_prime, "dtype", "")),
+                    written=_time.strftime("%Y-%m-%dT%H:%M:%S"))
+        with open(tmp, "wb") as fh:
+            np.save(fh, np.asarray(norms, dtype=np.float64))
+        with open(side + ".tmp%d" % os.getpid(), "w") as fh:
+            json.dump(meta, fh)
+        os.replace(side + ".tmp%d" % os.getpid(), side)
+        os.replace(tmp, path)
+        print("[optimizer] column norms saved to %s (+ .json signature); set the same "
+              "PHEASY_COL_NORMS_FILE on the next run to skip this pass" % path, flush=True)
+    except Exception as e:
+        for p in (tmp, side + ".tmp%d" % os.getpid()):
+            try:
+                os.remove(p)
+            except OSError:
+                pass
+        print("[optimizer] could not save column norms to %s: %s" % (path, e), flush=True)
+
+
+def _colnorm_threads(n_blocks):
+    """Threads for the CPU column-norm loop: PHEASY_COL_NORM_THREADS, else the
+    job's cores (capped at 32 -- the loop is memory-bound well before that)."""
+    raw = os.environ.get("PHEASY_COL_NORM_THREADS", "").strip()
+    try:
+        want = int(raw) if raw else min(32, _avail_cores())
+    except ValueError:
+        want = min(32, _avail_cores())
+    return max(1, min(int(want), int(n_blocks)))
 
 
 def _col_norms(A):
@@ -564,7 +864,7 @@ def lasso_alpha_grid(lo, hi, nalpha):
 # By Frisch-Waugh-Lovell it is exactly the penalized fit of the anharmonic block
 # on the data with the harmonic columns projected out, followed by an OLS of the
 # harmonic block on the remaining residual.  Every method has to honour it in
-# its OWN mechanism: a zero L1 weight for FISTA, a fixed flat prior for ARD/RVM,
+# its OWN mechanism: a zero L1 weight for FISTA, a fixed flat prior for ARD,
 # a protected set for RFE -- a zero entry in penalty_weights alone is not
 # enough (alpha_max, ALASSO's weighted grid, sklearn backends, debias support,
 # the zero tolerance and the elimination loops all ignore it).
@@ -576,8 +876,7 @@ def lasso_alpha_grid(lo, hi, nalpha):
 # Spellings as Optimizer._fit_impl normalizes them (upper case, "_" -> "-").
 HARM_DENSE_DEFAULT_METHODS = frozenset((
     "LASSO", "ALASSO", "RFE", "RFECV", "RFE-OLS", "RFE-OLS-CV", "RFE-OLS-TSQR",
-    "RFE-TSQR", "ARDR", "ARD", "ARD-REGRESSION", "RVM", "FAST-RVM", "FASTRVM",
-    "RVM-FAST"))
+    "RFE-TSQR", "ARDR", "ARD", "ARD-REGRESSION"))
 
 
 def is_sparse_method(method):
@@ -666,7 +965,8 @@ def _free_block_ols(A, y, free, rows=None):
     """
     fidx = np.flatnonzero(free)
     y64 = np.asarray(y, dtype=np.float64).ravel()
-    beta = np.asarray(_solve_subset(A, y64, rows, fidx), dtype=np.float64).ravel()
+    beta = _fit_ckpt.step("unpenalized block", {"rows": rows, "y": y64}, lambda: np.asarray(
+        _solve_subset(A, y64, rows, fidx), dtype=np.float64).ravel())
     x = np.zeros(A.shape[1], dtype=np.float64)
     x[fidx] = beta
     pred = np.asarray(A @ x, dtype=np.float64).ravel()
@@ -720,7 +1020,7 @@ class _FreeBlockReduction(object):
         Gff = G[np.ix_(self.F, self.F)]
         Gfp = G[np.ix_(self.F, self.P)]
         try:
-            cf = spla.cho_factor(Gff, check_finite=False)
+            cf = _sb.cho_factor(Gff, check_finite=False)
             self.C = spla.cho_solve(cf, Gfp, check_finite=False)
             self.beta = spla.cho_solve(cf, b[self.F], check_finite=False)
         except (np.linalg.LinAlgError, ValueError):
@@ -759,7 +1059,7 @@ def _free_block_x0(G, b, free):
     Gff = np.asarray(G[np.ix_(fidx, fidx)], dtype=np.float64)
     bf = np.asarray(b, dtype=np.float64)[fidx]
     try:
-        c, lower = spla.cho_factor(Gff, check_finite=False)
+        c, lower = _sb.cho_factor(Gff, check_finite=False)
         x0[fidx] = spla.cho_solve((c, lower), bf, check_finite=False)
     except (np.linalg.LinAlgError, ValueError):
         x0[fidx] = np.linalg.lstsq(Gff, bf, rcond=None)[0]
@@ -1204,14 +1504,14 @@ def _gram_ols(G, b):
     G = np.asarray(G, dtype=np.float64)
     b = np.asarray(b, dtype=np.float64).ravel()
     try:
-        cf = spla.cho_factor(G, check_finite=False)
+        cf = _sb.cho_factor(G, check_finite=False)
         x = spla.cho_solve(cf, b, check_finite=False)
         if np.isfinite(x).all():
             return x
     except (np.linalg.LinAlgError, ValueError):
         pass
     # rank deficient (e.g. an underdetermined training fold): min-norm solution
-    w, V = np.linalg.eigh(0.5 * (G + G.T))
+    w, V = _sb.eigh(0.5 * (G + G.T))
     cut = max(float(w.max(initial=0.0)), 0.0) * G.shape[0] * np.finfo(float).eps
     winv = np.where(w > cut, 1.0 / np.where(w > cut, w, 1.0), 0.0)
     return V @ (winv * (V.T @ b))
@@ -1220,12 +1520,13 @@ def _gram_ols(G, b):
 def _dense_ols_fold_mse(A, y, splits):
     """Validation MSE of the per-fold least-squares fit (dense / sparse input)."""
     y64 = np.asarray(y, dtype=np.float64).ravel()
-    out = np.zeros(len(splits))
-    for k, (tr, va) in enumerate(splits):
+
+    def fold(tr, va):
         coef = _solve_lstsq(A[tr], y64[tr])
         pred = np.asarray(A[va] @ coef, dtype=np.float64).ravel()
-        out[k] = float(np.mean((pred - y64[va]) ** 2))
-    return out
+        return float(np.mean((pred - y64[va]) ** 2))
+    return np.array([_fit_ckpt.step("OLS limit, fold %d" % (k + 1), {}, lambda: fold(tr, va))
+                     for k, (tr, va) in enumerate(splits)])
 
 
 # What a non-converged iterative solve means for the fit, by its role.  RFE tags
@@ -1338,7 +1639,15 @@ def _iterative_solver_info(result, solver, scope=None):
     return info
 
 
-def _solve_sparse_lsqr(A, y, info=None, scope=None, maxiter=None, damp=0.0):
+def _solve_lsmr(op, y, **kw):
+    """SciPy's LSMR.  In a recorded step (core/fit_checkpoint.py) the same iteration, with
+    its state saved."""
+    state = _fit_ckpt.claim()
+    return (_lsmr(op, y, **kw) if state is None else
+            _ols_ckpt.lsmr(op, y, checkpoint=state, **kw))
+
+
+def _solve_sparse_lsqr(A, y, info=None, scope=None, maxiter=None, damp=0.0, checkpoint=None):
     """Iterative least squares (LSQR) for sparse / LinearOperator input.
 
     Only needs matvec / rmatvec, so peak memory is ~O(n_features) instead of
@@ -1346,6 +1655,8 @@ def _solve_sparse_lsqr(A, y, info=None, scope=None, maxiter=None, damp=0.0):
     ~280 GB). This is the same Krylov approach used by symfc / phonopy.
     scope / maxiter: see _iterative_solver_info and _solve_subset.
     damp: sqrt(ridge alpha), i.e. min ||A x - y||^2 + damp^2 ||x||^2.
+    checkpoint: where to save the state (core/ols_checkpoint.py); by default that of the
+    recorded step this solve belongs to, if any.
     """
     from scipy.sparse.linalg import lsqr as _sp_lsqr
     # Pass the matrix: the floor is a property of the STORED data, so a sparse
@@ -1356,6 +1667,9 @@ def _solve_sparse_lsqr(A, y, info=None, scope=None, maxiter=None, damp=0.0):
     iter_lim = (int(maxiter) if maxiter is not None
                 else int(os.environ.get("PHEASY_LSQR_MAXITER", "5000")))
     y64 = np.asarray(y, dtype=np.float64).ravel()
+    checkpoint = _fit_ckpt.claim() if checkpoint is None else checkpoint
+    if checkpoint is not None:
+        _sp_lsqr = functools.partial(_ols_ckpt.lsqr, checkpoint=checkpoint)
     res = _sp_lsqr(A, y64, damp=float(damp), atol=atol, btol=btol, iter_lim=iter_lim)
     diagnostics = _iterative_solver_info(res, "LSQR", scope=scope)
     if info is not None:
@@ -1520,6 +1834,45 @@ def _should_densify_sparse(A):
     return True
 
 
+def dense_product(A, B, dtype):
+    """A @ B as a dense C-ordered array: sparse A (CSR), sparse or dense B, row blocks in
+    threads.  A sparse B stays sparse.  As a dense array it can be larger than A and the
+    result together (78,606 x 3,126 for SrTiO3 at sixth order), and if it is not
+    C-ordered SciPy copies it for every block.  PHEASY_DOT_THREADS sets the threads."""
+    from concurrent.futures import ThreadPoolExecutor
+    A = A.tocsr() if sp.issparse(A) else sp.csr_matrix(A)
+    B = B.tocsr().astype(dtype, copy=False) if sp.issparse(B) else np.ascontiguousarray(B, dtype=dtype)
+    out = np.empty((A.shape[0], B.shape[1]), dtype=dtype)
+    threads = int(os.environ.get("PHEASY_DOT_THREADS") or min(32, _avail_cores()))
+    step = max(1, -(-A.shape[0] // (8 * threads)))
+
+    def fill(i):
+        block = _rows(A, i, i + step) @ B
+        out[i:i + step] = block.toarray() if sp.issparse(block) else block
+
+    with ThreadPoolExecutor(threads) as pool:
+        list(pool.map(fill, range(0, A.shape[0], step)))
+    return out
+
+
+def _direct_ols(A):
+    """True when OLS on the stored two-level operator should form the matrix and
+    factorize it: it fits the dense budget above and the factorization takes at most
+    2e12 operations (tens of seconds).  Any explicit choice of an iterative solver or
+    of one of its options keeps the iterative solver."""
+    if type(A) is not TwoLevelSM or not os.environ.get("PHEASY_OLS_DIRECT", "1").strip().lower() in ("1", "true", "yes", "on"):
+        return False
+    if any(os.environ.get(k, "").strip() for k in (
+            "PHEASY_OLS_RIDGE", "PHEASY_OLS_JACOBI", "PHEASY_OLS_ATOL",
+            "PHEASY_OLS_BTOL", "PHEASY_OLS_MAXITER", "PHEASY_GPU_OLS_RESIDENT",
+            "PHEASY_GPU_TSQR", "PHEASY_GPU_DEVICES", "PHEASY_GPU_NGPU", "PHEASY_GPU_SM_DEVICES")):
+        return False
+    if os.environ.get("PHEASY_OLS_CHECKPOINT", "ols_checkpoint.npz") != "ols_checkpoint.npz":
+        return False                      # asked for by name, not run_pheasy's default
+    m, n = A.shape
+    return m >= n and 2.0 * m * n * n <= 2e12 and _should_densify_sparse(A)
+
+
 def _resident_lasso_requested():
     """Explicit opt-in for the resident two-level LASSO/ALASSO backend.
 
@@ -1664,11 +2017,28 @@ def _lasso_backend(A):
             print("[optimizer] %s; running the CPU LASSO instead" % msg, flush=True)
             return "dense"
         return "gpu"
-    return "dense"
+    # PHEASY_LASSO_CPU_SOLVER=fista: the Gram FISTA of the GPU path instead of
+    # sklearn's coordinate descent, for like-for-like CPU / GPU timings
+    how = os.environ.get("PHEASY_LASSO_CPU_SOLVER", "cd").strip().lower() or "cd"
+    if how not in ("cd", "fista"):
+        raise ValueError("PHEASY_LASSO_CPU_SOLVER must be cd or fista, got %r" % how)
+    return "iterative" if how == "fista" else "dense"
+
+
+def _rank_cutoff(shape):
+    """Singular values below this fraction of the largest one count as zero.
+
+    max(m, n) * eps as in numpy, LAPACK's own advice and the GPU solver.  scipy's
+    default, eps alone, keeps singular values that are only rounding: the three sums of the
+    forces of a configuration are zero, and with fewer equations than unknowns those three
+    directions made the constants a million times too large.
+    """
+    return max(shape) * float(np.finfo(np.float64).eps)
 
 
 def _solve_lstsq(A, y, driver="gelsd"):
-    """Ordinary least squares: SVD for dense/small, LSQR for sparse/huge."""
+    """Ordinary least squares: QR or SVD for dense/small (core/dense_ls.py),
+    LSQR for sparse/huge."""
     if _is_linear_operator(A):
         return _solve_sparse_lsqr(A, y)
     if _gpu_dense(A):
@@ -1677,14 +2047,20 @@ def _solve_lstsq(A, y, driver="gelsd"):
         return _solve_sparse_lsqr(A, y)
     y64 = np.asarray(y, dtype=np.float64).ravel()
     if driver == "gelsd":
+        if isinstance(A, np.ndarray) or sp.issparse(A):
+            coef = _dls.qr_lstsq(A, y64)
+            if coef is not None:
+                return coef
+        _dls.count("svd")
         coef = _gelsd_owned_copy(A, y64)
         if coef is not None:
             return coef
     A64 = _to_dense_f64(A)
+    cond = _rank_cutoff(A64.shape)
     try:
-        coef, *_ = spla.lstsq(A64, y64, cond=None, lapack_driver=driver)
+        coef, *_ = spla.lstsq(A64, y64, cond=cond, lapack_driver=driver)
     except Exception:
-        coef, *_ = spla.lstsq(A64, y64, cond=None, lapack_driver="gelsd")
+        coef, *_ = spla.lstsq(A64, y64, cond=cond, lapack_driver="gelsd")
     return np.asarray(coef, dtype=np.float64)
 
 
@@ -1696,7 +2072,7 @@ def _gelsd_owned_copy(A, y64):
     TWO float64 copies next to the caller's float32 block, 20 m k bytes in every
     large RFE round and in the final refit.  This path makes the one copy in
     LAPACK's layout and lets gelsd consume it (12 m k with the float32 block).
-    Same driver and cond as spla.lstsq.
+    Same driver and cutoff as the spla.lstsq call in _solve_lstsq.
 
     None (caller falls back to spla.lstsq): below PHEASY_LSTSQ_INPLACE_MIN_BYTES
     (default 2e8), when the float64 view would alias the caller's own array,
@@ -1725,14 +2101,14 @@ def _gelsd_owned_copy(A, y64):
 
 
 def _gelsd_fortran_inplace(A64, rhs):
-    """argmin ||A64 x - rhs|| by gelsd (spla.lstsq's driver and cond), consuming
+    """argmin ||A64 x - rhs|| by gelsd (spla.lstsq's driver), consuming
     the float64 Fortran array A64.  None on a LAPACK error or a non-finite x."""
     from scipy.linalg import lapack as _lapack
     m, n = A64.shape
     b = np.zeros((max(m, n), 1), dtype=np.float64, order="F")
     b[:m, 0] = rhs
     gelsd, gelsd_lwork = _lapack.get_lapack_funcs(("gelsd", "gelsd_lwork"), (A64, b))
-    cond = float(np.finfo(np.float64).eps)
+    cond = _rank_cutoff((m, n))
     work, iwork, info = gelsd_lwork(m, n, 1, cond)
     if info != 0:
         return None
@@ -1818,7 +2194,7 @@ def _tsqr_qless(A, y, block_rows=40000, diag_floor=1e-12):
     stack = []  # list of (level, R, z)
     for i0 in range(0, m, block_rows):
         i1 = min(i0 + block_rows, m)
-        blk = A[i0:i1]
+        blk = _rows(A, i0, i1)
         blk = np.asarray(blk.toarray() if sp.issparse(blk) else blk, dtype=np.float64)
         Q, R = spla.qr(blk, mode="economic", check_finite=False)
         z = np.asarray(Q.T @ y64[i0:i1], dtype=np.float64)
@@ -1859,7 +2235,7 @@ def _tsqr_qless(A, y, block_rows=40000, diag_floor=1e-12):
         # square, so the diag-based rank criterion is meaningless and
         # solve_triangular would raise. min-norm lstsq == gelsd on the
         # original A (e.g. c3=7.0 with a small NDATA, or small block_rows).
-        coef = spla.lstsq(R, z, check_finite=False)[0]
+        coef = spla.lstsq(R, z, cond=_rank_cutoff(R.shape), check_finite=False)[0]
     else:
         coef = spla.solve_triangular(R, z, lower=False, check_finite=False)
     return np.asarray(coef, dtype=np.float64), True, cond
@@ -1924,7 +2300,7 @@ def _solve_qr(A, y, block_rows=None, diag_floor=1e-12):
         # least-squares solution of R x = Q^T y equals gelsd on the original
         # A, which is what the other solvers return for the underdetermined
         # case (e.g. c3=7.0 with a small NDATA).
-        coef = spla.lstsq(R, Q.T @ y64, check_finite=False)[0]
+        coef = spla.lstsq(R, Q.T @ y64, cond=_rank_cutoff(R.shape), check_finite=False)[0]
     return np.asarray(coef, dtype=np.float64)
 
 
@@ -2064,25 +2440,18 @@ def _gram_smprime(SM_prime, block_rows=None):
     if block_rows is None:
         block_rows = int(os.environ.get("PHEASY_GRAM_SMPRIME_BLOCK_ROWS", "2000"))
     n, mid = SM_prime.shape
-    P = np.zeros((mid, mid), dtype=np.float64)
+    P = np.zeros((mid, mid), dtype=np.float64, order="F")
     _nblk = (n + block_rows - 1) // block_rows
     _t0 = _t.time()
     _tlast = _t0
-    _used_syrk = False
-    try:
-        from scipy.linalg import blas as _blas
-    except Exception:
-        _blas = None
     for _b, i0 in enumerate(range(0, n, block_rows)):
-        B = np.asarray(SM_prime[i0:i0 + block_rows].toarray(), dtype=np.float64)
-        if _blas is not None and hasattr(_blas, "dsyrk"):
-            # P += B^T B in place.  The naive form materializes a second
-            # mid x mid array (65 GB at mid=90108) on top of P, i.e. ~130 GB
-            # peak, which segfaulted the 2+3 build; dsyrk accumulates into P.
-            P = _blas.dsyrk(1.0, B, beta=1.0, c=P, trans=1, lower=0, overwrite_c=1)
-            _used_syrk = True
-        else:
-            P += B.T @ B
+        B = np.asarray(_rows(SM_prime, i0, i0 + block_rows).toarray(), dtype=np.float64)
+        # P += B^T B in place.  The naive form materializes a second
+        # mid x mid array (65 GB at mid=90108) on top of P, i.e. ~130 GB
+        # peak, which segfaulted the 2+3 build; the panel form accumulates
+        # into P.  [FIX SYRK-OVERFLOW] threaded dsyrk is silently wrong at
+        # these orders, see core/safe_blas.py.
+        P = _sb.syrk_upper(B, P)
         _now = _t.time()
         if _b % 20 == 0 or _now - _tlast > 60.0 or _b == _nblk - 1:
             print("[gram] P = SM_prime^T SM_prime: block %d/%d (%.1f%%) "
@@ -2090,14 +2459,11 @@ def _gram_smprime(SM_prime, block_rows=None):
                   % (_b + 1, _nblk, 100.0 * (_b + 1) / _nblk, _now - _t0,
                      _now - _tlast), flush=True)
             _tlast = _now
-    if _used_syrk:
-        # SYRK fills ONE triangle only (upper with lower=0); the other stays
-        # zero, so P was silently triangular and G = NS^T P NS indefinite.
-        # alpha*G + diag(lambda) then failed Cholesky and fell back to the
-        # ~100x slower pinvh (and the ARD trajectory was wrong).  Mirror the
-        # strict upper triangle into the lower to make P symmetric.
-        P += np.triu(P, 1).T
-    return P
+    # Only the upper triangle is filled; left like that P was silently
+    # triangular and G = NS^T P NS indefinite.  alpha*G + diag(lambda) then
+    # failed Cholesky and fell back to the ~100x slower pinvh (and the ARD
+    # trajectory was wrong).  Mirror it to make P symmetric.
+    return _mirror_upper(P)
 
 
 def _gram_budget_ok(A, max_gb=None):
@@ -2122,9 +2488,18 @@ def _rmatvec_f64(A, u):
     """
     u = np.asarray(u, dtype=np.float64).ravel()
     if hasattr(A, "SM_prime") and hasattr(A, "NS"):
-        t = np.asarray(A.SM_prime.T @ u, dtype=np.float64).ravel()
+        t = (_factor_mv_f64(_transpose_view(A.SM_prime), u) if sp.issparse(A.SM_prime)
+             else np.asarray(A.SM_prime.T @ u, dtype=np.float64).ravel())
         return np.asarray(A.NS.T @ t, dtype=np.float64).ravel()
     return np.asarray(A.T @ u, dtype=np.float64).ravel()
+
+
+def _rmatvec_f64_any(A, u):
+    """_rmatvec_f64, also for the column-scaled two-level wrapper."""
+    base = getattr(A, "_twolevel_base", None)
+    if base is not None and hasattr(A, "_twolevel_scale"):
+        return _rmatvec_f64(base, u) / np.asarray(A._twolevel_scale, dtype=np.float64).ravel()
+    return _rmatvec_f64(A, u)
 
 
 def _rmatvec_f64_residual(A, x, y):
@@ -2203,7 +2578,7 @@ def _compute_gram(A, y):
             G[:, j0:j1] = np.asarray(A.T @ A_blk, dtype=np.float64)
     else:
         A64 = np.asarray(A, dtype=np.float64)
-        G = A64.T @ A64
+        G = _sb.gram(A64)
     return G, b, P
 
 
@@ -2229,9 +2604,13 @@ def _compute_gram_blockwise(A, y, blk=None):
     # [FIX GRAM-F64] two-level input (bare or column-scaled): run the block
     # products through the float64-upcast factors.  The operator's own
     # matvec/rmatvec run in the factor dtype, so a float32 SM gave a Gram
-    # rounded to ~1e-6 per entry -- this is the route ARDR / RVM take on
+    # rounded to ~1e-6 per entry -- this is the route ARDR takes on
     # exactly the large systems (P over its budget).
     base = A if hasattr(A, "SM_prime") else getattr(A, "_twolevel_base", None)
+    if getattr(base, "matrix_free", False):
+        # [MATRIX-FREE] SM_prime is evaluated a few configurations at a time
+        G, b, _yy, _nk = _accumulate_fold_grams(A, y64, np.arange(m), [(None, np.arange(n))])
+        return G[0], b[0]
     if base is not None and hasattr(base, "SM_prime"):
         SMp = base.SM_prime
         SMp = SMp.astype(np.float64) if sp.issparse(SMp) else np.asarray(SMp, dtype=np.float64)
@@ -2436,7 +2815,20 @@ def _fista_lasso(A, y, alpha, x0=None, max_iter=3000, tol=1e-7,
     t = 1.0
     x_prev = x.copy()
     n_iter = 0
-    for it in range(int(max_iter)):
+    ckpt = _fit_ckpt.claim()
+    saved = ckpt.resume("FISTA") if ckpt is not None else None
+    if saved is not None:
+        x, z, x_prev, best_x = saved["x"], saved["z"], saved["x_prev"], saved.get("best_x")
+        t, best_kkt, stalls, n_iter = saved["t"], saved["best_kkt"], saved["stalls"], saved["itn"]
+
+    def _state():
+        return ("FISTA", n_iter, {"t": float(t), "best_kkt": best_kkt, "stalls": stalls},
+                dict(x=x, z=z, x_prev=x_prev, **({} if best_x is None else {"best_x": best_x})))
+
+    start = n_iter
+    for it in range(start, int(max_iter)):
+        if ckpt is not None and it > start and ckpt.due():
+            ckpt.save(*_state())
         n_iter = it + 1
         if gram is not None:
             # [FIX P34] gradient from the precomputed Gram: A^T(A z - y) = G z - b
@@ -2536,6 +2928,8 @@ def _fista_lasso(A, y, alpha, x0=None, max_iter=3000, tol=1e-7,
                         stop_reason = "stall_above_floor"
                         break
             x_prev = x.copy()
+    if ckpt is not None and stop_reason == "iteration_limit":
+        ckpt.save_last(*_state())
     if stop_reason not in ("converged", "converged_on_raised_tol"):
         kkt = kkt_relative(x)
         if stop_reason == "converged_measured_floor":
@@ -2879,12 +3273,13 @@ def _ridge_solve(A, y, alpha, x0=None):
             _view = _gb.GpuSubsetOperator(_resident, _cols, _rows)
             _yt = _resident.torch.as_tensor(
                 y64, dtype=_view._value_dtype, device=_view.device)
+            _state = _fit_ckpt.claim()
             _coef, _info = _gb._iterative_ridge_tensor(
                 _view, _yt, float(alpha),
                 atol=float(_lsmr_tol("PHEASY_LSQR_ATOL", 1e-8, _host)),
                 btol=float(_lsmr_tol("PHEASY_LSQR_BTOL", 1e-8, _host)),
                 maxiter=int(os.environ.get("PHEASY_LSQR_MAXITER", "5000")),
-                x0=x0)
+                x0=x0, **_gb._saving(_state))
             _info = _iterative_solver_info(_info, "GPU CGLS-RIDGE")
             _info["alpha"] = float(alpha)
             try:
@@ -2936,12 +3331,13 @@ def _ridge_solve(A, y, alpha, x0=None):
                     # used to drop it while the CV folds and the L-curve walk kept
                     # computing and passing one, so the warm start the CPU branch
                     # documents was silently absent on the GPU path.
+                    _state = _fit_ckpt.claim()
                     coef, info = _gb.iterative_ridge(
                         gpu_op, y64, alpha,
                         atol=float(_lsmr_tol("PHEASY_LSQR_ATOL", 1e-8, A)),
                         btol=float(_lsmr_tol("PHEASY_LSQR_BTOL", 1e-8, A)),
                         maxiter=int(os.environ.get("PHEASY_LSQR_MAXITER", "5000")),
-                        x0=x0)
+                        x0=x0, **_gb._saving(_state))
                     info = _iterative_solver_info(info, "GPU CGLS-RIDGE")
                     # alpha rides along so a reader can tell which solve of this
                     # operator a certificate belongs to (the L-curve walk leaves
@@ -2983,7 +3379,7 @@ def _ridge_solve(A, y, alpha, x0=None):
         maxiter = int(os.environ.get("PHEASY_LSQR_MAXITER", "5000"))
         import time as _tr
         _t_r = _tr.time()
-        res = _lsmr(op, y_aug, atol=atol, btol=btol, maxiter=maxiter, x0=x0)
+        res = _solve_lsmr(op, y_aug, atol=atol, btol=btol, maxiter=maxiter, x0=x0)
         # Certify the CPU branch too.  The return value used to be discarded, so a
         # RIDGE fit that reached its iteration cap on CPU reported
         # fit_accepted=True while the identical solve on GPU raised.  The alpha is
@@ -3021,6 +3417,23 @@ def _ridge_solve(A, y, alpha, x0=None):
     return _solve_lstsq(A, y64)
 
 
+def _recorded_ridge(name, A, y, alpha, x0=None, check=None):
+    """_ridge_solve as a step of the running fit (core/fit_checkpoint.py).
+
+    Returns {"x", "info", "check"}: info is the solver's certificate, check the result of
+    check(x), a number that belongs to the same step (fold error, residual norm).
+    """
+    def solve():
+        x = _ridge_solve(A, y, alpha, x0=x0)
+        info = getattr(A, "_ridge_solver_info", None)
+        if info is None:
+            info = getattr(A, "_gpu_solver_info", None)
+        return {"x": x, "info": None if info is None else dict(info),
+                "check": None if check is None else check(x)}
+    return _fit_ckpt.step(name, {"alpha": float(alpha), "x0": x0}, solve,
+                          limit=int(os.environ.get("PHEASY_LSQR_MAXITER", "5000")))
+
+
 def _ridge_normal_f64(A, y64, alpha, block_rows=20000):
     """[FIX RIDGE-EXACT] min ||A x - y||^2 + alpha ||x||^2 (alpha > 0) from float64
     normal equations accumulated over row blocks (dense or densifiable sparse A):
@@ -3032,19 +3445,19 @@ def _ridge_normal_f64(A, y64, alpha, block_rows=20000):
     b = np.zeros(n, dtype=np.float64)
     for i0 in range(0, m, block_rows):
         i1 = min(i0 + block_rows, m)
-        B = A[i0:i1]
+        B = _rows(A, i0, i1)
         B = np.asarray(B.toarray() if sp.issparse(B) else B, dtype=np.float64)
-        G += B.T @ B
+        G = _sb.gram(B, G)
         b += B.T @ y64[i0:i1]
     if not (np.isfinite(G).all() and np.isfinite(b).all()):
         raise ValueError("ridge solve: the sensing matrix or the forces contain "
                          "infs or NaNs")
     G.flat[:: n + 1] += float(alpha)
     try:
-        return spla.cho_solve(spla.cho_factor(G, check_finite=False), b,
+        return spla.cho_solve(_sb.cho_factor(G, check_finite=False), b,
                               check_finite=False)
     except np.linalg.LinAlgError:
-        return spla.lstsq(G, b, cond=None, lapack_driver="gelsd")[0]
+        return spla.lstsq(G, b, cond=_rank_cutoff(G.shape), lapack_driver="gelsd")[0]
 
 
 
@@ -3125,7 +3538,7 @@ def _solve_subset(A, y, row_idx, col_idx, ridge_alpha=0.0, qr=False,
             op = LinearOperator((base_op.shape[0] + n, n), matvec=mv_aug,
                                 rmatvec=rmv_aug, dtype=np.float64)
             y_sub = np.concatenate([y_sub, np.zeros(n)])
-        res = _lsmr(op, y_sub, atol=atol, btol=btol, maxiter=maxiter)
+        res = _solve_lsmr(op, y_sub, atol=atol, btol=btol, maxiter=maxiter)
         # only a solve recorded in diag_sink reaches the acceptance gate, so only
         # then does its scope say anything about fit_accepted
         _subset_info = _iterative_solver_info(
@@ -3179,7 +3592,8 @@ def _predict_subset(A, col_idx, row_idx, coef):
     return np.asarray(A_sub @ coef).ravel()
 
 
-def _cv_rmse(A, y, idx, solve, splits, n_jobs=1, predict=None, score=None):
+def _cv_rmse(A, y, idx, solve, splits, n_jobs=1, predict=None, score=None, diagnostics=None,
+             limit=None):
     """K-fold CV RMSE (mean, standard error, per-fold) for active columns idx.
 
     [FIX P45] folds are independent, so parallelize them with THREADS (not the
@@ -3187,25 +3601,38 @@ def _cv_rmse(A, y, idx, solve, splits, n_jobs=1, predict=None, score=None):
     process worker would copy that block N ways (OOM on many-core hosts);
     threads share A, and the time is spent in LAPACK/scipy where the GIL is
     released anyway.
+
+    Every fold is a step of the running fit (core/fit_checkpoint.py); solve appends its
+    stopping diagnostics to sink, they end up in the list ``diagnostics``.
+    limit is the iteration limit of solve.
     """
     y64 = np.asarray(y, dtype=np.float64).ravel()
 
-    def _one(tr, va):
-        coef = solve(idx, tr)
-        if score is not None:
-            return score(idx, va, coef)
-        prediction = predict(idx, va, coef) if predict is not None else _predict_subset(A, idx, va, coef)
-        err = prediction - y64[va]
-        return float(np.sqrt(np.mean(err * err)))
+    def _one(k, tr, va):
+        def run():
+            sink = []
+            coef = solve(idx, tr, sink=sink)
+            if score is not None:
+                rmse = score(idx, va, coef)
+            else:
+                prediction = (predict(idx, va, coef) if predict is not None
+                              else _predict_subset(A, idx, va, coef))
+                err = prediction - y64[va]
+                rmse = float(np.sqrt(np.mean(err * err)))
+            return {"rmse": rmse, "diagnostics": sink, "info": sink[-1] if sink else None}
+        done = _fit_ckpt.step("RFE fold %d" % (k + 1), {"columns": idx}, run, limit=limit)
+        if diagnostics is not None:
+            diagnostics.extend(done["diagnostics"])
+        return done["rmse"]
 
     if n_jobs > 1 and len(splits) > 1:
         from joblib import Parallel, delayed
         with _blas_limit(min(n_jobs, len(splits))):
             fold = np.asarray(Parallel(n_jobs=min(n_jobs, len(splits)),
                                        prefer="threads")(
-                delayed(_one)(tr, va) for tr, va in splits), dtype=np.float64)
+                delayed(_one)(k, tr, va) for k, (tr, va) in enumerate(splits)), dtype=np.float64)
     else:
-        fold = np.asarray([_one(tr, va) for tr, va in splits], dtype=np.float64)
+        fold = np.asarray([_one(k, tr, va) for k, (tr, va) in enumerate(splits)], dtype=np.float64)
 
     mean = float(fold.mean())
     se = float(fold.std(ddof=1) / np.sqrt(len(fold))) if len(fold) > 1 else 0.0
@@ -3247,6 +3674,7 @@ class TwoLevelSM(LinearOperator):
         self._cache_T = os.environ.get("PHEASY_TWOLEVEL_CACHE_T", "1").lower() \
             not in ("0", "false", "off")
         self._SMpT = None
+        self._SMpT_view = None
         self._NST = None
         # [GPU-SM] optional cuSPARSE SpMV for the SM_prime half (row-split
         # across PHEASY_GPU_SM_NGPU devices). NS stays on the CPU. Falls back
@@ -3287,8 +3715,13 @@ class TwoLevelSM(LinearOperator):
 
     @property
     def SM_primeT(self):
-        if not self._cache_T:
-            return self.SM_prime.T
+        # Past MKL's index range the products run on _threaded_mv, which is as
+        # fast on the view: do not double the matrix (42.9 GB in the case above).
+        if not self._cache_T or (getattr(self.SM_prime, "nnz", 0) > _MKL_NNZ_MAX
+                                 and _spmv_threads() > 1):
+            if self._SMpT_view is None or self._SMpT_view.data is not self.SM_prime.data:
+                self._SMpT_view = _transpose_view(self.SM_prime)
+            return self._SMpT_view
         if self._SMpT is None:
             self._SMpT = self.SM_prime.T.tocsr()
         return self._SMpT
@@ -3413,9 +3846,14 @@ class TwoLevelSM(LinearOperator):
         plus the sliced input block. NS is shared when already float64.
 
         The resident CUDA operator is used when it is available (see
-        _col_norms_on_gpu); the CPU loop below stays as the fallback and as the
-        definition of the result.
+        _col_norms_on_gpu); the CPU loop (_col_norms_cpu) stays as the fallback
+        and as the definition of the result.
+
+        [FIX COLNORM-FILE] With PHEASY_COL_NORMS_FILE set, an existing file is
+        reused when its .json signature matches these factors, and a missing
+        one is written once the norms are known (whichever path computed them).
         """
+        import time as _time
         cached = getattr(self, "_col_norms_cache", None)
         if cached is not None and gpu_op is None:
             return cached.copy()
@@ -3426,26 +3864,45 @@ class TwoLevelSM(LinearOperator):
         # c3=4.5, more than an RTX3090 has).  Off unless the variable is set, so
         # every existing path is untouched.
         _cnf = os.environ.get("PHEASY_COL_NORMS_FILE", "").strip()
-        if _cnf:
-            try:
-                _pre = np.load(_cnf)
-                if _pre.shape == (self.shape[1],) and np.all(np.isfinite(_pre))                         and np.all(_pre > 0):
-                    print("[optimizer] column norms loaded from %s (%d values)"
-                          % (_cnf, _pre.size), flush=True)
-                    self._col_norms_cache = np.asarray(_pre, dtype=np.float64)
-                    return self._col_norms_cache.copy()
-                print("[optimizer] %s has shape %s, expected (%d,); ignoring"
-                      % (_cnf, _pre.shape, self.shape[1]), flush=True)
-            except Exception as _e:
-                print("[optimizer] could not load PHEASY_COL_NORMS_FILE %s: %s"
-                      % (_cnf, _e), flush=True)
+        if _cnf and os.path.isfile(_cnf):
+            _pre = _colnorm_file_load(_cnf, self)
+            if _pre is not None:
+                self._col_norms_cache = _pre
+                return self._col_norms_cache.copy()
+        elif _cnf:
+            print("[optimizer] PHEASY_COL_NORMS_FILE %s does not exist yet; the norms "
+                  "computed now will be written there" % _cnf, flush=True)
+        _t0 = _time.time()
         norms = self._col_norms_on_gpu(gpu_op)
         if norms is not None and norms.shape == (self.shape[1],):
             try:
                 self._col_norms_cache = norms
             except Exception:
                 pass
+            if _cnf:
+                _colnorm_file_save(_cnf, self, norms, "gpu", _time.time() - _t0)
             return norms.copy()
+        norms = self._col_norms_cpu(block_rows)
+        if _cnf and norms.shape == (self.shape[1],) and np.all(norms > 0):
+            _colnorm_file_save(_cnf, self, norms, "cpu", _time.time() - _t0)
+        return norms
+
+    def _col_norms_cpu(self, block_rows=None):
+        """The CPU definition: bounded row blocks of SM_prime @ NS, in float64.
+
+        [FIX COLNORM-CPU] Three changes, none of them to the quantity itself:
+          * a dense-ish block product is accumulated densely (toarray + einsum)
+            instead of sum_duplicates + bincount -- sum_duplicates sorts every
+            row of the product and was ~60 % of the loop on a naphthalene-sized
+            operator; toarray sums any duplicates, so the result is the same;
+          * row blocks run on PHEASY_COL_NORM_THREADS threads (scipy's sparse
+            product releases the GIL; 2.7x on 4 cores measured) and are summed
+            in block order, so the result does not depend on the thread count;
+          * the loop logs its size, then progress every
+            PHEASY_COL_NORM_PROGRESS_S seconds (default 300) and its total time:
+            it used to run for hours with no line in the log at all.
+        """
+        import time as _time
         n_rows, n_cols = self.shape
         squares = np.zeros(n_cols, dtype=np.float64)
         if not n_rows or not n_cols:
@@ -3456,10 +3913,17 @@ class TwoLevelSM(LinearOperator):
             max_rows = min(max_rows, max(1, int(block_rows)))
         ns64 = self.NS.astype(np.float64, copy=False)
         prime = self.SM_prime
+        _csr = sp.issparse(prime) and prime.format == "csr"
+        # [FIX COLNORM-MIXED-INDEX] row blocks are views with one index type
+        # (_csr_row_view) and NS is cast to that type once, so a block costs its
+        # own nnz instead of a copy of every index of SM_prime.
+        if sp.issparse(ns64):
+            ns64 = _csr_with_index_type(ns64, prime.indices.dtype if _csr else np.int64)
+        blocks = []
         i0 = 0
         while i0 < n_rows:
             i1 = min(n_rows, i0 + max_rows)
-            if sp.isspmatrix_csr(prime):
+            if _csr:
                 # A very wide SM_prime may dominate the sliced input memory.
                 # Account for both its original and float64 working copy.
                 while i1 > i0 + 1:
@@ -3467,18 +3931,94 @@ class TwoLevelSM(LinearOperator):
                     if 24 * ((i1 - i0) * n_cols + input_nnz) <= budget:
                         break
                     i1 = i0 + max(1, (i1 - i0) // 2)
-            product = prime[i0:i1].astype(np.float64, copy=False) @ ns64
+            blocks.append((i0, i1))
+            i0 = i1
+
+        def _block(b):
+            rows_b = _csr_row_view(prime, *b) if _csr else prime[b[0]:b[1]]
+            product = rows_b.astype(np.float64, copy=False) @ ns64
             if sp.issparse(product):
+                rows = int(product.shape[0])
+                if 4 * int(product.nnz) >= rows * n_cols:
+                    dense = product.toarray()
+                    del product
+                    return np.einsum("ij,ij->j", dense, dense)
                 product = product.tocsr()
                 product.sum_duplicates()
-                squares += np.bincount(product.indices,
-                                       weights=np.square(product.data),
-                                       minlength=n_cols)
-            else:
-                product = np.asarray(product, dtype=np.float64)
-                squares += np.einsum("ij,ij->j", product, product)
-            del product
-            i0 = i1
+                return np.bincount(product.indices,
+                                   weights=np.square(product.data),
+                                   minlength=n_cols)
+            product = np.asarray(product, dtype=np.float64)
+            return np.einsum("ij,ij->j", product, product)
+
+        threads = _colnorm_threads(len(blocks))
+        try:
+            every = float(os.environ.get("PHEASY_COL_NORM_PROGRESS_S", "300"))
+        except ValueError:
+            every = 300.0
+        loud = len(blocks) > 16
+        t0 = last = _time.time()
+        if loud:
+            # The cost is sum_j nnz(SM_prime[:, j]) * nnz(NS[j, :]), not the
+            # operator size: a few dense NS rows (sum-rule pivots) that many
+            # force rows touch can dominate it.  Print both so a slow loop can
+            # be read off the log instead of guessed at.
+            try:
+                work = "%.2e sparse products" % _colnorm_cpu_work(self)
+            except Exception:
+                work = "work unknown"
+            try:
+                _ns = self.NS
+                ns_max = (int(np.max(np.diff(_ns.tocsr().indptr))) if sp.issparse(_ns)
+                          else int(_ns.shape[1]))
+            except Exception:
+                ns_max = -1
+            print("[colnorm] CPU column norms: %d x %d operator, %d row blocks of <= %d "
+                  "rows, %d thread(s), %s, densest NS row %d nonzeros"
+                  % (n_rows, n_cols, len(blocks), max_rows, threads, work, ns_max),
+                  flush=True)
+        done = rows_done = 0
+        if threads <= 1:
+            results = ((b, _block(b)) for b in blocks)
+            pool = None
+        else:
+            from collections import deque
+            from concurrent.futures import ThreadPoolExecutor
+            pool = ThreadPoolExecutor(max_workers=threads)
+
+            def _ordered():
+                # A bounded window keeps memory at ~threads blocks while the
+                # sum below still adds the blocks in their natural order.
+                pending, nxt = deque(), 0
+                while nxt < len(blocks) or pending:
+                    while nxt < len(blocks) and len(pending) < 2 * threads:
+                        pending.append((blocks[nxt], pool.submit(_block, blocks[nxt])))
+                        nxt += 1
+                    b, fut = pending.popleft()
+                    yield b, fut.result()
+            results = _ordered()
+        try:
+            for b, sq in results:
+                squares += sq
+                done += 1
+                rows_done += b[1] - b[0]
+                now = _time.time()
+                if every > 0 and now - last >= every:
+                    last = now
+                    frac = rows_done / float(n_rows)
+                    eta = (now - t0) * (1.0 - frac) / frac if frac > 0 else float("nan")
+                    print("[colnorm] %d/%d blocks (%.1f %% of rows), %.0f s elapsed, "
+                          "about %.0f s to go" % (done, len(blocks), 100.0 * frac,
+                                                  now - t0, eta), flush=True)
+        finally:
+            if pool is not None:
+                try:
+                    pool.shutdown(wait=True, cancel_futures=True)
+                except TypeError:              # Python < 3.9
+                    pool.shutdown(wait=True)
+        if loud:
+            print("[colnorm] CPU column norms done in %.1f s (%d thread(s))"
+                  % (_time.time() - t0, threads), flush=True)
         return np.sqrt(squares)
 
     def row_slice(self, rows):
@@ -3505,7 +4045,10 @@ class TwoLevelSM(LinearOperator):
         return child
 
     def to_dense(self):
-        return _to_dense_f64(self)
+        """The product as a float64 array."""
+        if not (sp.isspmatrix_csr(self.SM_prime) and sp.issparse(self.NS)):
+            return _to_dense_f64(self)
+        return dense_product(self.SM_prime, self.NS, np.float64)
 
 
 
@@ -3737,6 +4280,7 @@ class _LassoCVIterative:
             raise NotImplementedError("sample weights are not supported by iterative LASSO")
         splits = _make_cv_splits(A.shape[0], self.cv, self.rand_seed,
                                  self.group_size)
+        self.alphas = _fit_ckpt.agree("LASSO grid", self.alphas)
         n_alphas = len(self.alphas)
 
         # [FIX P34] build the Gram A^T A (and per-fold variants) when it fits the
@@ -3790,7 +4334,7 @@ class _LassoCVIterative:
             self._lipschitz = lip_full
             self._gram = gram_full
         else:
-            self._lipschitz = _estimate_lipschitz(A)
+            self._lipschitz = _fit_ckpt.step("Lipschitz constant", {}, lambda: _estimate_lipschitz(A))
             self._gram = None
 
         # CV folds only need to RANK the alphas, so a loose tolerance and a low
@@ -3863,7 +4407,6 @@ class _LassoCVIterative:
         _prtol = _cv_plateau_rtol() if (_aware and _ols_on) else 0.0
         fold_plateau = [[None, 0] for _ in range(n_folds)]
         x_path = {}              # full-data path iterate per alpha index (warm start)
-        _cv_info = {}
         _cv_max_n_iter = 0
         # [D1] "hit the cap" must mean "hit the cap WITHOUT converging" (the
         # periodic FISTA check can let a converged fit report n_iter == cap).
@@ -3872,6 +4415,8 @@ class _LassoCVIterative:
 
         n_jobs = min(self.n_jobs, n_folds)
         x_full_box = [x_full]
+        # what a solve is looked up by after an interruption, besides alpha and its start
+        _key = {"weights": _fit_ckpt.digest(self.penalty_weights), "gram": use_gram, "ratio": _ratio}
 
         def _walk(alphas_desc, mse_rows, res_rows):
             """One step of every fold's warm-start chain per alpha (descending);
@@ -3891,6 +4436,11 @@ class _LassoCVIterative:
                 def _fold_fit(k):
                     if fold_stopped[k]:
                         return None
+                    return _fit_ckpt.step("LASSO fold %d" % (k + 1),
+                                          dict(_key, alpha=alpha, tol=cv_tol, x0=x_folds[k]),
+                                          lambda: _fold_solve(k), limit=cv_max_iter, keep_last=False)
+
+                def _fold_solve(k):
                     tr, va = splits[k]
                     info = {}
                     if red_folds is not None:
@@ -3939,10 +4489,7 @@ class _LassoCVIterative:
                                             auto_floor=False, alpha_tol_ratio=_ratio)
                         pred = _predict_rows(A, coef, va)
                     err = pred - y64[va]
-                    return (float(np.mean(err * err)), coef, int(info.get("n_iter", 0)),
-                            bool(info.get("converged", False)),
-                            float(info.get("kkt_relative", float("nan"))),
-                            bool(info.get("resolved", True)))
+                    return {"mse": float(np.mean(err * err)), "x": coef, "info": info}
 
                 if n_jobs > 1:
                     from joblib import Parallel, delayed
@@ -3954,7 +4501,10 @@ class _LassoCVIterative:
                 for k, result in enumerate(results):
                     if result is None:
                         continue
-                    mse_k, coef, n_it, conv_k, kkt_k, res_k = result
+                    mse_k, coef, info = result["mse"], result["x"], result["info"]
+                    n_it, conv_k = int(info.get("n_iter", 0)), bool(info.get("converged", False))
+                    kkt_k = float(info.get("kkt_relative", float("nan")))
+                    res_k = bool(info.get("resolved", True))
                     mse_rows[a_j, k] = mse_k
                     x_folds[k] = coef
                     _cv_max_n_iter = max(_cv_max_n_iter, n_it)
@@ -3970,31 +4520,37 @@ class _LassoCVIterative:
                         if _plateau_step(fold_plateau[k], mse_k, bool(res_k), _prtol):
                             fold_stopped[k] = True
                 # warm-start the next (smaller) alpha from this alpha's full fit
-                if red_full is not None:
-                    x_full = _fista_lasso(_GramShape(A.shape[0], red_full.P.size, _prec),
-                                          _no_y, alpha, x0=x_full,
-                                          max_iter=cv_max_iter, tol=cv_tol,
-                                          lipschitz=red_full.lipschitz,
-                                          penalty_weights=red_full.w,
-                                          gram=(red_full.S, red_full.s),
-                                          n_samples=A.shape[0], _info=_cv_info,
-                                          warn_nonconvergence=False,
-                                          auto_floor=False, alpha_tol_ratio=_ratio)
-                elif use_gram:
-                    x_full = _fista_lasso(A, y64, alpha, x0=x_full,
-                                          max_iter=cv_max_iter, tol=cv_tol,
-                                          lipschitz=lip_full,
-                                          penalty_weights=self.penalty_weights,
-                                          gram=gram_full, _info=_cv_info,
-                                          warn_nonconvergence=False,
-                                          auto_floor=False, alpha_tol_ratio=_ratio)
-                else:
-                    x_full = _fista_lasso(A, y64, alpha, x0=x_full,
-                                          max_iter=cv_max_iter, tol=cv_tol,
-                                          lipschitz=self._lipschitz,
-                                          penalty_weights=self.penalty_weights,
-                                          _info=_cv_info, warn_nonconvergence=False,
-                                          auto_floor=False, alpha_tol_ratio=_ratio)
+                def _path_solve():
+                    info = {}
+                    if red_full is not None:
+                        x = _fista_lasso(_GramShape(A.shape[0], red_full.P.size, _prec),
+                                         _no_y, alpha, x0=x_full,
+                                         max_iter=cv_max_iter, tol=cv_tol,
+                                         lipschitz=red_full.lipschitz,
+                                         penalty_weights=red_full.w,
+                                         gram=(red_full.S, red_full.s),
+                                         n_samples=A.shape[0], _info=info,
+                                         warn_nonconvergence=False,
+                                         auto_floor=False, alpha_tol_ratio=_ratio)
+                    elif use_gram:
+                        x = _fista_lasso(A, y64, alpha, x0=x_full,
+                                         max_iter=cv_max_iter, tol=cv_tol,
+                                         lipschitz=lip_full,
+                                         penalty_weights=self.penalty_weights,
+                                         gram=gram_full, _info=info,
+                                         warn_nonconvergence=False,
+                                         auto_floor=False, alpha_tol_ratio=_ratio)
+                    else:
+                        x = _fista_lasso(A, y64, alpha, x0=x_full,
+                                         max_iter=cv_max_iter, tol=cv_tol,
+                                         lipschitz=self._lipschitz,
+                                         penalty_weights=self.penalty_weights,
+                                         _info=info, warn_nonconvergence=False,
+                                         auto_floor=False, alpha_tol_ratio=_ratio)
+                    return {"x": x, "info": info}
+                _done = _fit_ckpt.step("LASSO path", dict(_key, alpha=alpha, tol=cv_tol, x0=x_full),
+                                       _path_solve, limit=cv_max_iter, keep_last=False)
+                x_full, _cv_info = _done["x"], _done["info"]
                 # The full-data warm-start solve also reports n_iter; it feeds the
                 # "max iterations" message but must NOT set the hit-cap flag: that
                 # flag is the CONVERGENCE diagnosis for the CV solves themselves.
@@ -4022,7 +4578,7 @@ class _LassoCVIterative:
         ols_mse = None
         if _ols_on:
             ols_mse = np.full(n_folds, np.nan)
-            for k, (tr, va) in enumerate(splits):
+            def _ols_fold(k, tr, va):
                 if use_gram:
                     _c = _gram_ols(*gram_folds[k])
                     _pred = np.asarray(A_va_list[k] @ _c, dtype=np.float64).ravel()
@@ -4033,7 +4589,10 @@ class _LassoCVIterative:
                         _A_tr = _row_slice(A, tr) if _is_linear_operator(A) else A[tr]
                     _c = _solve_lstsq(_A_tr, y64[tr])
                     _pred = _predict_rows(A, _c, va)
-                ols_mse[k] = float(np.mean((_pred - y64[va]) ** 2))
+                return float(np.mean((_pred - y64[va]) ** 2))
+            for k, (tr, va) in enumerate(splits):
+                ols_mse[k] = _fit_ckpt.step("OLS limit, fold %d" % (k + 1), {"gram": use_gram},
+                                            lambda: _ols_fold(k, tr, va))
 
         # [FIX CV-EXT] optimum at the grid bottom and better than the OLS limit:
         # continue every chain (folds and the full-data path) further down
@@ -4083,8 +4642,13 @@ class _LassoCVIterative:
                 _finfo.update(converged=True, stop_reason="exact_normal_equations")
             else:
                 if _is_linear_operator(A) or sp.issparse(A):
-                    self.coef_ = _solve_sparse_lsqr(A, y64, info=_finfo)
-                    _finfo["n_iter"] = int(_finfo.get("itn", 0))
+                    def _refit():
+                        info = {}
+                        return {"x": _solve_sparse_lsqr(A, y64, info=info), "info": info}
+                    _done = _fit_ckpt.step("OLS limit, all data", {}, _refit,
+                                           limit=int(os.environ.get("PHEASY_LSQR_MAXITER", "5000")))
+                    self.coef_ = _done["x"]
+                    _finfo.update(_done["info"], n_iter=int(_done["info"].get("itn", 0)))
                 else:
                     self.coef_ = _solve_lstsq(A, y64)
                     _finfo.update(converged=True, stop_reason="exact_lstsq")
@@ -4095,29 +4659,37 @@ class _LassoCVIterative:
             # final refit at the chosen alpha, warm-started from the path. Cap the
             # iteration budget (FISTA is O(1/k^2), and the scaled ALASSO matrix is
             # more ill-conditioned); 5000 warm-started steps already reach ~1e-5.
+            def _refit():
+                info = {}
+                if red_full is not None:
+                    x = _fista_lasso(_GramShape(A.shape[0], red_full.P.size, _prec), _no_y,
+                                     self.alpha_, x0=best_x,
+                                     max_iter=self.max_iter,
+                                     tol=float(self.tol),
+                                     lipschitz=red_full.lipschitz,
+                                     penalty_weights=red_full.w,
+                                     _info=info,
+                                     gram=(red_full.S, red_full.s),
+                                     n_samples=A.shape[0], alpha_tol_ratio=_ratio)
+                else:
+                    x = _fista_lasso(A, y64, self.alpha_, x0=best_x,
+                                     max_iter=self.max_iter,
+                                     tol=float(self.tol),
+                                     lipschitz=lip_full if use_gram else self._lipschitz,
+                                     penalty_weights=self.penalty_weights,
+                                     _info=info,
+                                     gram=gram_full if use_gram else None,
+                                     alpha_tol_ratio=_ratio)
+                return {"x": x, "info": info}
+            _done = _fit_ckpt.step("LASSO refit", dict(_key, alpha=self.alpha_, x0=best_x), _refit,
+                                   limit=self.max_iter)
+            self.coef_ = _done["x"]
+            _finfo.update(_done["info"])
             if red_full is not None:
-                _z = _fista_lasso(_GramShape(A.shape[0], red_full.P.size, _prec), _no_y,
-                                  self.alpha_, x0=best_x,
-                                  max_iter=self.max_iter,
-                                  tol=float(self.tol),
-                                  lipschitz=red_full.lipschitz,
-                                  penalty_weights=red_full.w,
-                                  _info=_finfo,
-                                  gram=(red_full.S, red_full.s),
-                                  n_samples=A.shape[0], alpha_tol_ratio=_ratio)
-                self.coef_ = red_full.to_full(_z)
+                self.coef_ = red_full.to_full(self.coef_)
                 # the certificate is for the reduced problem: relative to the
                 # penalized block's own gradient, not the FC2-dominated max|A^T y|
                 _finfo["harm_dense_reduction"] = "schur_complement+jacobi"
-            else:
-                self.coef_ = _fista_lasso(A, y64, self.alpha_, x0=best_x,
-                                          max_iter=self.max_iter,
-                                          tol=float(self.tol),
-                                          lipschitz=lip_full if use_gram else self._lipschitz,
-                                          penalty_weights=self.penalty_weights,
-                                          _info=_finfo,
-                                          gram=gram_full if use_gram else None,
-                                          alpha_tol_ratio=_ratio)
             _solver = "FISTA"
         self.intercept_ = 0.0
         self.alphas_ = self.alphas
@@ -4183,16 +4755,26 @@ class _LassoCVModel:
                 print("[CV] OLS-limit reference skipped (%s)" % _e, flush=True)
         max_dec, step = _cv_extend_cfg()
         rtol = float(os.environ.get("PHEASY_LASSO_TIE_RTOL", "1e-9"))
-        alphas = np.sort(np.asarray(self.alphas, dtype=np.float64))
+        alphas = _fit_ckpt.agree("LASSO grid", np.sort(np.asarray(self.alphas, dtype=np.float64)))
         extended = 0.0
         while True:
             model = LassoCV(alphas=alphas, cv=splits, max_iter=self.max_iter,
                             tol=self.tol, fit_intercept=self.fit_intercept,
                             random_state=self.rand_seed, selection=self.selection,
                             n_jobs=self.n_jobs)
-            model.fit(A_cv, y, sample_weight=sample_weight)
-            _reselect_alpha(model, A_cv, y, sample_weight=sample_weight,  # [FIX P10]
-                            grid_diag=grid_diag, edge_messages=ols is None)
+
+            def _fit():
+                model.fit(A_cv, y, sample_weight=sample_weight)
+                _reselect_alpha(model, A_cv, y, sample_weight=sample_weight,  # [FIX P10]
+                                grid_diag=grid_diag, edge_messages=ols is None)
+                return {k: v for k, v in vars(model).items() if k not in _unfitted}
+            # scikit-learn has no state to save: its CV path is one step, of which the
+            # fitted attributes are kept
+            _unfitted = set(vars(model))
+            for _k, _v in _fit_ckpt.step("LASSO, coordinate descent", {
+                    "alphas": alphas, "weights": getattr(self, "_weights", None),
+                    "max_iter": self.max_iter}, _fit).items():
+                setattr(model, _k, _v)
             # one-alpha grids come back 1-D from sklearn
             best_mean = float(np.atleast_2d(np.asarray(model.mse_path_)).mean(axis=1).min())
             at_bottom = float(model.alpha_) <= float(alphas.min()) * (1.0 + 1e-12)
@@ -4389,11 +4971,11 @@ class _LassoCVModel:
 class _AdaptiveLassoCV(_LassoCVModel):
     """Adaptive LASSO (Zou 2006).
 
-    Stage 1: ridge initial estimate beta0.
+    Stage 1: least-squares estimate beta0, as in the resident GPU backend (ridge if init_alpha > 0).
     Stage 2: weights w_j = 1/(|beta0_j| + eps)^gamma, then column-scaled LASSO.
     """
 
-    def __init__(self, *args, gamma=1.0, init_alpha=1e-3, eps=1e-8,
+    def __init__(self, *args, gamma=1.0, init_alpha=0.0, eps=1e-8,
                  nalpha=None, decades=4.0, alpha_auto=True, **kwargs):
         super().__init__(*args, **kwargs)
         self.gamma = float(gamma)
@@ -4412,15 +4994,19 @@ class _AdaptiveLassoCV(_LassoCVModel):
         # [FIX P26] _ridge_solve handles dense / sparse / LinearOperator, so the
         # adaptive weights are available on the two-level operator too (LSMR on
         # the augmented system for operators, cholesky/svd for dense).
-        return _ridge_solve(A, y, self.init_alpha)
+        return _recorded_ridge("ALASSO pilot", A, y, self.init_alpha)["x"]
 
     def fit(self, A, y, sample_weight=None):
-        if _resident_lasso_requested():
-            raise NotImplementedError("Resident GPU ALASSO is dispatched by Optimizer for TwoLevelSM input")
         if sample_weight is not None:
             raise NotImplementedError("ALASSO sample weights are not supported end-to-end: the adaptive pilot is unweighted")
         n_samples = A.shape[0]
         free = _as_free_mask(self.unpenalized, A.shape[1])
+        # [HARM_DENSE] the dense sklearn branch below column-scales A by 1/w,
+        # which is a division by zero on the free block; _backend() moves an
+        # unpenalized fit onto the weighted FISTA instead.
+        backend = self._backend(A, free)
+        if backend == "gpu_resident":
+            raise NotImplementedError("Resident GPU ALASSO is dispatched by Optimizer for TwoLevelSM input")
         beta0 = self._initial_estimate(A, y)
         self._weights = 1.0 / (np.abs(beta0) + self.eps) ** self.gamma
         # [HARM_DENSE] exact zero weight on the free block: those columns are
@@ -4428,7 +5014,7 @@ class _AdaptiveLassoCV(_LassoCVModel):
         self._weights = _free_penalty_weights(free, self._weights)
         _pen = np.ones(A.shape[1], dtype=bool) if free is None else ~free
         # [FIX] eps-floor fraction: the fraction of pilot coefficients at/below
-        # eps. Underdetermined ridge pilots can either FLATTEN (weights ~uniform)
+        # eps. Underdetermined pilots can either FLATTEN (weights ~uniform)
         # or SATURATE at the 1/eps ceiling -- two opposite failure modes that a
         # single weight-dispersion number cannot separate. 0.0 = flattened,
         # ~1.0 = most weights pinned at the 1/eps ceiling.
@@ -4590,10 +5176,6 @@ class _AdaptiveLassoCV(_LassoCVModel):
                   "path, PHEASY_ALASSO_WEIGHTED_GRID=0)."
                   % (float(self.alphas.min()), float(self.alphas.max())), flush=True)
 
-        # [HARM_DENSE] the dense sklearn branch below column-scales A by 1/w,
-        # which is a division by zero on the free block; _backend() moves an
-        # unpenalized fit onto the weighted FISTA instead.
-        backend = self._backend(A, free)
         if backend == "iterative":
             # [FIX P26] penalized form: pass per-coordinate weights w_j and
             # fit on the ORIGINAL columns (no column-scaling), so the FISTA
@@ -4705,7 +5287,7 @@ class _AdaptiveLassoCV(_LassoCVModel):
 def _ardr_evidence_gram(G, b, yty, n_samples, y_var, threshold_lambda=1e4,
                         max_iter=300, tol=1e-3, alpha_1=1e-6, alpha_2=1e-6,
                         lambda_1=1e-6, lambda_2=1e-6, gpu=None, verbose=False,
-                        checkpoint=None, free=None):
+                        free=None):
     """ARD evidence maximization driven by the Gram matrix alone.
 
     sklearn.linear_model.ARDRegression's update touches only G = X^T X,
@@ -4727,6 +5309,8 @@ def _ardr_evidence_gram(G, b, yty, n_samples, y_var, threshold_lambda=1e4,
     are never pruned and are not shrunk; their gamma_j ~ 1 still counts them as
     well-determined in the noise update.  This is the REML form of ARD with
     unpenalized covariates.
+
+    Inside a recorded step (core/fit_checkpoint.py) the O(p) state is saved.
 
     Returns (coef, alpha, lambda_, n_iter, stop_reason, sse).
     """
@@ -4767,6 +5351,10 @@ def _ardr_evidence_gram(G, b, yty, n_samples, y_var, threshold_lambda=1e4,
             return "iteration_limit"
         return "pruned_empty"
 
+    ckpt = _fit_ckpt.claim()
+    saved = ckpt.resume("ARD") if ckpt is not None else None
+    start_it = 0 if saved is None else saved["itn"]
+
     if gpu is not None:
         import torch
         dev = gpu.device()
@@ -4783,8 +5371,19 @@ def _ardr_evidence_gram(G, b, yty, n_samples, y_var, threshold_lambda=1e4,
         coef_old = None
         converged = False
         exhausted = False
-        n_iter = 0
-        for it in range(int(max_iter)):
+        n_iter = start_it
+        if saved is not None:
+            coef, lam = [torch.as_tensor(saved[k], dtype=torch.float64, device=dev)
+                         for k in ("coef", "lam")]
+            coef_old, alpha_, keep = coef.clone(), saved["alpha_"], lam < thr
+
+        def _state():
+            return "ARD", n_iter, {"alpha_": alpha_}, {"coef": gpu._to_numpy(coef, np.float64),
+                                                       "lam": gpu._to_numpy(lam, np.float64)}
+
+        for it in range(start_it, int(max_iter)):
+            if ckpt is not None and it > start_it and ckpt.due():
+                ckpt.save(*_state())
             idx = torch.nonzero(keep, as_tuple=False).reshape(-1)
             if idx.numel() == 0:
                 n_iter = it
@@ -4822,6 +5421,8 @@ def _ardr_evidence_gram(G, b, yty, n_samples, y_var, threshold_lambda=1e4,
                 break
         else:
             exhausted = True
+            if ckpt is not None:
+                ckpt.save_last(*_state())
         if bool(keep.any()):
             idx = torch.nonzero(keep, as_tuple=False).reshape(-1)
             Gk = Gt.index_select(0, idx).index_select(1, idx)
@@ -4856,11 +5457,11 @@ def _ardr_evidence_gram(G, b, yty, n_samples, y_var, threshold_lambda=1e4,
         """
         if not _force_pinvh:
             try:
-                c, lower = spla.cho_factor(A, check_finite=False)
+                c, lower = _sb.cho_factor(A, check_finite=False)
                 sigma_bk = spla.cho_solve((c, lower), bk, check_finite=False)
-                Ainv, info = spla.lapack.dpotri(c, lower=lower, overwrite_c=1)
-                if info == 0:
-                    return np.diag(Ainv), sigma_bk
+                _dinv = _sb.inverse_diagonal(c, lower)
+                if _dinv is not None:
+                    return _dinv, sigma_bk
             except (spla.LinAlgError, ValueError):
                 pass
         sigma = spla.pinvh(A, check_finite=False)
@@ -4875,24 +5476,17 @@ def _ardr_evidence_gram(G, b, yty, n_samples, y_var, threshold_lambda=1e4,
     coef_old = None
     converged = False
     exhausted = False
-    n_iter = 0
-    start_it = 0
-    if checkpoint and os.path.exists(checkpoint):
-        # Resume a long run across process restarts.  Only the O(p) state is
-        # saved (coef, lambda, alpha), never the p x p Gram.
-        _z = np.load(checkpoint, allow_pickle=True)
-        coef = np.asarray(_z["coef"], dtype=np.float64)
-        lam = np.asarray(_z["lam"], dtype=np.float64)
-        if free_mask is not None:
-            lam[free_mask] = lam_free
-        alpha_ = float(_z["alpha_"])
-        if "coef_old" in _z.files:
-            coef_old = np.asarray(_z["coef_old"], dtype=np.float64)
-        start_it = int(_z["it"]) + 1
-        keep = lam < thr
-        print("[ARDR] resumed from %s at iteration %d (active=%d)"
-              % (checkpoint, start_it, int(keep.sum())), flush=True)
+    n_iter = start_it
+    if saved is not None:
+        coef, lam = saved["coef"], saved["lam"]
+        coef_old, alpha_, keep = coef.copy(), saved["alpha_"], lam < thr
+
+    def _state():
+        return "ARD", n_iter, {"alpha_": alpha_}, {"coef": coef.copy(), "lam": lam.copy()}
+
     for it in range(start_it, int(max_iter)):
+        if ckpt is not None and it > start_it and ckpt.due():
+            ckpt.save(*_state())
         idx = np.flatnonzero(keep)
         if idx.size == 0:
             n_iter = it
@@ -4928,11 +5522,10 @@ def _ardr_evidence_gram(G, b, yty, n_samples, y_var, threshold_lambda=1e4,
         coef_old = coef.copy()
         if not keep.any():
             break
-        if checkpoint:
-            np.savez(checkpoint, coef=coef, lam=lam, alpha_=alpha_,
-                     coef_old=coef_old, it=it)
     else:
         exhausted = True
+        if ckpt is not None:
+            ckpt.save_last(*_state())
     if keep.any():
         idx = np.flatnonzero(keep)
         Gk = np.asarray(G[np.ix_(idx, idx)], dtype=np.float64)
@@ -4952,20 +5545,19 @@ def _ardr_evidence_gram(G, b, yty, n_samples, y_var, threshold_lambda=1e4,
             _reason(converged, exhausted, bool(keep.any())), float(sse))
 
 
-# [FIX ARD-CV] default pruning-threshold grid searched by grouped CV for ARDR /
-# RVM when no threshold is given (in --std units: unit-variance columns, F/std(F)).
+# [FIX ARD-CV] default pruning-threshold grid searched by grouped CV for ARDR
+# when no threshold is given (in --std units: unit-variance columns, F/std(F)).
 # Measured on the 45-configuration / 1303-feature test set (grouped 5-fold CV):
 # 1e4 keeps 75 features at CV 8.1e-3, 1e5 166 at 2.9e-3, 3e5 247 at 1.6e-3,
 # >= 5e5 keeps all at 1.022e-3 (= OLS, 1.0215e-3); the unscaled default (raw
-# units, 1e4) kept 586 at 1.39e-3.  RVM (threshold = post-step after its own
-# evidence pruning): 1e4 7.5e-3 ... 1e7 1.07e-3, 1e8 1.022e-3 with 733 features.
+# units, 1e4) kept 586 at 1.39e-3.
 # Half decades (the optimum can sit between); 1e12 = alpha_ceiling = no
 # threshold pruning, the natural end of the grid.
 _ARD_LAMBDA_GRID = (1e4, 3e4, 1e5, 3e5, 1e6, 3e6, 1e7, 1e8, 1e12)
 
 
 def _ard_lambda_grid(prefix):
-    """Thresholds for ARDR (prefix "ARDR") / RVM ("RVM") and whether to CV them.
+    """Thresholds for ARDR (prefix "ARDR") and whether to CV them.
 
     PHEASY_<prefix>_THRESHOLDS="a,b,..." is searched by grouped CV;
     an explicit PHEASY_<prefix>_THRESHOLD (or PHEASY_<prefix>_CV=0) fixes one
@@ -5142,14 +5734,19 @@ class _ARDRModel:
             # iteration cap; that is recorded as converged=False below instead
             # of surfacing as a warning per fold.
             warnings.simplefilter("ignore")
+            def _fold(thr, tr, va):
+                model = self._new_model(thr)
+                model.fit(A64[tr], y64[tr])
+                pred = np.asarray(A64[va] @ model.coef_).ravel()
+                if self.fit_intercept:
+                    pred = pred + model.intercept_
+                return float(np.mean((pred - y64[va]) ** 2))
             for j, thr in enumerate(thresholds):
                 for k, (tr, va) in enumerate(splits):
-                    model = self._new_model(thr)
-                    model.fit(A64[tr], y64[tr])
-                    pred = np.asarray(A64[va] @ model.coef_).ravel()
-                    if self.fit_intercept:
-                        pred = pred + model.intercept_
-                    mse_path[j, k] = float(np.mean((pred - y64[va]) ** 2))
+                    mse_path[j, k] = _fit_ckpt.step(
+                        "ARDR fold %d, sklearn" % (k + 1),
+                        {"threshold": float(thr), "max_iter": self.max_iter},
+                        lambda: _fold(thr, tr, va))
             best_idx = int(np.argmin(mse_path.mean(axis=1)))
             self.threshold_ = float(thresholds[best_idx])
             model = self._new_model(self.threshold_)
@@ -5257,15 +5854,21 @@ class _ARDRModel:
             for k, (tr, _va) in enumerate(splits):
                 Gtr = G - Gs[k]
                 btr = b - bs[k]
-                for j, t in enumerate(thresholds):
-                    c = _ardr_evidence_gram(
+
+                def _fold(t):
+                    c, _, _, n_iter, why, _ = _ardr_evidence_gram(
                         Gtr, btr, yty - yys[k], n_samples - int(nks[k]),
                         float(np.var(y64[tr])), threshold_lambda=float(t),
                         max_iter=_gram_max_iter, tol=_gram_tol, alpha_1=self.alpha_1,
                         alpha_2=self.alpha_2, lambda_1=self.lambda_1,
-                        lambda_2=self.lambda_2, gpu=gb, verbose=False, free=_free)[0]
-                    mse_cv[j, k] = max(float(yys[k]) - 2.0 * float(c @ bs[k])
-                                       + float(c @ (Gs[k] @ c)), 0.0) / max(int(nks[k]), 1)
+                        lambda_2=self.lambda_2, gpu=gb, verbose=False, free=_free)
+                    mse = max(float(yys[k]) - 2.0 * float(c @ bs[k])
+                              + float(c @ (Gs[k] @ c)), 0.0) / max(int(nks[k]), 1)
+                    return {"mse": mse, "info": {"converged": why != "iteration_limit", "itn": n_iter}}
+                for j, t in enumerate(thresholds):
+                    mse_cv[j, k] = _fit_ckpt.step(
+                        "ARDR fold %d" % (k + 1), {"threshold": float(t)}, lambda: _fold(t),
+                        limit=_gram_max_iter)["mse"]
                 del Gtr
             best_j = int(np.argmin(mse_cv.mean(axis=1)))
             thr = float(thresholds[best_j])
@@ -5277,14 +5880,19 @@ class _ARDRModel:
             print("[ARDR] lambda_t CV: %d thresholds x %d folds in %.1fs"
                   % (thresholds.size, len(splits), _t.time() - _t_cv0), flush=True)
             del Gs
-        coef, alpha_, lam, n_iter, stop_reason, sse = _ardr_evidence_gram(
-            G, b, yty, n_samples, y_var, threshold_lambda=thr,
-            max_iter=_gram_max_iter, tol=_gram_tol, alpha_1=self.alpha_1,
-            alpha_2=self.alpha_2, lambda_1=self.lambda_1, lambda_2=self.lambda_2,
-            gpu=gb,
-            verbose=os.environ.get("PHEASY_ARDR_VERBOSE", "1").lower()
-            in ("1", "true", "yes", "on"),
-            free=_free)
+
+        def _all_data():
+            out = _ardr_evidence_gram(
+                G, b, yty, n_samples, y_var, threshold_lambda=thr,
+                max_iter=_gram_max_iter, tol=_gram_tol, alpha_1=self.alpha_1,
+                alpha_2=self.alpha_2, lambda_1=self.lambda_1, lambda_2=self.lambda_2,
+                gpu=gb,
+                verbose=os.environ.get("PHEASY_ARDR_VERBOSE", "1").lower()
+                in ("1", "true", "yes", "on"),
+                free=_free)
+            return {"fit": out, "info": {"converged": out[4] != "iteration_limit", "itn": out[3]}}
+        coef, alpha_, lam, n_iter, stop_reason, sse = _fit_ckpt.step(
+            "ARDR all data", {"threshold": thr}, _all_data, limit=_gram_max_iter)["fit"]
 
         self.model_ = None
         self.coef_ = np.asarray(coef, dtype=np.float64)
@@ -5339,40 +5947,8 @@ class _ARDRModel:
         return pred
 
 
-class _RVMModel:
-    """Result holder for the fast marginal-likelihood RVM fit."""
-
-    def __init__(self, coef, active, alpha, beta, n_iter, n_features, rss,
-                 n_samples, converged):
-        self.coef_ = np.asarray(coef, dtype=np.float64)
-        self.intercept_ = 0.0
-        self.n_features_in_ = int(n_features)
-        self.n_iter_ = int(n_iter)
-        self.active_ = np.asarray(active, dtype=np.int64)
-        self.alpha_ = np.asarray(alpha, dtype=np.float64)
-        self.beta_ = float(beta)
-        self.cv_evaluated = False
-        self.mse_path_ = np.array(
-            [[max(float(rss), 0.0) / max(int(n_samples), 1)]], dtype=np.float64)
-        self.best_index_ = 0
-        self.best_rmse_cv_ = float(np.sqrt(self.mse_path_[0, 0]))
-        self.regularized_solver_info_ = {
-            "solver": "fast marginal-likelihood RVM (Tipping & Faul 2003)",
-            "backend": "cpu_gram_rvm",
-            "converged": bool(converged),
-            "stop_reason": "evidence_maximum" if converged else "step_limit",
-            "n_iter": int(n_iter),
-            "n_active": int(self.active_.size),
-            "beta": float(beta),
-            "cv_skipped": "gram_mode",
-        }
-
-    def predict(self, A):
-        return np.asarray(A @ self.coef_).ravel()
-
-
 def _ard_y_scale(F, standardization):
-    """[FIX ARD-YSTD] target scale for ARDR / RVM under unit-variance --std.
+    """[FIX ARD-YSTD] target scale for ARDR under unit-variance --std.
 
     hiphive / trainstation (where lambda_t = 1e4 comes from, Fransson et al.
     2020) standardize BOTH sides: columns to unit variance AND the target to
@@ -5391,7 +5967,7 @@ def _ard_y_scale(F, standardization):
 
 
 def _rescale_ard_model(model, s):
-    """Map an ARDR / RVM model fitted on y / s back to the units of y."""
+    """Map an ARDR model fitted on y / s back to the units of y."""
     if s == 1.0:
         return
     s2 = s * s
@@ -5401,9 +5977,9 @@ def _rescale_ard_model(model, s):
         model.mse_path_ = np.asarray(model.mse_path_, dtype=np.float64) * s2
     if np.isfinite(getattr(model, "best_rmse_cv_", float("nan"))):
         model.best_rmse_cv_ = float(model.best_rmse_cv_) * s
-    # precisions scale as 1/s^2 (ARDR: alpha_ noise, lambda_ per coefficient;
-    # RVM: alpha_ per coefficient, beta_ noise), covariances as s^2
-    for name in ("alpha_", "beta_", "lambda_"):
+    # precisions scale as 1/s^2 (alpha_ noise, lambda_ per coefficient),
+    # covariances as s^2
+    for name in ("alpha_", "lambda_"):
         v = getattr(model, name, None)
         if v is not None:
             setattr(model, name, float(v) / s2 if np.ndim(v) == 0
@@ -5411,8 +5987,6 @@ def _rescale_ard_model(model, s):
     if getattr(model, "sigma_", None) is not None:
         model.sigma_ = np.asarray(model.sigma_, dtype=np.float64) * s2
     info = getattr(model, "regularized_solver_info_", None)
-    if isinstance(info, dict) and "beta" in info:
-        info["beta"] = float(info["beta"]) / s2
     if isinstance(info, dict) and isinstance(info.get("threshold_cv"), dict):
         info["threshold_cv"] = {t: float(v) * s for t, v in info["threshold_cv"].items()}
 
@@ -5470,6 +6044,45 @@ class _RowBlockProduct:
         return self.prime[sl] @ self.ns
 
 
+def _csr_row_view(M, i0, i1):
+    """M[i0:i1] of a CSR matrix as a view with one index type.
+
+    [FIX COLNORM-MIXED-INDEX] core.sparse_io.load_csr keeps an int64 indptr next
+    to int32 indices.  scipy's C routines need ONE index type, so M[i0:i1] first
+    casts ALL nnz indices to int64: an 11 GB copy per block on naphthalene 2x3x2
+    (1.38e9 nnz), whatever the block size.
+    """
+    ip, ix, dx = M.indptr, M.indices, M.data
+    s0, s1 = int(ip[i0]), int(ip[i1])
+    blk = sp.csr_matrix((i1 - i0, M.shape[1]), dtype=dx.dtype)
+    # Direct assignment, as in sparse_io: the (data, indices, indptr)
+    # constructor would pick its own index type and copy.
+    blk.indptr = (np.asarray(ip[i0:i1 + 1]) - s0).astype(ix.dtype)
+    blk.indices = ix[s0:s1]
+    blk.data = dx[s0:s1]
+    return blk
+
+
+def _rows(M, i0, i1):
+    """M[i0:i1]; for a CSR matrix without a copy."""
+    return _csr_row_view(M, i0, min(i1, M.shape[0])) if sp.isspmatrix_csr(M) else M[i0:i1]
+
+
+def _csr_with_index_type(M, itype):
+    """CSR copy-on-demand of M whose index arrays are `itype` (int64 if it must)."""
+    if M.format != "csr":
+        M = M.tocsr()
+    if np.dtype(itype) == np.dtype(np.int32) and (M.nnz >= 2**31 or max(M.shape) >= 2**31):
+        itype = np.int64
+    if M.indptr.dtype != itype or M.indices.dtype != itype:
+        out = sp.csr_matrix(M.shape, dtype=M.dtype)
+        out.indptr = M.indptr.astype(itype)
+        out.indices = M.indices.astype(itype)
+        out.data = M.data
+        return out
+    return M
+
+
 def _rfe_row_source(A, cols):
     """[FIX RFE-GRAM] Row blocks of A[:, cols] as dense float64, or None.
 
@@ -5504,9 +6117,11 @@ def _rfe_row_source(A, cols):
         NSs = A.NS[:, cols]
         NSs = (NSs if sp.issparse(NSs) else sp.csr_matrix(NSs)).astype(np.float64)
         prime = A.SM_prime
+        _csr = sp.issparse(prime) and prime.format == "csr"
+        NSs = _csr_with_index_type(NSs, prime.indices.dtype if _csr else np.int64)
 
         def rows(i0, i1):
-            B = prime[i0:i1]
+            B = _csr_row_view(prime, i0, i1) if _csr else prime[i0:i1]
             B = (B.astype(np.float64) if sp.issparse(B)
                  else np.asarray(B, dtype=np.float64)) @ NSs
             return np.asarray(B.toarray() if sp.issparse(B) else B, dtype=np.float64)
@@ -5534,14 +6149,21 @@ def _mirror_upper(G):
     return G
 
 
-def _gram_solve(build, rhs):
+def _pivot_floor(n):
+    """Smallest squared Cholesky pivot of a unit-diagonal n x n matrix that is
+    more than rounding: the cutoff the eigendecomposition fallback uses."""
+    return max(1, n) * float(np.finfo(np.float64).eps)
+
+
+def _gram_solve(build, rhs, check_rank=False):
     """Solve the normal equations M x = rhs, M = build() symmetric PSD (float64).
 
     Jacobi-scaled Cholesky in place; if M is not numerically positive definite
     (rank-deficient support, empty column in a fold), rebuild it and return the
     minimum-norm solution in the scaled coordinates from an eigendecomposition,
     which is what the Jacobi-scaled LSMR/CGLS subset solve converges to.
-    Returns (x, method).
+    check_rank (RFE rounds) also takes that branch when Cholesky got through a
+    singular matrix.  Returns (x, method).
     """
     rhs = np.asarray(rhs, dtype=np.float64)
 
@@ -5556,17 +6178,20 @@ def _gram_solve(build, rhs):
     M, inv = _scaled()
     c = None
     try:
-        c = spla.cho_factor(M, lower=False, overwrite_a=True, check_finite=False)
-        z = spla.cho_solve(c, rhs * inv, check_finite=False)
-        if np.all(np.isfinite(z)):
-            return z * inv, "cholesky"
+        c = _sb.cho_factor(M, lower=False, overwrite_a=True, check_finite=False)
+        # [FIX RFE-GRAM-RANK] a singular M (two identical columns) can pass with a
+        # pivot of rounding size; the split between the columns is then arbitrary
+        if not check_rank or np.diag(c[0]).min(initial=1.0) ** 2 > _pivot_floor(M.shape[0]):
+            z = spla.cho_solve(c, rhs * inv, check_finite=False)
+            if np.all(np.isfinite(z)):
+                return z * inv, "cholesky"
     except (np.linalg.LinAlgError, ValueError):
         pass
     # release the (possibly overwritten) matrix AND the factor tuple that still
     # references it before the fallback rebuilds a fresh one
     del M, c
     M, inv = _scaled()
-    w, V = np.linalg.eigh(M)
+    w, V = _sb.eigh(M)
     del M
     keep = w > (w.max() if w.size else 0.0) * max(1, w.size) * np.finfo(np.float64).eps
     z = V[:, keep] @ ((V[:, keep].T @ (rhs * inv)) / w[keep])
@@ -5607,7 +6232,6 @@ def _accumulate_fold_grams(A, y, cols, splits, block_rows=None):
     the rows of A[:, cols] in the k-th validation set.  The splits must
     partition the rows (K-fold).
     """
-    from scipy.linalg import blas as _blas
     y = np.asarray(y, dtype=np.float64).ravel()
     n = int(A.shape[0])
     K = len(splits)
@@ -5639,10 +6263,8 @@ def _accumulate_fold_grams(A, y, cols, splits, block_rows=None):
                 Bk, yk = B, yb
             else:
                 Bk, yk = np.ascontiguousarray(B[m]), yb[m]
-            # Bk.T is Fortran-contiguous: dsyrk accumulates Bk^T Bk into the
-            # upper triangle of G[k] in place
-            G[k] = _blas.dsyrk(1.0, Bk.T, beta=1.0, c=G[k], trans=0, lower=0,
-                               overwrite_c=1)
+            # accumulate Bk^T Bk into the upper triangle of G[k] in place
+            G[k] = _sb.syrk_upper(Bk, G[k])
             b[k] += Bk.T @ yk
             yy[k] += float(yk @ yk)
             nk[k] += int(yk.size)
@@ -5709,6 +6331,29 @@ _EXACT_CHOL_FACTOR = 1.1   # peak / Gram bytes of the in-place Cholesky solve
 _EXACT_EIGH_FACTOR = 4.0   # peak / Gram bytes of the min-norm eigh fallback
 
 
+def _exact_solution_check(A, y, x, cols, ridge, diag, rhs):
+    """[FIX EXACT-LS-CHECK] does x solve the normal equations of A itself?
+
+    Returns (||A x - y||, rel, ok) with rel = ||D^-1 (A^T (A x - y) + ridge x)||
+    / ||D^-1 A^T y|| and D the column norms, both products taken from the
+    operator in float64.  The Gram the solver saw cannot vouch for itself: a
+    wrong one (threaded SYRK, core/safe_blas.py) gave ||Ax-y|| = 366 against 2.08
+    from the iterative solver and was still reported as converged.
+    The minimum-norm fallback drops eigenvalues below p eps w_max, which leaves
+    up to ~sqrt(p eps) in rel, so the limit is ten times that.
+    """
+    x_full = np.zeros(int(A.shape[1]), dtype=np.float64)
+    x_full[cols] = x
+    res = _rmatvec_f64_residual(A, x_full, y)
+    g = _rmatvec_f64_any(A, res)[cols] + ridge * np.asarray(x, dtype=np.float64)
+    d = np.sqrt(np.clip(np.asarray(diag, dtype=np.float64) + ridge, 0.0, None))
+    d[~(d > 0)] = 1.0
+    ref = float(np.linalg.norm(rhs / d))
+    rel = float(np.linalg.norm(g / d)) / ref if ref > 0 else 0.0
+    limit = max(1e-6, 10.0 * float(np.sqrt(max(1, len(cols)) * np.finfo(np.float64).eps)))
+    return float(np.linalg.norm(res)), rel, bool(np.isfinite(rel) and rel <= limit)
+
+
 def _exact_normal_solve(A, y, cols=None, ridge=0.0, label="exact"):
     """[FIX EXACT-LS] min ||A[:, cols] x - y||^2 + ridge ||x||^2, exactly.
 
@@ -5757,6 +6402,7 @@ def _exact_normal_solve(A, y, cols=None, ridge=0.0, label="exact"):
     # The first build hands over the accumulated Gram itself (no copy); a second
     # build happens only for the eigh fallback and re-streams the Gram.
     _store = {"G": G[0]}
+    diag = np.array(G[0].diagonal())            # the factorization overwrites it
     del G
 
     def _build():
@@ -5780,20 +6426,24 @@ def _exact_normal_solve(A, y, cols=None, ridge=0.0, label="exact"):
     _store.clear()
     # The Gram no longer exists (factored in place), so the residual is taken
     # from the operator directly, in float64: one matvec.
-    x_full = np.zeros(p_all, dtype=np.float64)
-    x_full[cols] = x
-    normr = float(np.linalg.norm(_rmatvec_f64_residual(A, x_full, y)))
+    normr, grad, ok = _exact_solution_check(A, y, x, cols, r, diag, b)
+    if not ok:
+        print("[%s] exact float64 normal equations REJECTED: the %s solution leaves a "
+              "relative normal-equation residual of %.2e (||Ax-y||=%.6e), so the host "
+              "BLAS/LAPACK returned a wrong Gram or factor; iterative solver"
+              % (label, how, grad, normr), flush=True)
+        return None
     info = {"solver": "Gram-Cholesky (exact float64)" if how == "cholesky"
             else "Gram-eigh min-norm (exact float64)",
             "backend": "cpu_gram_exact", "converged": True,
             "stop_reason": "normal_equations", "n_features": s, "n_samples": n,
             "ridge": r, "gram_seconds": t_gram,
             "solve_seconds": _time.time() - t0 - t_gram,
-            "normr": normr, "gram_bytes": int(gram_bytes)}
+            "normr": normr, "normal_residual": grad, "gram_bytes": int(gram_bytes)}
     print("[%s] exact float64 normal equations: %d features, Gram %.2f GB in %.1fs, "
-          "%s solve in %.1fs, ||Ax-y||=%.6e"
+          "%s solve in %.1fs, ||Ax-y||=%.6e, normal-equation residual %.1e"
           % (label, s, 8.0 * s * s / 1e9, t_gram, how, info["solve_seconds"],
-             info["normr"]), flush=True)
+             info["normr"], grad), flush=True)
     return x, info
 
 
@@ -5830,22 +6480,30 @@ def _exact_ridge_cv(A, y, alphas, splits):
     t_gram = _time.time() - t0
     alphas = np.asarray(alphas, dtype=np.float64).ravel()
     mse = np.zeros((alphas.size, K), dtype=np.float64)
-    for k in range(K):
-        w, V = np.linalg.eigh(Gt - G[k])
+
+    def fold_errors(k):
+        w, V = _sb.eigh(Gt - G[k])
         w = np.clip(w, 0.0, None)
         z = V.T @ (bt - b[k])
+        out = np.zeros(alphas.size)
         for j, a in enumerate(alphas):
             x = V @ (z / (w + a))
-            mse[j, k] = max(float(yy[k]) - 2.0 * float(x @ b[k])
-                            + float(x @ (G[k] @ x)), 0.0) / max(int(nk[k]), 1)
-        del V
+            out[j] = max(float(yy[k]) - 2.0 * float(x @ b[k])
+                         + float(x @ (G[k] @ x)), 0.0) / max(int(nk[k]), 1)
+        return out
+
+    for k in range(K):
+        mse[:, k] = _fit_ckpt.step("RIDGE fold %d, exact" % (k + 1), {"alphas": alphas},
+                                   lambda: fold_errors(k))
     best_j = int(np.argmin(mse.mean(axis=1)))
     best_alpha = float(alphas[best_j])
-    del G
-    coef, how = _gram_solve(lambda: _RFEGramCV._system(Gt.copy(), best_alpha), bt)
-    lcurve = None
-    if os.environ.get("PHEASY_RIDGE_LCURVE", "1").lower() not in ("0", "false", "no", "off"):
-        w, V = np.linalg.eigh(Gt)
+    G = None
+    coef, how = _fit_ckpt.step(
+        "RIDGE refit, exact", {"alpha": best_alpha},
+        lambda: _gram_solve(lambda: _RFEGramCV._system(Gt.copy(), best_alpha), bt))
+
+    def l_curve():
+        w, V = _sb.eigh(Gt)
         w = np.clip(w, 0.0, None)
         z = V.T @ bt
         yyt = float(yy.sum())
@@ -5854,6 +6512,11 @@ def _exact_ridge_cv(A, y, alphas, splits):
             x = V @ (z / (w + a))
             lcurve.append((float(a), float(np.linalg.norm(x)), float(np.sqrt(max(
                 yyt - 2.0 * float(x @ bt) + float(x @ (Gt @ x)), 0.0)))))
+        return lcurve
+
+    lcurve = None
+    if os.environ.get("PHEASY_RIDGE_LCURVE", "1").lower() not in ("0", "false", "no", "off"):
+        lcurve = _fit_ckpt.step("RIDGE L-curve, exact", {"alphas": alphas}, l_curve)
     info = {"solver": "exact Gram ridge (per-fold eigh, float64)",
             "backend": "cpu_gram_ridge_exact", "converged": True,
             "stop_reason": "direct", "alpha": best_alpha, "n_features": p,
@@ -5881,6 +6544,8 @@ class _RFEGramCV(object):
     exactly from sub-blocks: training system (sum_j G_j - G_k)[S, S], validation
     MSE = (||y_k||^2 - 2 x.b_k + x.G_k.x) / n_k, full-data fit from sum_j G_j.
     """
+
+    on_gpu = False
 
     def __init__(self, A, y, cols, splits, ridge_alpha=0.0, block_rows=None):
         import time as _time
@@ -5937,7 +6602,7 @@ class _RFEGramCV(object):
         Gs = self.Gt[ix]
         bs = self.bt[loc]
         r_full = _rfe_final_ridge() if final else self.ridge
-        x, how = _gram_solve(lambda: self._system(Gs.copy(), r_full), bs)
+        x, how = _gram_solve(lambda: self._system(Gs.copy(), r_full), bs, check_rank=True)
         self.methods.add(how)
         rss = max(self.yyt - 2.0 * float(x @ bs) + float(x @ (Gs @ x)), 0.0)
         self.rounds += 1
@@ -5947,13 +6612,146 @@ class _RFEGramCV(object):
         for k in range(self.K):
             Gk = self.G[k][ix]
             bk = self.b[k][loc]
-            xk, how = _gram_solve(lambda Gs=Gs, Gk=Gk: self._system(Gs - Gk, self.ridge), bs - bk)
+            xk, how = _gram_solve(lambda Gs=Gs, Gk=Gk: self._system(Gs - Gk, self.ridge), bs - bk,
+                                  check_rank=True)
             self.methods.add(how)
             mse = (self.yy[k] - 2.0 * float(xk @ bk) + float(xk @ (Gk @ xk))) / max(int(self.nk[k]), 1)
             rm[k] = np.sqrt(max(mse, 0.0))
         se = float(rm.std(ddof=1) / np.sqrt(self.K)) if self.K > 1 else 0.0
         self.last_fold_rmse = rm
         return x, float(rm.mean()), se, rss
+
+
+class _RFEGramCVGpu(_RFEGramCV):
+    """_RFEGramCV with the fold Grams and every round's solves on the GPU.
+
+    Same algorithm and same fallbacks, so the results agree to rounding.  On the
+    host the rounds are 6 Cholesky factorizations each, which took most of a "GPU"
+    RFE fit and varied with whatever else ran on the node.
+    """
+
+    on_gpu = True
+
+    @staticmethod
+    def fits(gb, p, K):
+        """VRAM for K + 1 Grams, three round-sized matrices and a row block."""
+        avail = gb.available_memory_bytes()
+        frac = float(os.environ.get("PHEASY_GPU_MEM_FRACTION", "0.8"))
+        return avail is not None and 8.0 * (K + 5) * float(p) * float(p) + 1e9 <= frac * avail
+
+    def __init__(self, gb, A, y, cols, splits, ridge_alpha=0.0, block_rows=None):
+        import time as _time
+        import torch
+        t0 = _time.time()
+        self.K = K = len(splits)
+        self.cols = np.asarray(cols, dtype=np.int64)
+        p = int(self.cols.size)
+        self.ridge = float(ridge_alpha)
+        y = np.asarray(y, dtype=np.float64).ravel()
+        n = int(A.shape[0])
+        fold = np.full(n, -1, dtype=np.int64)
+        for k, (_tr, va) in enumerate(splits):
+            fold[np.asarray(va, dtype=np.int64)] = k
+        if (fold < 0).any():
+            raise ValueError("CV splits do not partition the rows")
+        rows = _rfe_row_source(A, self.cols)
+        if rows is None:
+            raise ValueError("no row source for %s" % type(A).__name__)
+        blk = int(block_rows) if block_rows else max(256, int(256 * 1024 ** 2 // (8 * max(p, 1))))
+        yt = gb._to_torch(y, torch.float64)
+        ft = torch.as_tensor(fold, device=yt.device)
+        self.G = [torch.zeros((p, p), dtype=torch.float64, device=yt.device) for _ in range(K)]
+        self.b = torch.zeros((K, p), dtype=torch.float64, device=yt.device)
+        for i0 in range(0, n, blk):
+            B = gb._to_torch(rows(i0, min(i0 + blk, n)), torch.float64)
+            for k in np.unique(fold[i0:i0 + blk]):
+                m = ft[i0:i0 + blk] == int(k)
+                Bk, yk = (B, yt[i0:i0 + blk]) if bool(m.all()) else (B[m], yt[i0:i0 + blk][m])
+                self.G[k].addmm_(Bk.T, Bk)
+                self.b[k] += Bk.T @ yk
+            del B, Bk
+        self.nk = np.bincount(fold, minlength=K)
+        self.yy = np.array([float(y[fold == k] @ y[fold == k]) for k in range(K)])
+        self.Gt = self.G[0].clone()
+        for Gk in self.G[1:]:
+            self.Gt += Gk
+        self.bt, self.yyt = self.b.sum(0), float(self.yy.sum())
+        self.nbytes = 8 * (K + 1) * p * p
+        float(self.Gt[0, 0])                 # wait for the device before stopping the clock
+        self.build_seconds = _time.time() - t0
+        self.rounds = 0
+        self.methods = set()
+
+    def _solve(self, M, rhs, ridge):
+        """_gram_solve on the device; M is overwritten."""
+        import torch
+        if ridge > 0:
+            M.diagonal().add_(ridge)
+        d = M.diagonal().clamp(min=0).sqrt()
+        inv = 1.0 / torch.where(d > 0, d, torch.ones_like(d))
+        M.mul_(inv[:, None]).mul_(inv[None, :])
+        z = rhs * inv
+        L, info = torch.linalg.cholesky_ex(M)
+        if int(info) == 0 and float(L.diagonal().min()) ** 2 > _pivot_floor(L.shape[0]):
+            x = torch.cholesky_solve(z[:, None], L)[:, 0]
+            if bool(torch.isfinite(x).all()):
+                self.methods.add("cholesky")
+                return x * inv
+        del L
+        w, V = torch.linalg.eigh(M)
+        keep = w > w.max() * max(1, w.numel()) * torch.finfo(torch.float64).eps
+        V = V[:, keep]
+        self.methods.add("eigh_min_norm")
+        return V @ ((V.T @ z) / w[keep]) * inv
+
+    def round(self, loc, want_cv=True, final=False):
+        import torch
+        ix = torch.as_tensor(np.asarray(loc, dtype=np.int64), device=self.Gt.device)
+        take = lambda M: M.index_select(0, ix).index_select(1, ix)
+        Gs, bs = take(self.Gt), self.bt[ix]
+        x = self._solve(Gs.clone(), bs, _rfe_final_ridge() if final else self.ridge)
+        rss = max(self.yyt - 2.0 * float(x @ bs) + float(x @ (Gs @ x)), 0.0)
+        self.rounds += 1
+        x = x.cpu().numpy()
+        if not want_cv:
+            return x, None, None, rss
+        rm = np.empty(self.K, dtype=np.float64)
+        for k in range(self.K):
+            Gk, bk = take(self.G[k]), self.b[k][ix]
+            xk = self._solve(Gs - Gk, bs - bk, self.ridge)
+            mse = (self.yy[k] - 2.0 * float(xk @ bk) + float(xk @ (Gk @ xk))) / max(int(self.nk[k]), 1)
+            rm[k] = np.sqrt(max(mse, 0.0))
+        se = float(rm.std(ddof=1) / np.sqrt(self.K)) if self.K > 1 else 0.0
+        self.last_fold_rmse = rm
+        return x, float(rm.mean()), se, rss
+
+
+def _rfe_gram_cv(A, y, cols, splits, ridge_alpha=0.0):
+    """The in-memory Gram engine for these columns: on the GPU or on the host.
+
+    PHEASY_RFE_GRAM_DEVICE = auto (default: dense input on the GPU when one is
+    enabled and the Grams fit its memory, everything else on the host), cpu, or
+    gpu (any input; an error if the GPU cannot take it).
+    """
+    where = os.environ.get("PHEASY_RFE_GRAM_DEVICE", "auto").strip().lower() or "auto"
+    if where not in ("auto", "cpu", "gpu"):
+        raise RuntimeError("PHEASY_RFE_GRAM_DEVICE must be auto, cpu or gpu, got %r" % where)
+    if where == "gpu" or (where == "auto" and isinstance(A, np.ndarray)):
+        gb, why = _gpu(), None
+        if gb is None:
+            why = "no GPU enabled"
+        elif not _RFEGramCVGpu.fits(gb, len(cols), len(splits)):
+            why = "the Grams of %d columns do not fit the free GPU memory" % len(cols)
+        else:
+            try:
+                return _RFEGramCVGpu(gb, A, y, cols, splits, ridge_alpha=ridge_alpha)
+            except RuntimeError as exc:      # CUDA out of memory is a RuntimeError
+                why = "%s: %s" % (type(exc).__name__, exc)
+        if where == "gpu":
+            raise RuntimeError("PHEASY_RFE_GRAM_DEVICE=gpu: " + why)
+        if gb is not None:
+            print("[RFE] the rounds are solved on the host (%s)" % why, flush=True)
+    return _RFEGramCV(A, y, cols, splits, ridge_alpha=ridge_alpha)
 
 
 # ---------------------------------------------------------------------------
@@ -6238,7 +7036,7 @@ def _spd_solve_inplace(M, rhs, ridge, rebuild):
     inv = _scaled()
     anorm = _sym_one_norm(M)
     try:
-        c, _low = spla.cho_factor(M, lower=False, overwrite_a=True, check_finite=False)
+        c, _low = _sb.cho_factor(M, lower=False, overwrite_a=True, check_finite=False)
         z = spla.cho_solve((c, False), rhs * inv, check_finite=False)
         if np.all(np.isfinite(z)):
             rcond, _info = _lapack.dpocon(c, anorm, uplo="U")
@@ -6255,7 +7053,7 @@ def _spd_solve_inplace(M, rhs, ridge, rebuild):
             "available" % (s, s, _need / 1e9, _avail / 1e9))
     rebuild()
     inv = _scaled()
-    w, V = np.linalg.eigh(M)
+    w, V = _sb.eigh(M)
     keep = w > (w.max() if w.size else 0.0) * max(1, w.size) * np.finfo(np.float64).eps
     z = V[:, keep] @ ((V[:, keep].T @ (rhs * inv)) / w[keep])
     del V
@@ -6422,7 +7220,6 @@ class _RFEStreamGramCV(object):
     # -- accumulation -----------------------------------------------------
     def _accumulate(self, take, y, splits, plan, gacc):
         import time as _time
-        from scipy.linalg import blas as _blas
         K, p = self.K, self.p
         direct = plan["store"] == "ram" and self.dtype == np.float64
         acc = None if direct else np.empty((p, p), dtype=np.float64, order="F")
@@ -6445,8 +7242,7 @@ class _RFEStreamGramCV(object):
                     if gacc is not None:
                         gacc.add(B)
                     else:
-                        G = _blas.dsyrk(1.0, B.T, beta=1.0, c=G, trans=0, lower=0,
-                                        overwrite_c=1)
+                        G = _sb.syrk_upper(B, G)
                     if wave == 0:
                         yb = y[idx]
                         self.b[k] += B.T @ yb
@@ -6612,7 +7408,7 @@ class _RFEStreamGramCV(object):
                                         lambda: self._total_into(loc, M, full))
         self.methods.add(how)
         self._check_condition(rc, "full-data system")
-        del M
+        M = None
         # rss from the unregularized full Gram, as _RFEGramCV (x.G.x by panels).
         # Only the AIC/BIC rounds read it (want_cv=False); a CV round and the
         # final refit skip the extra pass over the store and report NaN.
@@ -6726,8 +7522,8 @@ def _support_ls_gradient(A, y, cols, coef):
     if isinstance(A, TwoLevelSM) and sp.issparse(A.SM_prime):
         NSs = A.NS[:, cols]
         u = np.asarray(NSs @ coef, dtype=np.float64).ravel()
-        r = np.asarray(A.SM_prime @ u, dtype=np.float64).ravel() - y64
-        t = np.asarray(A.SM_prime.T @ r, dtype=np.float64).ravel()
+        r = _factor_mv_f64(A.SM_prime, u) - y64
+        t = _factor_mv_f64(_transpose_view(A.SM_prime), r)
         g = np.asarray(NSs.T @ t, dtype=np.float64).ravel()
     else:
         x = np.zeros(int(A.shape[1]), dtype=np.float64)
@@ -6894,11 +7690,6 @@ def _rfe_final_refit_exact(A, y, best_idx, *, block_rows=None, diag_floor=1e-12,
     else:
         print("[RFE] final exact refit: Gram normal equations (%d x %d), blocks of %d"
               % (m, n, blk), flush=True)
-        try:
-            from scipy.linalg import blas as _blas_rfe
-        except Exception:                          # pragma: no cover
-            _blas_rfe = None
-        _syrk = _blas_rfe is not None and hasattr(_blas_rfe, "dsyrk")
         G = None
         try:
             G = np.zeros((n, n), dtype=np.float64, order="F")
@@ -6907,21 +7698,14 @@ def _rfe_final_refit_exact(A, y, best_idx, *, block_rows=None, diag_floor=1e-12,
                 i1 = min(i0 + blk, m)
                 B = _rows(i0, i1)
                 Bd = np.asarray(B.toarray() if sp.issparse(B) else B, dtype=np.float64)
-                if _syrk:
-                    # [FIX RFE-MEM] G += Bd^T Bd IN PLACE (upper triangle, half
-                    # the flops).  "G += Bd.T @ Bd" materialised a second n x n
-                    # array per block: +7.2 GB of peak host memory at 30k
-                    # features, on top of G and the dense block.
-                    # Bd.T is Fortran-contiguous: no f2py copy of the block
-                    G = _blas_rfe.dsyrk(1.0, Bd.T, beta=1.0, c=G, trans=0, lower=0,
-                                        overwrite_c=1)
-                else:
-                    G += Bd.T @ Bd
+                # [FIX RFE-MEM] G += Bd^T Bd IN PLACE (upper triangle, half
+                # the flops).  "G += Bd.T @ Bd" materialised a second n x n
+                # array per block: +7.2 GB of peak host memory at 30k
+                # features, on top of G and the dense block.
+                G = _sb.syrk_upper(Bd, G)
                 rhs += Bd.T @ y64[i0:i1]
                 del Bd, B
-            if _syrk:
-                # dsyrk filled the upper triangle only
-                _mirror_upper(G)
+            _mirror_upper(G)                       # only the upper half is filled
         except MemoryError:
             del G
             print("[RFE] final exact refit: Gram accumulation out of memory "
@@ -6940,7 +7724,7 @@ def _rfe_final_refit_exact(A, y, best_idx, *, block_rows=None, diag_floor=1e-12,
         rhs_s = rhs * inv
         del rhs
         try:
-            L = spla.cholesky(G, lower=True, overwrite_a=True, check_finite=False)
+            L = _sb.cholesky_lower(G, overwrite_a=True)
         except np.linalg.LinAlgError:
             del G
             if not _fits("tsqr"):
@@ -7176,14 +7960,15 @@ class _RFECVBase:
             # that fails must leave the GPU path in place, not fall through to
             # the CPU iterative solver.
             try:
-                gram = _RFEGramCV(A, y, np.arange(n_features), splits,
-                                  ridge_alpha=self.ridge_alpha)
+                gram = _rfe_gram_cv(A, y, np.arange(n_features), splits,
+                                    ridge_alpha=self.ridge_alpha)
                 gram_from_round = 0
                 if _rfe_resident_on and self.verbose:
                     print("[RFE] all %d features fit the exact Gram budget (%.1f GB): "
-                          "the rounds are solved exactly on the host, the resident "
+                          "the rounds are solved exactly on the %s, the resident "
                           "iterative GPU operator is not needed"
-                          % (n_features, gram_budget / 1e9), flush=True)
+                          % (n_features, gram_budget / 1e9, "GPU" if gram.on_gpu else "host"),
+                          flush=True)
                 _rfe_resident_on = False
             except (MemoryError, ValueError, np.linalg.LinAlgError) as _gexc:
                 gram, gram_eligible = None, False
@@ -7324,15 +8109,16 @@ class _RFECVBase:
             return resident_norms.index_select(0, cached_column_tensor)
 
         def solve(col_idx, row_idx=None, download=True, scope=None, maxiter=None,
-                  ridge=None):
+                  ridge=None, sink=iterative_diagnostics):
             nonlocal gpu_subset_solves, full_fit_coef, resident_subset_builds
+            lam = self.ridge_alpha if ridge is None else ridge
             if resident_operator:
                 columns = resident_columns(col_idx)
                 rows = None if row_idx is None else resident_rows(row_idx)
                 coef, info = resident_backend.solve_resident_subset(
                     resident_A, resident_y, columns, rows,
                     column_scale=resident_column_norms() if use_scaling and _is_linear_operator(A) else None,
-                    ridge_alpha=self.ridge_alpha,
+                    ridge_alpha=lam,
                     atol=float(os.environ.get("PHEASY_LSQR_ATOL", str(self.lsmr_atol))),
                     btol=float(os.environ.get("PHEASY_LSQR_BTOL", str(self.lsmr_btol))),
                     maxiter=(int(maxiter) if maxiter is not None else
@@ -7347,10 +8133,10 @@ class _RFECVBase:
                     # PHEASY_RFE_RANKING_FLOOR=0 restores the strict fail-closed path.
                     accept_measured_floor=os.environ.get(
                         "PHEASY_RFE_RANKING_FLOOR", "1").lower() in ("1", "true", "yes", "on"))
-                iterative_diagnostics.append(dict(info, n_features=len(col_idx),
-                                                 n_samples=n_samples if row_idx is None else len(row_idx),
-                                                 fit_scope=(scope if scope is not None
-                                                            else ("full" if row_idx is None else "fold"))))
+                sink.append(dict(info, n_features=len(col_idx),
+                                 n_samples=n_samples if row_idx is None else len(row_idx),
+                                 fit_scope=(scope if scope is not None
+                                            else ("full" if row_idx is None else "fold"))))
                 resident_subset_builds += 1
                 gpu_subset_solves += 1
                 if row_idx is not None:
@@ -7364,8 +8150,8 @@ class _RFECVBase:
                     rows = resident_rows(row_idx)
                     subset = subset.index_select(0, rows)
                     target = target.index_select(0, rows)
-                if self.ridge_alpha > 0:
-                    coef = resident_backend._ridge_solve_tensor(subset, target, self.ridge_alpha)
+                if lam > 0:
+                    coef = resident_backend._ridge_solve_tensor(subset, target, lam)
                 else:
                     coef = resident_backend._qr_solve_tensor(subset, target)
                 gpu_subset_solves += 1
@@ -7388,15 +8174,14 @@ class _RFECVBase:
                 if _gpu_dense(_probe):
                     gpu_subset_solves += 1
                 del _probe
-            return _solve_subset(A, y, row_idx, col_idx,
-                                 self.ridge_alpha if ridge is None else ridge, _qr,
+            return _solve_subset(A, y, row_idx, col_idx, lam, _qr,
                                  lsmr_atol=self.lsmr_atol,
                                  lsmr_btol=self.lsmr_btol,
                                  lsmr_maxiter=self.lsmr_maxiter,
                                  block_rows=self.block_rows,
                                  diag_floor=self.diag_floor,
                                  column_scale=col_norms if use_scaling else None,
-                                 diag_sink=iterative_diagnostics,
+                                 diag_sink=sink,
                                  diag_scope=(scope if scope is not None
                                              else ("full" if row_idx is None else "fold")),
                                  maxiter_override=maxiter)
@@ -7436,6 +8221,57 @@ class _RFECVBase:
         def score_subset(cols, rows, coef):
             return float(residual_squares(cols, rows, coef).mean().sqrt().item())
 
+        # [CHECKPOINT] the steps of the elimination (core/fit_checkpoint.py; the folds in
+        # _cv_rmse).  A step taken from an interrupted run leaves behind what the solve would.
+        solve_limit = int(os.environ.get("PHEASY_LSQR_MAXITER", str(self.lsmr_maxiter)))
+
+        def solve_all_data(cols, download=True, scope=None, maxiter=None, ridge=None, rss=False):
+            """solve() on all rows; (coefficients or None, residual sum of squares if asked for)."""
+            nonlocal full_fit_coef
+            fresh = []
+
+            def run():
+                sink = []
+                coef = solve(cols, download=download, scope=scope, maxiter=maxiter, ridge=ridge, sink=sink)
+                if not rss:
+                    squares = None
+                elif resident_A is not None:
+                    squares = float(residual_squares(cols, None, full_fit_coef).sum().item())
+                else:
+                    squares = float(np.sum((predict_subset(cols, None, coef) - y) ** 2))
+                fresh.append(coef)
+                return {"x": full_fit_coef if coef is None else coef, "rss": squares,
+                        "diagnostics": sink, "info": sink[-1] if sink else None}
+            done = _fit_ckpt.step("RFE all data", {"columns": cols, "scope": scope, "ridge": ridge}, run,
+                                  limit=solve_limit if maxiter is None else maxiter)
+            iterative_diagnostics.extend(done["diagnostics"])
+            if fresh:
+                return fresh[0], done["rss"]
+            if resident_A is not None:
+                full_fit_coef = torch.as_tensor(done["x"], dtype=_resident_value_dtype(resident_A, torch),
+                                                device=resident_A.device)
+            return (np.asarray(done["x"], dtype=np.float64) if download or resident_A is None
+                    else None), done["rss"]
+
+        def gram_round(engine, cols, want_cv=True, final=False):
+            """engine.round() on the columns cols."""
+            fresh = []
+
+            def run():
+                out = engine.round(engine.local(cols), want_cv=want_cv, final=final)
+                fresh.append(out)
+                return {"out": out, "methods": sorted(engine.methods),
+                        "folds": getattr(engine, "last_fold_rmse", None),
+                        "largest": {k: getattr(engine, k) for k in ("max_cond", "max_sse_amplification")
+                                    if hasattr(engine, k)}}
+            done = _fit_ckpt.step("RFE round, Gram", {"columns": cols, "cv": want_cv, "final": final}, run)
+            if not fresh:
+                engine.rounds += 1
+                engine.methods.update(done["methods"])
+                engine.last_fold_rmse = done["folds"]
+                for k, v in done["largest"].items():
+                    setattr(engine, k, max(v, getattr(engine, k, v)))
+            return done["out"]
 
         # [FIX P09] constructor value is the default; env var is an override
         patience = int(os.environ.get("PHEASY_RFE_PATIENCE", str(self.patience)))
@@ -7492,7 +8328,7 @@ class _RFECVBase:
 
             if gram is None and gram_eligible and _RFEGramCV.fits(n_active, len(splits), gram_budget):
                 try:
-                    gram = _RFEGramCV(A, y, idx, splits, ridge_alpha=self.ridge_alpha)
+                    gram = _rfe_gram_cv(A, y, idx, splits, ridge_alpha=self.ridge_alpha)
                     gram_from_round = round_num
                 except (MemoryError, ValueError, np.linalg.LinAlgError) as _gexc:
                     gram_eligible = False
@@ -7510,12 +8346,13 @@ class _RFECVBase:
                          gram.build_seconds), flush=True)
             _gram_loc = gram.local(idx) if gram is not None else None
             if _gram_loc is not None:
-                coef_active, _g_cv, _g_se, _g_rss = gram.round(
-                    _gram_loc, want_cv=criterion not in ("bic", "aic"))
+                coef_active, _g_cv, _g_se, _g_rss = gram_round(
+                    gram, idx, want_cv=criterion not in ("bic", "aic"))
             else:
                 defer_download = (resident_A is not None
                                   and os.environ.get("PHEASY_GPU_RFE_RANKING", "0").lower() in ("1", "true", "yes", "on"))
-                coef_active = solve(idx, download=not defer_download, scope="ranking")
+                coef_active, _g_rss = solve_all_data(idx, download=not defer_download, scope="ranking",
+                                                     rss=criterion in ("bic", "aic"))
             if self.verbose:
                 nonzero_count = (int(torch.count_nonzero(full_fit_coef).item()) if coef_active is None
                                  else int(np.count_nonzero(coef_active)))
@@ -7523,14 +8360,7 @@ class _RFECVBase:
                 # [FIX P35] IC mode: no CV needed for stopping (skips the K-fold
                 # sub-solves -> ~5x faster); CV is computed once at the end for
                 # the report only. Loop driven by the criterion's own patience.
-                if _gram_loc is not None:
-                    _rss = _g_rss
-                elif resident_A is not None:
-                    _rss = float(residual_squares(idx, None, full_fit_coef).sum().item())
-                else:
-                    _pred = predict_subset(idx, None, coef_active)
-                    _rss = float(np.sum((_pred - y) ** 2))
-                _rss = max(_rss, np.finfo(float).tiny * n_samples)
+                _rss = max(_g_rss, np.finfo(float).tiny * n_samples)
                 _n_eff, _gs = self._bic_n_eff(n_samples)
                 # dimension-consistent: fit term and penalty share n_eff
                 # [FIX P36] k+1 counts sigma^2 as a parameter (constant offset;
@@ -7557,7 +8387,8 @@ class _RFECVBase:
                 else:
                     cv_mean, cv_se, _ = _cv_rmse(A, y, idx, solve, splits,
                                                     n_jobs=self.n_jobs, predict=predict_subset,
-                                                    score=score_subset if resident_A is not None else None)
+                                                    score=score_subset if resident_A is not None else None,
+                                                    diagnostics=iterative_diagnostics, limit=solve_limit)
                 history.append((n_active, cv_mean, cv_se, active.copy()))
                 if self.verbose:
                     print(f"[RFE] Round {round_num:3d}: n_active={n_active:5d}  "
@@ -7646,9 +8477,7 @@ class _RFECVBase:
                     except (MemoryError, ValueError, np.linalg.LinAlgError):
                         _g = None
                 if _g is not None:
-                    # local(): positions in the engine's columns (arange for an
-                    # engine built on _sel, the support inside the streamed one)
-                    _, best_mean, best_se, _ = _g.round(_g.local(_sel))
+                    _, best_mean, best_se, _ = gram_round(_g, _sel)
                     _folds = _g.last_fold_rmse
                     _engine = "gram_stream" if getattr(_g, "streaming", False) else "gram"
                     del _g
@@ -7656,7 +8485,8 @@ class _RFECVBase:
                     best_mean, best_se, _folds = _cv_rmse(
                         A, y, _sel, solve, splits, n_jobs=self.n_jobs,
                         predict=predict_subset,
-                        score=score_subset if resident_A is not None else None)
+                        score=score_subset if resident_A is not None else None,
+                        diagnostics=iterative_diagnostics, limit=solve_limit)
                 # per-fold values: two supports scored on the same folds are
                 # compared by their paired fold differences, not by two SEs
                 _override_cv = {"cv_mean": float(best_mean), "cv_se": float(best_se),
@@ -7670,13 +8500,13 @@ class _RFECVBase:
             best_support = history_bic[best_round][2]
             # CV once for the selected round (report only)
             _sel = np.where(best_support)[0]
-            _sel_loc = gram.local(_sel) if gram is not None else None
-            if _sel_loc is not None:
-                _, best_mean, best_se, _ = gram.round(_sel_loc)
+            if gram is not None and gram.local(_sel) is not None:
+                _, best_mean, best_se, _ = gram_round(gram, _sel)
             else:
                 best_mean, best_se, _ = _cv_rmse(A, y, _sel, solve, splits,
                                                     n_jobs=self.n_jobs, predict=predict_subset,
-                                                    score=score_subset if resident_A is not None else None)
+                                                    score=score_subset if resident_A is not None else None,
+                                                    diagnostics=iterative_diagnostics, limit=solve_limit)
             if self.verbose:
                 print("[RFE] %s min: n_active=%d, %s=%.2e" % (criterion.upper(), n_best, criterion.upper(), history_bic[best_round][1]), flush=True)
                 print("[RFE] selected: n_active=%d, CV_RMSE=%.6e (+-%.2e)" % (n_best, best_mean, best_se), flush=True)
@@ -7724,7 +8554,7 @@ class _RFECVBase:
             # [FIX RFE-GRAM] the selected support is inside the exact Gram: its
             # full-data normal equations are already in memory.  Dense input
             # keeps its QR/SVD final solve below (no squared condition number).
-            coef_final = gram.round(_best_loc, want_cv=False, final=True)[0]
+            coef_final = gram_round(gram, best_idx, want_cv=False, final=True)[0]
             iterative_diagnostics.append(dict(
                 solver="Gram-Cholesky", converged=True, stop_reason="normal_equations",
                 fit_scope="full", n_features=int(best_idx.size), n_samples=int(n_samples)))
@@ -7773,18 +8603,19 @@ class _RFECVBase:
                          "asked for" if _f32_in else ""),
                       flush=True)
             _n_diag = len(iterative_diagnostics)
-            # [FIX RFE-CONTRACT] a host (dense / densified) final solve is the
-            # delivered refit too: unregularized unless PHEASY_RFE_FINAL_RIDGE,
-            # as the exact and Gram refits; PHEASY_RFE_RIDGE_ALPHA was applied here
-            coef_final = solve(best_idx, maxiter=_final_cap,
-                               ridge=(None if _is_linear_operator(A) or resident_operator
-                                      or resident_A is not None else _rfe_final_ridge()))
+            # [FIX RFE-CONTRACT] this solve is the delivered refit too: unregularized
+            # unless PHEASY_RFE_FINAL_RIDGE, as the exact and Gram refits.  The
+            # resident GPU solves used PHEASY_RFE_RIDGE_ALPHA here, so GPU and CPU
+            # delivered different coefficients; only the host LSMR still damps with it.
+            _final_lam = (self.ridge_alpha if _is_linear_operator(A) and not resident_operator
+                          else _rfe_final_ridge())
+            coef_final = solve_all_data(best_idx, maxiter=_final_cap, ridge=_final_lam)[0]
             # [FIX LSMR-CERT] istop=2 is not a certificate on its own
             _final = [d for d in iterative_diagnostics[_n_diag:]
                       if isinstance(d, dict) and d.get("fit_scope") == "full"]
             if _final:
                 _certify_final_lsmr(A, y, best_idx, coef_final, col_norms[best_idx],
-                                    self.ridge_alpha, _final[-1])
+                                    _final_lam, _final[-1])
         coef_full = np.zeros(n_features, dtype=np.float64)
         coef_full[best_idx] = coef_final
         _gram_engine = None
@@ -7794,7 +8625,7 @@ class _RFECVBase:
             _gram_engine = gram.describe()
             gram.release()
         elif gram is not None:
-            _gram_engine = {"mode": "in_ram", "dtype": "float64"}
+            _gram_engine = {"mode": "in_vram" if gram.on_gpu else "in_ram", "dtype": "float64"}
 
         self.coef_ = coef_full
         self.intercept_ = 0.0
@@ -7826,8 +8657,11 @@ class _RFECVBase:
             "ic_n_eff": (int(self._bic_n_eff(n_samples)[0])
                          if criterion in ("bic", "aic") else None),
             "subset_solver": "gpu_resident_iterative" if resident_operator else (
-                "gpu_dense" if gpu_subset_solves else (
-                    "cpu_gram_exact" if gram is not None else "cpu")),
+                # where the rounds were solved; the final solve of dense input is a
+                # separate QR (gpu_subset_solves, debias_backend)
+                "gpu_gram_exact" if getattr(gram, "on_gpu", False) else (
+                    "cpu_gram_exact" if gram is not None else (
+                        "gpu_dense" if gpu_subset_solves else "cpu"))),
             "gram_exact_rounds": int(gram.rounds) if gram is not None else 0,
             "gram_n_features": int(gram.cols.size) if gram is not None else None,
             "gram_bytes": int(gram.nbytes) if gram is not None else None,
@@ -7945,7 +8779,7 @@ class Optimizer(object):
     ):
         """unpenalized ([HARM_DENSE]): bool mask or index list of columns that
         are never penalized, shrunk or eliminated by the sparse methods (LASSO,
-        ALASSO, ARDR, RVM, RFE, RFE-OLS-TSQR).  run_pheasy sets it to the
+        ALASSO, ARDR, RFE, RFE-OLS-TSQR).  run_pheasy sets it to the
         harmonic block when PHEASY_HARM_DENSE=1.  OLS is unaffected; RIDGE
         still shrinks every column (it does not sparsify)."""
         self._unpenalized = unpenalized
@@ -8019,6 +8853,27 @@ class Optimizer(object):
                       flush=True)
         else:
             _use_jacobi = _jacobi_env.lower() in ("1", "true", "yes")
+        # [CHECKPOINT] PHEASY_OLS_CHECKPOINT: a long solve saves its state and the same
+        # fit, started again, goes on from it (core/ols_checkpoint.py)
+        ckpt = self._ols_checkpoint = _ols_ckpt.Checkpoint.from_environment()
+        if getattr(X, "matrix_free", False):
+            # [MATRIX-FREE] the operator is evaluated from the displacements; on the
+            # cards when the GPU is enabled, otherwise by the LSMR below.
+            from . import gpu_backend as _gb
+            if _gb.enabled() and ridge <= 0:
+                try:
+                    from .matrix_free import solve_ols_gpu
+                    coef, info = solve_ols_gpu(X, y, atol, btol, maxiter, jacobi=_use_jacobi,
+                                               checkpoint=ckpt)
+                    self._ols_lsmr_info = info
+                    return coef
+                except Exception as exc:
+                    if _gpu_required():
+                        raise RuntimeError("GPU OLS solve failed with fallback disabled: %s"
+                                           % exc) from exc
+                    self._ols_gpu_fallback_reason = "%s: %s" % (type(exc).__name__, exc)
+                    print("[OLS] matrix-free GPU solve failed (%s); solving on the CPU"
+                          % self._ols_gpu_fallback_reason, flush=True)
         # Resident (device-side) OLS: single card, or SHARDED across the devices
         # named by PHEASY_GPU_DEVICES / PHEASY_GPU_NGPU / PHEASY_GPU_SM_DEVICES.
         # Explicitly selecting a device list counts as a request for it.
@@ -8030,7 +8885,10 @@ class Optimizer(object):
                 or os.environ.get("PHEASY_GPU_SM_DEVICES", "").strip())
         else:
             _want_resident = _res_env.lower() in ("1", "true", "yes", "on")
+        if getattr(X, "matrix_free", False):
+            _want_resident = False                    # had its turn above
         if _want_resident and (hasattr(X, "SM_prime") or hasattr(X, "_twolevel_base")):
+            _released_gpu_mv = None
             try:
                 from . import gpu_backend as _gb
                 jacobi = _use_jacobi
@@ -8057,13 +8915,34 @@ class Optimizer(object):
                     # MgC slice size and ~206 s at full size for nothing.
                     gpu_op = getattr(base, "_gpu_ridge_op", None)
                     _owns_op = gpu_op is None
+                    # [FIX DOUBLE-RESIDENT] PHEASY_GPU_SM=1 has already put SM_prime
+                    # on the cards for the products; the resident operator is a
+                    # second copy.  Give the first one back, or the fit needs twice
+                    # the memory (measured: 22 GB per card instead of 11).
+                    if _owns_op and getattr(base, "_gpu_mv", None) is not None:
+                        print("[OLS] releasing the PHEASY_GPU_SM copy of the sensing "
+                              "matrix; the resident operator replaces it", flush=True)
+                        base._disable_gpu()
+                        _released_gpu_mv = base
+                        _gb._torch().cuda.empty_cache()
+                    _gb.reset_peak_memory(_dev_ids)
+                    _clock = [time.time()]
                     if _owns_op:
                         gpu_op = _gb.GpuTwoLevelOperator(
                             base, device_ids=_dev_ids,
                             host_factors=_gb.twolevel_host_factors(base))
-                    _coln = None
+                    _coln, _done, _more = None, 0, {}
+                    _clock.append(time.time())
                     try:
-                        if jacobi:
+                        if ckpt is not None:
+                            _y = gpu_op.torch.as_tensor(
+                                np.asarray(y).ravel(), dtype=gpu_op._value_dtype, device=gpu_op.device)
+                            ckpt.open(gpu_op.rmatvec(_y).cpu().numpy(), y, _array_precision(X),
+                                      jacobi=jacobi)
+                            _done, _more = ckpt.done_before("CGLS"), {"checkpoint": ckpt}
+                            if jacobi:
+                                _coln = ckpt.scale
+                        if jacobi and _coln is None:
                             # Hand the already-built resident operator over so the
                             # norms are computed ON the GPU with no second factor
                             # upload: this pass was 90% of the OLS fit (measured
@@ -8073,9 +8952,15 @@ class Optimizer(object):
                                 else X.col_norms(), dtype=np.float64).ravel()
                             if _coln.shape != (base.shape[1],) or not np.all(np.isfinite(_coln)) or np.any(_coln <= 0):
                                 raise ValueError("Jacobi column norms must be finite, positive and complete")
+                        if jacobi:
                             gpu_op.scale = gpu_op.torch.as_tensor(
                                 _coln, dtype=gpu_op._value_dtype, device=gpu_op.device)
-                        coef, info = _gb.iterative_lstsq(gpu_op, y, atol=atol, btol=btol, maxiter=maxiter)
+                        if ckpt is not None:
+                            ckpt.scale = _coln if jacobi else np.ones(base.shape[1])
+                        _clock.append(time.time())
+                        coef, info = _gb.iterative_lstsq(gpu_op, y, atol=atol, btol=btol,
+                                                         maxiter=maxiter, **_more)
+                        _clock.append(time.time())
                     finally:
                         if _owns_op:
                             gpu_op.close()
@@ -8090,13 +8975,40 @@ class Optimizer(object):
                     if _coln is not None:
                         coef = np.asarray(coef, dtype=np.float64).ravel() / _coln
                     if isinstance(info, dict):
-                        info = dict(info, jacobi_applied=bool(jacobi))
+                        # torch's own peak per card; nvidia-smi adds the CUDA context
+                        _alloc, _reserved = _gb.peak_memory(_dev_ids)
+                        info = dict(
+                            info, jacobi_applied=bool(jacobi), devices=list(_dev_ids),
+                            upload_seconds=_clock[1] - _clock[0],
+                            column_norm_seconds=_clock[2] - _clock[1],
+                            solve_seconds=_clock[3] - _clock[2],
+                            peak_allocated_bytes=_alloc, peak_reserved_bytes=_reserved)
+                        if ckpt is not None:
+                            info = ckpt.report(info)
+                        _itn = (info.get("itn") or 0) - _done          # of this run
+                        print("[OLS GPU] %d card(s), %s; upload %.1f s, column norms %.1f s, "
+                              "solve %.1f s (%d iterations, %.3f s each); peak GB per card "
+                              "(allocated/reserved): %s"
+                              % (len(_dev_ids), info.get("tolerance_floor_dtype", ""),
+                                 info["upload_seconds"], info["column_norm_seconds"],
+                                 info["solve_seconds"], _itn,
+                                 info["solve_seconds"] / max(1, _itn),
+                                 ", ".join("%.2f/%.2f" % (a / 1e9, r / 1e9)
+                                           for a, r in zip(_alloc or [], _reserved or []))),
+                              flush=True)
                     self._ols_lsmr_info = info
                     return coef
             except Exception as exc:
                 self._ols_gpu_fallback_reason = "%s: %s" % (type(exc).__name__, exc)
                 if _gpu_required():
                     raise RuntimeError("GPU OLS solve failed with fallback disabled: %s" % exc) from exc
+                if _released_gpu_mv is not None:
+                    # the LSMR below keeps the GPU products it had before
+                    try:
+                        _released_gpu_mv._gpu_mv = _gb.GpuSparseMV(_released_gpu_mv.SM_prime)
+                    except Exception as _mv_exc:
+                        print("[OLS] GPU products not restored (%s); LSMR runs on the CPU"
+                              % _mv_exc, flush=True)
         """OLS via LSMR (iterative; sparse and LinearOperator safe).
 
         [P2] PHEASY_OLS_JACOBI=1 applies a Jacobi (column-scaling)
@@ -8110,12 +9022,26 @@ class Optimizer(object):
         n_samples = X.shape[0]
         damp = float(np.sqrt(ridge * n_samples)) if ridge > 0 else 0.0
         y_in = np.asarray(y, dtype=np.float64).ravel()
+        solve, _done, _scale = _lsmr, 0, None
+        if ckpt is not None:
+            ckpt.open(X.T @ y_in, y_in, _array_precision(X), ridge=ridge, jacobi=_use_jacobi)
+            _done, _scale = ckpt.done_before("LSMR"), ckpt.scale
+            solve = functools.partial(_ols_ckpt.lsmr, checkpoint=ckpt)
         if _use_jacobi:
-            print("[OLS] Computing exact column norms for Jacobi scaling", flush=True)
-            cn = (X.col_norms() if hasattr(X, "col_norms") else _col_norms(X))
+            if _scale is not None:
+                cn = _scale
+            elif getattr(X, "matrix_free", False):
+                print("[OLS] Column norms for Jacobi scaling, from sampled configurations",
+                      flush=True)
+                cn = X.jacobi_scale()
+            else:
+                print("[OLS] Computing exact column norms for Jacobi scaling", flush=True)
+                cn = (X.col_norms() if hasattr(X, "col_norms") else _col_norms(X))
             cn = np.where(np.asarray(cn, dtype=np.float64) < 1e-30, 1.0, cn)
             print("[OLS] Column norms ready: min=%.6g max=%.6g; starting LSMR"
                   % (cn.min(), cn.max()), flush=True)
+            if ckpt is not None:
+                ckpt.scale = cn
             X_s = _scale_operator(X, cn)
             if damp > 0:
                 # x = z / cn: the ridge penalty must remain damp*||x||,
@@ -8136,18 +9062,28 @@ class Optimizer(object):
                                      matvec=mv_ridge, rmatvec=rmv_ridge,
                                      dtype=np.float64)
                 y_aug = np.concatenate([y_in, np.zeros(X.shape[1])])
-                result = _lsmr(aug, y_aug, atol=atol, btol=btol,
+                result = solve(aug, y_aug, atol=atol, btol=btol,
                                maxiter=maxiter)
             else:
-                result = _lsmr(X_s, y_in, atol=atol, btol=btol,
-                               maxiter=maxiter)
-            coef = np.asarray(result[0], dtype=np.float64) / cn
-            self._ols_lsmr_info = _iterative_solver_info(result, "LSMR")
-            return coef
-        result = _lsmr(X, y_in, damp=damp, atol=atol, btol=btol, maxiter=maxiter)
-        coef = np.asarray(result[0], dtype=np.float64)
+                result = solve(_MatvecProgress(X_s, "OLS LSMR", maxiter, _done), y_in,
+                               atol=atol, btol=btol, maxiter=maxiter)
+        else:
+            cn = 1.0
+            if ckpt is not None:
+                ckpt.scale = np.ones(X.shape[1])
+            result = solve(X, y_in, damp=damp, atol=atol, btol=btol, maxiter=maxiter)
+        coef = np.asarray(result[0], dtype=np.float64) / cn
         self._ols_lsmr_info = _iterative_solver_info(result, "LSMR")
+        if ckpt is not None:
+            ckpt.report(self._ols_lsmr_info)
         return coef
+
+    def discard_checkpoint(self):
+        """Delete what a finished fit saved to go on after an interruption, once its results
+        are on disk."""
+        for ckpt in (getattr(self, "_ols_checkpoint", None), getattr(self, "_journal", None)):
+            if ckpt is not None:
+                ckpt.remove()
 
     def fit(self, A, F, weights=None):
         # Apply the per-instance GPU override only for the duration of this fit,
@@ -8166,9 +9102,21 @@ class Optimizer(object):
             pass
         if _gb_mod is not None and self._use_gpu is not None:
             _gb_mod.set_gpu_mode(bool(self._use_gpu))
+        _done = dict(_dls.COUNTS)
+        self._ols_checkpoint = self._journal = None
+        self._results.pop("checkpoint", None)
+        accepted = False
         try:
-            return self._fit_impl(A, F, weights)
+            self._fit_impl(A, F, weights)
+            accepted = bool(self._results.get("fit_accepted", True))
+            if self._journal is not None and self._journal.report():
+                self._results["checkpoint"] = self._journal.report()
+            return self
         finally:
+            _fit_ckpt.end(self._journal, accepted)
+            # which dense factorizations this fit really used (core/dense_ls.py)
+            self._results["dense_factorizations"] = {
+                k: v - _done[k] for k, v in _dls.COUNTS.items()}
             if _gb_mod is not None and _have_prev:
                 _gb_mod.set_gpu_mode(_prev_mode)
 
@@ -8187,8 +9135,6 @@ class Optimizer(object):
             method = "RFE"
         elif method in ("ARD", "ARD-REGRESSION"):
             method = "ARDR"
-        elif method in ("FAST-RVM", "FASTRVM", "RVM-FAST"):
-            method = "RVM"
         elif method == "RFECV":
             method = "RFE"
 
@@ -8238,17 +9184,25 @@ class Optimizer(object):
                 raise RuntimeError("Resident two-level LASSO requires enabled CUDA; no CPU fallback")
 
         self._group_size = self._detect_group_size(A.shape[0])
+        if method != "OLS":
+            # [CHECKPOINT] PHEASY_FIT_CHECKPOINT: the finished solves of the fit are kept, and
+            # the same fit, started again, goes on from them (core/fit_checkpoint.py)
+            self._journal = _fit_ckpt.begin(
+                method, A, F64, lambda: _rmatvec_f64_any(A, F64), precision=_array_precision(A),
+                cv=self._cv, seed=self._rand_seed, group_size=self._group_size, tol=self._tol,
+                standardize=self._standardize, intercept=self._fit_intercept, unpenalized=free,
+                weights=weights)
 
         # Column standardization (unit L2 norm) for the scale-sensitive
         # penalized methods; coefficients are un-scaled after fitting.
         col_scale = None
         A_fit = A
-        if self._standardize and method in ("LASSO", "ALASSO", "RIDGE", "ARDR", "RVM") and not (resident_lasso and method in ("LASSO", "ALASSO")):
+        if self._standardize and method in ("LASSO", "ALASSO", "RIDGE", "ARDR") and not (resident_lasso and method in ("LASSO", "ALASSO")):
             col_scale = _col_norms(A)
             col_scale = np.where(col_scale < 1e-30, 1.0, col_scale)
-            if method in ("ARDR", "RVM") and os.environ.get(
+            if method == "ARDR" and os.environ.get(
                     "PHEASY_ARD_STD", "unit_variance").strip().lower() != "unit_norm":
-                # [FIX ARD-STD] ARD/RVM prune on an ABSOLUTE precision threshold
+                # [FIX ARD-STD] ARD prunes on an ABSOLUTE precision threshold
                 # (lambda_t = 1e4, Fransson et al. 2020 / hiphive), defined for
                 # UNIT-VARIANCE columns (StandardScaler).  Unit L2 norm makes every
                 # standardized coefficient sqrt(n) larger, i.e. the threshold
@@ -8270,6 +9224,19 @@ class Optimizer(object):
                   "PHEASY_OLS_JACOBI (default on for matrix-free input)."
                   % (method, method), flush=True)
 
+        adaptive_kw = dict(gamma=float(os.environ.get("PHEASY_ALASSO_GAMMA", "1.0")),
+                           init_alpha=float(os.environ.get("PHEASY_ALASSO_RIDGE_ALPHA", "0")),
+                           eps=float(os.environ.get("PHEASY_ALASSO_EPS", "1e-8")),
+                           nalpha=self._nalpha, decades=self._decades,
+                           alpha_auto=self._alpha_auto and not self._alpha_user_supplied)
+
+        def lasso_model():
+            """LASSO or adaptive LASSO outside the resident GPU backend."""
+            kind, more = (_AdaptiveLassoCV, adaptive_kw) if method == "ALASSO" else (_LassoCVModel, {})
+            return kind(self._alpha, self._cv, self._tol, self._max_iter, self._rand_seed,
+                        _lasso_n_jobs(A), fit_intercept=self._fit_intercept, group_size=self._group_size,
+                        unpenalized=free, ols_reference=self._ols_limit, **more)
+
         if method == "OLS":
             coef, n_iter = self._fit_ols(A, F64)
             self._model = _OLSModel(coef, n_iter=n_iter)
@@ -8279,12 +9246,7 @@ class Optimizer(object):
                     self._alpha, self._cv, self._tol, self._max_iter, self._rand_seed,
                     group_size=self._group_size, standardize=self._standardize,
                     adaptive=(method == "ALASSO"),
-                    gamma=float(os.environ.get("PHEASY_ALASSO_GAMMA", "1.0")),
-                    init_alpha=float(os.environ.get("PHEASY_ALASSO_RIDGE_ALPHA", "1e-3")),
-                    eps=float(os.environ.get("PHEASY_ALASSO_EPS", "1e-8")),
-                    nalpha=self._nalpha, decades=self._decades,
-                    alpha_auto=self._alpha_auto and not self._alpha_user_supplied,
-                    unpenalized=free, ols_reference=self._ols_limit)
+                    unpenalized=free, ols_reference=self._ols_limit, **adaptive_kw)
                 self._model.fit(A, F64, sample_weight=weights,
                                 retain_operator=self._debias_enabled())
                 coef = self._model.coef_
@@ -8304,33 +9266,11 @@ class Optimizer(object):
                 print("[optimizer] resident %s backend does not fit this device "
                       "set (%s); falling back to the iterative FISTA backend"
                       % (method, _e), flush=True)
-                self._model = _LassoCVModel(
-                    self._alpha, self._cv, self._tol, self._max_iter, self._rand_seed,
-                    _lasso_n_jobs(A),
-                    fit_intercept=self._fit_intercept, group_size=self._group_size,
-                    unpenalized=free, ols_reference=self._ols_limit)
+                self._model = lasso_model()
                 self._model.fit(A_fit, F64, sample_weight=weights)
                 coef = self._model.coef_
-        elif method == "LASSO":
-            self._model = _LassoCVModel(
-                self._alpha, self._cv, self._tol, self._max_iter, self._rand_seed,
-                _lasso_n_jobs(A),
-                fit_intercept=self._fit_intercept, group_size=self._group_size,
-                unpenalized=free, ols_reference=self._ols_limit)
-            self._model.fit(A_fit, F64, sample_weight=weights)
-            coef = self._model.coef_
-        elif method == "ALASSO":
-            self._model = _AdaptiveLassoCV(
-                self._alpha, self._cv, self._tol, self._max_iter, self._rand_seed,
-                _lasso_n_jobs(A),
-                fit_intercept=self._fit_intercept, group_size=self._group_size,
-                gamma=float(os.environ.get("PHEASY_ALASSO_GAMMA", "1.0")),
-                init_alpha=float(os.environ.get("PHEASY_ALASSO_RIDGE_ALPHA", "1e-3")),
-                eps=float(os.environ.get("PHEASY_ALASSO_EPS", "1e-8")),
-                nalpha=self._nalpha,
-                decades=self._decades,
-                alpha_auto=self._alpha_auto and not self._alpha_user_supplied,
-                unpenalized=free, ols_reference=self._ols_limit)
+        elif method in ("LASSO", "ALASSO"):
+            self._model = lasso_model()
             self._model.fit(A_fit, F64, sample_weight=weights)
             coef = self._model.coef_
         elif method == "ARDR":
@@ -8344,7 +9284,7 @@ class Optimizer(object):
                 threshold_lambda=_thr_fallback,
                 thresholds=_thresholds,
                 cv=self._cv,
-                # [FIX RVM-BETA] same default as the Gram evidence loop (which
+                # same default as the Gram evidence loop (which
                 # used max(300, 1000)): 300 stopped the sklearn path unconverged
                 # (stop_reason=iteration_limit) where the Gram path converged at 589
                 max_iter=int(os.environ.get("PHEASY_ARDR_MAX_ITER", "1000")),
@@ -8358,114 +9298,6 @@ class Optimizer(object):
             self._model.report_scale = _ys
             self._model.fit(A_fit, F64 / _ys, sample_weight=weights)
             _rescale_ard_model(self._model, _ys)
-            coef = self._model.coef_
-        elif method == "RVM":
-            from .fast_rvm import fast_rvm as _fast_rvm
-            import time as _t
-            _rvm_budget = float(os.environ.get(
-                "PHEASY_ARDR_GRAM_MAX_GB", os.environ.get("PHEASY_GRAM_MAX_GB", "4")))
-            print("[RVM] building the design Gram (matrix-free; budget %.1f GB)..."
-                  % _rvm_budget, flush=True)
-            _t0 = _t.time()
-            # [FIX ARD-YSTD] standardize the target as well (see _ard_y_scale)
-            _ys = _ard_y_scale(F64, self._results.get("ard_standardization"))
-            if _ys != 1.0:
-                self._results["ard_y_scale"] = _ys
-            F_rvm = F64 / _ys
-            # [FIX ARD-CV] lambda_t by grouped CV unless one value is given; the
-            # per-fold Grams then also give the full Gram (their sum)
-            _rvm_thr, _rvm_thr_fb = _ard_lambda_grid("RVM")
-            _folds = None
-            if len(_rvm_thr) > 1:
-                _folds, _why = _gram_cv_folds(A_fit, F_rvm, self._cv, self._rand_seed,
-                                              self._group_size, "RVM")
-                if _folds is None:
-                    _rvm_thr = [_rvm_thr_fb]
-                    warnings.warn("RVM lambda_t CV unavailable (%s); using lambda_t = %.4g"
-                                  % (_why, _rvm_thr_fb), RuntimeWarning, stacklevel=2)
-            if _folds is not None:
-                G_rvm = _folds[0][0].copy()
-                for _Gk in _folds[0][1:]:
-                    G_rvm += _Gk
-                b_rvm = _folds[1].sum(axis=0)
-                _rvm_how = "per-fold dsyrk"
-            else:
-                G_rvm, b_rvm, _rvm_how = _build_gram_matrix(A_fit, F_rvm, budget_gb=_rvm_budget)
-            print("[RVM] design Gram %dx%d (%.2f GB, %s) in %.1fs"
-                  % (G_rvm.shape[0], G_rvm.shape[1], G_rvm.nbytes / 1e9, _rvm_how,
-                     _t.time() - _t0), flush=True)
-            _rvm_beta_env = os.environ.get("PHEASY_RVM_BETA")
-            _rvm_beta = float(_rvm_beta_env) if _rvm_beta_env not in (None, "") else None
-            _rvm_max_steps = os.environ.get("PHEASY_RVM_MAX_STEPS")
-            _rvm_kw = dict(
-                beta=None if _rvm_beta is None else _rvm_beta * _ys * _ys,
-                beta_iters=int(os.environ.get("PHEASY_RVM_BETA_ITERS", "10")),
-                tol=float(os.environ.get("PHEASY_RVM_TOL", "1e-6")),
-                max_steps=int(_rvm_max_steps) if _rvm_max_steps else None,
-                add_batch=int(os.environ.get("PHEASY_RVM_ADD_BATCH", "1")),
-                free=free,
-                alpha_free=float(os.environ.get("PHEASY_RVM_FREE_ALPHA", "0")))
-            # [FIX ARD-CV] the pruning threshold is a post-step of the evidence
-            # fit: one fit per fold scores the whole lambda_t grid
-            _rvm_cv = None
-            if _folds is not None:
-                from .fast_rvm import _prune_and_refit as _rvm_prune
-                Gs_r, bs_r, yys_r, nks_r, splits_r = _folds
-                _free_idx = (np.flatnonzero(np.asarray(free, dtype=bool))
-                             if free is not None else None)
-                _rvm_cv = np.full((len(_rvm_thr), len(splits_r)), np.nan)
-                _t_cv0 = _t.time()
-                for k, (tr, _va) in enumerate(splits_r):
-                    Gtr = G_rvm - Gs_r[k]
-                    btr = b_rvm - bs_r[k]
-                    rk = _fast_rvm(Gtr, btr, float(F_rvm @ F_rvm) - float(yys_r[k]),
-                                   F_rvm.shape[0] - int(nks_r[k]),
-                                   y_var=float(np.var(F_rvm[tr])), prune_threshold=0,
-                                   verbose=False, **_rvm_kw)
-                    for j, t in enumerate(_rvm_thr):
-                        c = _rvm_prune(Gtr, btr, rk["active"], rk["alpha"], rk["beta"],
-                                       float(t), free_idx=_free_idx)[0]
-                        _rvm_cv[j, k] = max(float(yys_r[k]) - 2.0 * float(c @ bs_r[k])
-                                            + float(c @ (Gs_r[k] @ c)), 0.0) / max(int(nks_r[k]), 1)
-                    del Gtr
-                _best_r = int(np.argmin(_rvm_cv.mean(axis=1)))
-                for j, t in enumerate(_rvm_thr):
-                    print("[RVM] lambda_t=%-8.3g CV_RMSE=%.6e%s"
-                          % (t, np.sqrt(_rvm_cv[j].mean()) * _ys,
-                             "  <- selected" if j == _best_r else ""), flush=True)
-                print("[RVM] lambda_t CV: %d folds in %.1fs"
-                      % (len(splits_r), _t.time() - _t_cv0), flush=True)
-                _rvm_thr_grid = list(_rvm_thr)
-                _rvm_thr = [float(_rvm_thr[_best_r])]
-                del Gs_r
-            _res = _fast_rvm(
-                G_rvm, b_rvm, float(F_rvm @ F_rvm), F_rvm.shape[0],
-                y_var=float(np.var(F_rvm)),
-                prune_threshold=float(_rvm_thr[0]),
-                verbose=os.environ.get("PHEASY_RVM_VERBOSE", "1").lower()
-                in ("1", "true", "yes", "on"),
-                **_rvm_kw)
-            _c_rvm = np.asarray(_res["coef"], dtype=np.float64)
-            _rss_rvm = (float(F_rvm @ F_rvm) - 2.0 * float(_c_rvm @ b_rvm)
-                        + float(_c_rvm @ (G_rvm @ _c_rvm)))
-            self._model = _RVMModel(_c_rvm, _res["active"], _res["alpha"],
-                                    _res["beta"], _res["n_steps"], A.shape[1],
-                                    _rss_rvm, F64.shape[0], _res["converged"])
-            self._model.threshold_ = float(_rvm_thr[0])
-            self._model.regularized_solver_info_["threshold_lambda"] = float(_rvm_thr[0])
-            if _rvm_cv is not None:
-                # [FIX ARD-CV] grouped CV over lambda_t (scaled units here;
-                # _rescale_ard_model maps it back to the units of F)
-                self._model.mse_path_ = _rvm_cv
-                self._model.best_index_ = _best_r
-                self._model.best_rmse_cv_ = float(np.sqrt(_rvm_cv[_best_r].mean()))
-                self._model.cv_evaluated = True
-                self._model.regularized_solver_info_.pop("cv_skipped", None)
-                self._model.regularized_solver_info_["threshold_cv"] = {
-                    "%.3g" % t: float(np.sqrt(_rvm_cv[j].mean()))
-                    for j, t in enumerate(_rvm_thr_grid)}
-            _rescale_ard_model(self._model, _ys)
-            self._results["rvm_gram"] = _rvm_how
             coef = self._model.coef_
         elif method == "RFE":
             self._model = PheasyRFECV(
@@ -8507,7 +9339,7 @@ class Optimizer(object):
             self._model.fit(A, F64, sample_weight=weights)
             coef = self._model.coef_
         elif method == "RIDGE":
-            alphas = self._ridge_alpha_grid(A_fit)
+            alphas = _fit_ckpt.agree("RIDGE grid", self._ridge_alpha_grid(A_fit))
             # [FIX EXACT-LS] exact grouped-CV ridge path from per-fold float64
             # Grams when p fits PHEASY_EXACT_GRAM_GB.  The iterative per-(alpha,
             # fold) solves below stop at a float32 precision floor: measured on a
@@ -8581,11 +9413,12 @@ class Optimizer(object):
                 warm = [None] * len(splits)
 
                 def _fold_rmse(a, k):
-                    c = _ridge_solve(A_tr_list[k], y_tr_list[k], a, x0=warm[k])
-                    warm[k] = c
                     va = splits[k][1]
-                    return float(np.mean(
-                        (_predict_rows(A_fit, c, va) - F64[va]) ** 2))
+                    done = _recorded_ridge(
+                        "RIDGE fold %d" % (k + 1), A_tr_list[k], y_tr_list[k], a, x0=warm[k],
+                        check=lambda c: float(np.mean((_predict_rows(A_fit, c, va) - F64[va]) ** 2)))
+                    warm[k] = done["x"]
+                    return done["check"]
 
                 mse_path = np.zeros((len(alphas), len(splits)))
                 parallel = n_jobs > 1 and len(splits) > 1
@@ -8656,16 +9489,8 @@ class Optimizer(object):
                 if os.environ.get("PHEASY_RIDGE_LCURVE", "1").lower() not in ("0", "false", "no", "off"):
                     _x0 = None
                     print("[RIDGE-LC] alpha | ||c|| | ||Xc-y|| | time", flush=True)
-                    for _a in alphas:
-                        _tl = _time.time()
-                        _c = _ridge_solve(A_fit, F64, _a, x0=_x0)
-                        _c_info = getattr(A_fit, "_ridge_solver_info", None)
-                        _lc_info[float(_a)] = (dict(_c_info, alpha=float(_a)) if _c_info
-                                               else (dict(A_fit._gpu_solver_info)
-                                                     if getattr(A_fit, "_gpu_solver_info", None)
-                                                     else None))
-                        _x0 = _c
-                        _lc[float(_a)] = _c
+
+                    def _residual_norm(_c):
                         # Residual for the L-curve line.  This is a diagnostic
                         # print, and on a two-level operator the host matvec costs
                         # O(nnz(SM_prime)) per alpha: two orders of magnitude more
@@ -8689,13 +9514,22 @@ class Optimizer(object):
                                                   dtype=np.float64).ravel() - F64
                         else:
                             _res = np.asarray(A_fit @ _c, dtype=np.float64).ravel() - F64
+                        return float(np.linalg.norm(_res))
+
+                    for _a in alphas:
+                        _tl = _time.time()
+                        _done = _recorded_ridge("RIDGE all data", A_fit, F64, _a, x0=_x0,
+                                                check=_residual_norm)
+                        _x0 = _lc[float(_a)] = _done["x"]
+                        _lc_info[float(_a)] = (None if _done["info"] is None
+                                               else dict(_done["info"], alpha=float(_a)))
                         print("[RIDGE-LC] %.6e | %.6e | %.6e | %.1fs"
-                              % (float(_a), float(np.linalg.norm(_c)),
-                                 float(np.linalg.norm(_res)),
+                              % (float(_a), float(np.linalg.norm(_x0)), _done["check"],
                                  _time.time() - _tl), flush=True)
                 coef = _lc.get(best_alpha)
                 if coef is None:
-                    coef = _ridge_solve(A_fit, F64, best_alpha)
+                    _done = _recorded_ridge("RIDGE refit", A_fit, F64, best_alpha)
+                    coef, _lc_info[best_alpha] = _done["x"], _done["info"]
                 self._model = _OLSModel(coef, alpha=best_alpha)
                 self._results["alpha"] = best_alpha
                 self._results["mse_path"] = mse_path
@@ -8721,7 +9555,8 @@ class Optimizer(object):
                     self._results["postfit_backend"] = "cpu_metrics"
             else:
                 # [FIX P46] dense ridge CV: grouped CV (NOT leave-one-out GCV),
-                # closed-form via one economic SVD per fold. The old
+                # closed-form via one eigendecomposition per fold
+                # (core/dense_ls.py; SVD as fallback). The old
                 # RidgeCV(cv=None) / GpuRidgeCV ran LOO GCV, which ignored --cv
                 # and PHEASY_CV_GROUP_SIZE and leaked the other 3N-1 rows of the
                 # same configuration into training (biasing alpha* toward 0).
@@ -8744,7 +9579,7 @@ class Optimizer(object):
                 elif _gpu_dense(A_fit):
                     # [FIX P47] weighted ridge == unweighted ridge on
                     # sqrt(weights)-scaled rows; scale on the host, then grouped
-                    # CV on the GPU (one torch SVD per fold).
+                    # CV on the GPU.
                     # Reuse A_dense (already densified just above) instead of a
                     # second _to_dense_f64() copy; the *sw scaling allocates a
                     # fresh array, so the caller's A_fit is never mutated.
@@ -8775,16 +9610,13 @@ class Optimizer(object):
                     # paths agree and downstream can read per-fold RMSE.
                     mse_path = np.zeros((len(alphas), len(splits)), dtype=np.float64)
                     for k, (tr, va) in enumerate(splits):
-                        U, s, Vt = np.linalg.svd(A_dense[tr], full_matrices=False)
-                        Uty = U.T @ y_dense[tr]
-                        AvV = A_dense[va] @ Vt.T
-                        for j, a in enumerate(alphas):
-                            pred = AvV @ ((s / (s ** 2 + a)) * Uty)
-                            mse_path[j, k] = float(np.mean((pred - y_dense[va]) ** 2))
+                        mse_path[:, k] = _fit_ckpt.step(
+                            "RIDGE fold %d, dense" % (k + 1), {"alphas": alphas},
+                            lambda: _dls.ridge_cv_errors(A_dense[tr], y_dense[tr], A_dense[va],
+                                                         y_dense[va], alphas))
                     best_alpha = float(alphas[int(np.argmin(mse_path.mean(axis=1)))])
                     # final refit at the selected alpha (closed form, full data)
-                    U, s, Vt = np.linalg.svd(A_dense, full_matrices=False)
-                    coef = Vt.T @ ((s / (s ** 2 + best_alpha)) * (U.T @ y_dense))
+                    coef, _how = _dls.ridge_fit(A_dense, y_dense, best_alpha)
                     self._model = _OLSModel(coef, alpha=best_alpha)
                     self._results["alpha"] = best_alpha
                     self._results["mse_path"] = mse_path
@@ -8792,15 +9624,13 @@ class Optimizer(object):
         else:
             raise ValueError(
                 "Unknown linear model for fitting force constants: {} ".format(self._method)
-                + "(expected OLS, LASSO, ALASSO, RVM, ARDR, RFE, RFE-OLS, RFE-OLS-TSQR, RIDGE)")
+                + "(expected OLS, LASSO, ALASSO, ARDR, RFE, RFE-OLS, RFE-OLS-TSQR, RIDGE)")
 
         coef = np.asarray(coef, dtype=np.float64)
 
         # Relaxed LASSO / debias: L1 selects the support, then an unbiased OLS
-        # refit on that support removes the L1 shrinkage bias.  This is the
-        # standard practical way to obtain physical force constants from a
-        # LASSO fit (Meinshausen 2007; used by ALAMODE/phono3py).  Default on;
-        # disable with PHEASY_LASSO_DEBIAS=0.
+        # refit on that support removes the L1 shrinkage bias (Meinshausen 2007).
+        # On for LASSO, off for ALASSO: see _debias_enabled (PHEASY_LASSO_DEBIAS).
         self._results.pop("pre_debias_coef", None)
         # [FIX P46] alpha* pinned at the grid bottom => the CV curve never turned
         # up, i.e. the data supports no sparsity.  Ship the relaxed refit and say
@@ -8853,7 +9683,7 @@ class Optimizer(object):
                  else "alpha* sits at the grid bottom (CV curve still falling): no "
                  "sparsity is supported, so")
                 + " the L1 shrinkage bias is removed by the relaxed refit even "
-                "though PHEASY_LASSO_DEBIAS=0.")
+                "though that refit is off (PHEASY_LASSO_DEBIAS).")
         if (method in ("LASSO", "ALASSO") and not _alpha_zero
                 and (self._debias_enabled() or _edge_relaxed)):
             # Preserve physical-coordinate coefficients for paired evaluation.
@@ -8998,7 +9828,12 @@ class Optimizer(object):
             self._metrics["n_featrues"] = self._metrics["n_features"]  # [FIX P12] deprecated alias
             rfe_meta = getattr(self._model, "backend_metadata_", None)
             if rfe_meta is not None:
-                self._results["execution_backend"] = "gpu_rfe_resident_iterative" if rfe_meta.get("subset_solver") == "gpu_resident_iterative" else ("gpu_rfe_subsets" if rfe_meta.get("subset_solver") == "gpu_dense" else ("cpu_rfe_gram_exact" if rfe_meta.get("subset_solver") == "cpu_gram_exact" else "cpu_rfe"))
+                self._results["execution_backend"] = {
+                    "gpu_resident_iterative": "gpu_rfe_resident_iterative",
+                    "gpu_dense": "gpu_rfe_subsets",
+                    "gpu_gram_exact": "gpu_rfe_gram_exact",
+                    "cpu_gram_exact": "cpu_rfe_gram_exact",
+                }.get(rfe_meta.get("subset_solver"), "cpu_rfe")
                 # [FIX RFE-GRAM] how many rounds were scored exactly
                 self._results["rfe_gram_exact_rounds"] = int(rfe_meta.get("gram_exact_rounds", 0))
                 # [RFE-OLS] feature-count rule: cv (CV + 1-SE), aic or bic
@@ -9032,26 +9867,6 @@ class Optimizer(object):
                 self._results["regularized_solver_info"] = dict(_ardr_info)
                 self._results["execution_backend"] = str(
                     _ardr_info.get("backend", "cpu_dense_ardr"))
-                self._results["postfit_backend"] = "cpu_metrics"
-        elif method == "RVM":
-            self._results["n_iter"] = int(getattr(self._model, "n_iter_", 0))
-            self._results["alpha"] = float(getattr(self._model, "beta_", 0.0))
-            self._results["rvm_beta"] = float(getattr(self._model, "beta_", float("nan")))
-            self._results["rvm_active"] = int(len(getattr(self._model, "active_", [])))
-            _mse = np.asarray(self._model.mse_path_, dtype=np.float64)
-            self._metrics["mse_path"] = _mse[0]
-            self._metrics["mse_path_mean"] = float(np.mean(_mse[0]))
-            self._metrics["rmse_path"] = np.sqrt(_mse[0])
-            self._metrics["rmse_path_mean"] = float(getattr(
-                self._model, "best_rmse_cv_", np.sqrt(self._metrics["mse_path_mean"])))
-            self._metrics["n_features"] = self._model.n_features_in_
-            self._metrics["n_featrues"] = self._metrics["n_features"]
-            self._results["cv_evaluated"] = False
-            _rvm_info = getattr(self._model, "regularized_solver_info_", None)
-            if _rvm_info:
-                self._results["regularized_solver_info"] = dict(_rvm_info)
-                self._results["execution_backend"] = str(
-                    _rvm_info.get("backend", "cpu_gram_rvm"))
                 self._results["postfit_backend"] = "cpu_metrics"
         elif method == "RIDGE":
             # _ridge_solver_info is written by BOTH iterative branches of
@@ -9278,6 +10093,14 @@ class Optimizer(object):
                         self._results["execution_backend"] = "cpu_lsqr"
                         return coef, self._ols_lsmr_info["itn"]
                     self._results["execution_backend"] = "cpu_lsmr"
+        if _direct_ols(A):
+            # few enough elements to hold and factorize: seconds, exact, and the
+            # iteration count of LSMR (thousands when high orders are fitted) is moot
+            print("[OLS] %d x %d matrix solved directly (PHEASY_OLS_DIRECT=0 for the "
+                  "iterative solver)" % A.shape, flush=True)
+            dense = A.to_dense()
+            self._results["execution_backend"] = "gpu_dense" if _gpu_dense(dense) else "cpu_dense_lstsq"
+            return _solve_lstsq(dense, F, driver="gelsd"), None
         if _is_linear_operator(A):
             # LSMR only needs matvec/rmatvec; the two-level operator stays sparse.
             coef = self._ols_lsmr(A, F, maxiter=self._max_iter)
@@ -9285,7 +10108,13 @@ class Optimizer(object):
             return coef, n_iter
         if sp.issparse(A) and not _should_densify_sparse(A):
             self._ols_lsmr_info = {}
-            coef = _solve_sparse_lsqr(A, F, info=self._ols_lsmr_info)
+            ckpt = self._ols_checkpoint = _ols_ckpt.Checkpoint.from_environment()
+            if ckpt is not None:
+                ckpt.open(_rmatvec_f64(A, F), F, _array_precision(A))
+                ckpt.scale = np.ones(A.shape[1])
+            coef = _solve_sparse_lsqr(A, F, info=self._ols_lsmr_info, checkpoint=ckpt)
+            if ckpt is not None:
+                ckpt.report(self._ols_lsmr_info)
             return coef, self._ols_lsmr_info["itn"]
         # dense, or a sparse container: _solve_lstsq densifies small/sparse-but-
         # dense matrices (fast SVD) and only uses iterative LSQR for genuinely
@@ -9293,9 +10122,19 @@ class Optimizer(object):
         coef = _solve_lstsq(A, F, driver="gelsd")
         return coef, None
 
-    @staticmethod
-    def _debias_enabled():
-        return os.environ.get("PHEASY_LASSO_DEBIAS", "1").lower() in ("1", "true", "yes")
+    def _debias_enabled(self):
+        """Least-squares refit on the selected columns: LASSO yes, ALASSO no.
+
+        LASSO shrinks every coefficient by the same amount: too small an FC3, too large a
+        kappa.  The refit removes that, also where the selected penalty is too large, but it
+        fits noise: forces are predicted less well and kappa comes out a little low.  The
+        adaptive weights hardly shrink the large coefficients, so there is little to correct.
+        Numbers for silicon with known constants: README, "How coefficients are removed".
+        pheasy, hiPhive and ALAMODE (DEBIAS_OLS = 0) do not refit.  PHEASY_LASSO_DEBIAS=1/0
+        decides for both methods.
+        """
+        v = os.environ.get("PHEASY_LASSO_DEBIAS", "").strip().lower()
+        return v in ("1", "true", "yes") if v else str(self._method).upper() != "ALASSO"
 
     @staticmethod
     def _alpha_edge_relaxed_enabled():
@@ -9373,7 +10212,13 @@ class Optimizer(object):
             else:
                 self._debias_backend = "cpu_lsmr"
                 op = _make_masked_op(A, None, sup)
-                coef_sub = _solve_sparse_lsqr(op, y)
+
+                def _refit():
+                    info = {}
+                    return {"x": _solve_sparse_lsqr(op, y, info=info), "info": info}
+                coef_sub = _fit_ckpt.step(
+                    "debias", {"columns": sup}, _refit,
+                    limit=int(os.environ.get("PHEASY_LSQR_MAXITER", "5000")))["x"]
             new = np.zeros_like(coef)
             new[sup] = coef_sub
             if _res_gpu is not None:
@@ -9447,8 +10292,11 @@ class Optimizer(object):
         res_op = self._model._operator
         residuals = None
         try:
-            coef_sub, _info = gb.solve_resident_subset(res_op, y, sup,
-                                                        raise_on_nonconvergence=False)
+            def _refit():
+                x, info = gb.solve_resident_subset(res_op, y, sup, raise_on_nonconvergence=False)
+                return {"x": x, "info": info}
+            _done = _fit_ckpt.step("debias, resident", {"columns": sup}, _refit, limit=5000)
+            coef_sub, _info = _done["x"], _done["info"]
             # Keep the debias certificate.  It was discarded, and the residual
             # guard below then silently dropped the whole stage when the solve
             # came back corrupted -- on c7 float32 that made the declared

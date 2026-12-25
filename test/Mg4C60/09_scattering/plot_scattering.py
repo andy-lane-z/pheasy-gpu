@@ -3,14 +3,13 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
-PACK = "/home/wangchao/software/AutoZT/tmp/modes/pack"
-OUT = "/home/wangchao/software/AutoZT/tmp/modes/fig"
+PACK = OUT = os.path.dirname(os.path.abspath(__file__))
 os.makedirs(OUT, exist_ok=True)
 
 CASES = [("3.50", "3.5 A"), ("3.00", "3.0 A")]
 
 for cut, label in CASES:
-    d = np.load(os.path.join(PACK, "scattering_modes_c3_%s.npz" % cut))
+    d = np.load(os.path.join(PACK, "scattering_modes_c3_%s.npz" % cut.replace(".", "p")))
     freq = np.asarray(d["frequency"])          # (nq, nband) THz
     gamma = np.asarray(d["gamma"])             # (nq, nband) THz
     giso = np.asarray(d["gamma_isotope"])      # (nq, nband) THz
@@ -36,7 +35,7 @@ for cut, label in CASES:
     m_iso = gi > 1e-8                  # drop modes whose isotope rate is numerically zero
     m_v   = vv > 0.1                   # drop modes with vanishing group velocity (flat bands)""
 
-    with open(os.path.join(OUT, "scattering_modes_c3_%s.csv" % cut), "w", newline="") as fh:
+    with open(os.path.join(OUT, "scattering_modes_c3_%s.csv" % cut.replace(".", "p")), "w", newline="") as fh:
         w = csv.writer(fh)
         w.writerow(["frequency_THz", "tau_inv_phph_THz", "tau_ps", "tau_inv_isotope_THz",
                     "group_velocity_A_per_ps", "mfp_nm", "is_gamma_point", "band_index"])
@@ -74,8 +73,8 @@ for cut, label in CASES:
     fig.suptitle("Mg4C60: mode-resolved phonon scattering (%s force constants, 300 K, 8x8x8, isotope)" % label,
                  fontsize=11)
     fig.tight_layout(rect=[0, 0, 1, 0.94])
-    fig.savefig(os.path.join(OUT, "fig_scattering_c3_%s.png" % cut), dpi=160)
-    fig.savefig(os.path.join(OUT, "fig_scattering_c3_%s.pdf" % cut))
+    fig.savefig(os.path.join(OUT, "fig_scattering_c3_%s.png" % cut.replace(".", "p")), dpi=160)
+    fig.savefig(os.path.join(OUT, "fig_scattering_c3_%s.pdf" % cut.replace(".", "p")))
     plt.close(fig)
     print("%s: median tau %.3f ps ; median mfp %.2f nm ; max mfp %.1f nm"
           % (label, np.median(tau_ps[mask]), np.median(mfp_nm[mask]), np.max(mfp_nm[mask])), flush=True)

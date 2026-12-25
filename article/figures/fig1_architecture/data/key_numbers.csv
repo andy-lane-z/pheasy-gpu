@@ -1,0 +1,8 @@
+# Figure 1. Numbers printed on the schematic. Each row names its source in this repository.
+# key,value,unit,source
+key,value,unit,source
+dense_speedup_min,,x,PENDING: smallest official_algorithm_s / gpu_s in fig2_speed_agreement/data/single_fits.csv (run R11)
+dense_speedup_max,,x,PENDING: largest official_algorithm_s / gpu_s in fig2_speed_agreement/data/single_fits.csv (run R11)
+dense_rows,4536,rows,dev/speed_parallel_report.md (MnIn2Se4 c7; n = 8 configurations)
+dense_cols,3678,columns,dev/speed_parallel_report.md
+cpu_threads,,threads,PENDING: threads of the run behind the largest ratio (R11)

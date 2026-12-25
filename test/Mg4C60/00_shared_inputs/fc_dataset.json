@@ -1,5 +1,5 @@
 {
-  "dataset_dir": "<gpu-host>:/data/taskflow/work/Mg4C60_thermal/step4_disp",
+  "dataset_dir": "<work>/Mg4C60_thermal/step4_disp",
   "signature": "arrays",
   "coords_mode": "fractional",
   "coords_detected": "fractional",

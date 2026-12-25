@@ -1,0 +1,8 @@
+# Figure 4a / Table 2. Fit-stage wall time (sensing matrix loaded), one row per measured run.
+# device    : gpu or cpu
+# n_dev     : GPUs used (gpu) or CPU cores of the pinned, otherwise idle node (cpu)
+# wall_s    : median of the repeats; lo_s / hi_s: min / max of the repeats
+# repeats   : number of timed runs after one warm-up
+# completed : 1 = finished and passed the acceptance gate; 0 = stopped at wall_s (lower bound)
+# Same method settings on both devices (penalty grid, folds, tolerance); see RUNS_NEEDED.md R2/R3.
+method,n_conf,device,n_dev,wall_s,lo_s,hi_s,repeats,completed,note

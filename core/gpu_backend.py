@@ -35,10 +35,10 @@ Tuning knobs:
 Design notes
 ------------
 * torch.linalg.lstsq on CUDA only supports driver="gels" (QR without
-  pivoting). For the SVD-stable least squares that spla.lstsq(driver="gelsd")
-  provides, lstsq() below implements the same rcond-thresholded SVD solve
-  with torch.linalg.svd (cuSOLVER) -- numerically equivalent to scipy's
-  gelsd, and it handles both over- and under-determined systems.
+  pivoting) and returns garbage for a rank-deficient matrix without saying so.
+  lstsq() below factorizes with QR, bounds the condition number, and leaves
+  everything near or beyond rank deficiency to the same rcond-thresholded SVD
+  that spla.lstsq(driver="gelsd") uses (torch.linalg.svd, cuSOLVER).
 * LASSO / ALASSO run the same Gram-based FISTA as _LassoCVIterative, but with
   x, G = A^T A and b = A^T y resident on the GPU so each iteration is a dense
   BLAS matvec instead of two CPU sparse multiplies.
@@ -79,6 +79,15 @@ def _lasso_grid(amax, anchor, decades, nalpha, n_samples, n_features):
               "bottom on high-SNR data." % (float(decades), dec, n_samples,
                                             n_features), flush=True)
     return make_grid(lo, float(amax), nalpha)
+
+
+def _dls():
+    """core.dense_ls, imported on first use: dev tools load this file on its own."""
+    try:
+        from . import dense_ls
+    except ImportError:
+        from core import dense_ls
+    return dense_ls
 
 
 __all__ = [
@@ -243,10 +252,7 @@ def col_norms_streaming(A, device_id=None, block_bytes=None):
     prime, ns = base.SM_prime, base.NS
     if not sp.issparse(prime):
         raise TypeError("col_norms_streaming requires a scipy sparse SM_prime")
-    if sp.issparse(ns):
-        ns = ns.toarray()
-    ns = np.ascontiguousarray(ns, dtype=np.float64)
-    if ns.ndim != 2:
+    if len(getattr(ns, "shape", ())) != 2:
         raise ValueError("NS must be two-dimensional")
     k, n_cols = int(ns.shape[0]), int(ns.shape[1])
     if k != int(prime.shape[1]):
@@ -261,16 +267,23 @@ def col_norms_streaming(A, device_id=None, block_bytes=None):
     else:
         dev = device_id if isinstance(device_id, torch.device) else torch.device(device_id)
 
-    # NS is replicated whole on the device (the resident layout does the same).
-    # Refuse rather than half-run when it alone would not fit.
+    # NS is replicated whole AND DENSE on the device for this pass.  Refuse
+    # rather than half-run when it alone would not fit.  [FIX COLNORM-STREAM-NS]
+    # The check now runs BEFORE NS is densified: a third-order NS is k x n with
+    # only a few nonzeros per row, and toarray() of e.g. 110k x 95k builds an
+    # 84 GB host array just to find out it cannot go to a 24 GB card.
     ns_bytes = 8 * k * n_cols
     _dev_index = getattr(dev, "index", None)
     free = _device_free_bytes(_dev_index if _dev_index is not None else dev)
     if free is not None and ns_bytes > 0.85 * float(free):
         raise RuntimeError(
-            "streaming column norms: NS alone needs %.1f GB but only %.1f GB is "
-            "free on %s; the two-level factors cannot be streamed there either"
-            % (ns_bytes / 1e9, float(free) / 1e9, dev))
+            "streaming column norms: NS (%d x %d%s) is densified for this pass and "
+            "then needs %.1f GB, but only %.1f GB is free on %s"
+            % (k, n_cols, (", %d nonzeros" % int(ns.nnz)) if sp.issparse(ns) else "",
+               ns_bytes / 1e9, float(free) / 1e9, dev))
+    if sp.issparse(ns):
+        ns = ns.toarray()
+    ns = np.ascontiguousarray(ns, dtype=np.float64)
 
     if block_bytes is not None:
         budget = int(block_bytes)
@@ -322,6 +335,11 @@ def col_norms_streaming(A, device_id=None, block_bytes=None):
     return out
 
 
+def _matrix_free(A):
+    """True for core.matrix_free.DisplacementSM and its column-scaled wrapper."""
+    return getattr(getattr(A, "_twolevel_base", A), "matrix_free", False) is True
+
+
 def resident_twolevel_estimate(A, device_id=None, extra_workspace_bytes=0, n_shards=1):
     """Estimate the resident two-level footprint WITHOUT uploading anything.
 
@@ -356,6 +374,9 @@ def resident_twolevel_estimate(A, device_id=None, extra_workspace_bytes=0, n_sha
     # the indices -- that is exactly what made the resident backend report 29.5 GB
     # for a 6.5 GB factor and refuse every fit that the sharded/GPU-SM paths run
     # happily.  int32 indices are used while nnz fits in int32.
+    if _matrix_free(base):
+        peak = base.device_bytes(max(1, int(n_shards))) + int(extra_workspace_bytes)
+        return (peak,) + _fit_budget(device_id, fraction)
     _prime = base.SM_prime
     _value_bytes = 4 if getattr(_prime, "dtype", None) is not None and _prime.dtype == np.float32 else 8
     n_shards = max(1, int(n_shards))
@@ -383,6 +404,11 @@ def resident_twolevel_estimate(A, device_id=None, extra_workspace_bytes=0, n_sha
     peak = (int(np.ceil(_pair)) + _spmv_workspace + _ns_bytes
             + _norm_workspace_bytes() + 8 * 32 * sum(base.shape)
             + int(extra_workspace_bytes))
+    return (peak,) + _fit_budget(device_id, fraction)
+
+
+def _fit_budget(device_id, fraction):
+    """(budget_bytes, free_bytes, fraction) of the card a resident fit uploads to."""
     if device_id is None:
         # Budget the card the fit will actually UPLOAD to, which is
         # _resident_cv_devices()[0] == PHEASY_GPU_DEVICES[0], not
@@ -408,7 +434,7 @@ def resident_twolevel_estimate(A, device_id=None, extra_workspace_bytes=0, n_sha
     # estimate describes -- so it is headroom here, not another user memory.
     available = _device_available_bytes(device_id)
     budget = None if available is None else int(available * fraction)
-    return peak, budget, free, fraction
+    return budget, free, fraction
 
 
 def resident_twolevel_error_message(peak, budget):
@@ -836,6 +862,8 @@ def _canonical_twolevel_host(A, adjoint=None):
     PHEASY_TWOLEVEL_ADJOINT=eager/auto asks for it.
     """
     import scipy.sparse as sp
+    if _matrix_free(A):
+        return None, None, None                 # nothing to upload but small tables
     base = getattr(A, "_twolevel_base", A)
     _mem_trace("canonical_twolevel_host enter")
     prepared = [_canonical_csr_inplace(base.SM_prime),
@@ -1061,6 +1089,27 @@ def _device_free_bytes(dev):
         return int(free + reusable)
     except Exception:
         return None
+
+
+def reset_peak_memory(device_ids):
+    """Start a new peak-memory measurement; statistics never fail a fit."""
+    try:
+        cuda = _torch().cuda
+        cuda.init()                 # the counters do not exist before CUDA starts
+        for d in device_ids:
+            cuda.reset_peak_memory_stats(d)
+    except Exception:
+        pass
+
+
+def peak_memory(device_ids):
+    """([allocated], [reserved]) peak bytes per card since reset_peak_memory, or (None, None)."""
+    try:
+        cuda = _torch().cuda
+        return ([int(cuda.max_memory_allocated(d)) for d in device_ids],
+                [int(cuda.max_memory_reserved(d)) for d in device_ids])
+    except Exception:
+        return None, None
 
 
 def _device_own_bytes(dev):
@@ -1296,10 +1345,12 @@ def _make_cv_splits(n_samples, cv, random_state=None, group_size=None):
 # Core dense solvers
 # ---------------------------------------------------------------------------
 def lstsq(A, y):
-    """SVD-based least squares (== scipy lstsq with driver="gelsd").
+    """Least squares: QR when A is safely full rank, else the SVD.
 
-    Returns the min-norm solution for under-determined systems, exactly like
-    scipy.linalg.lstsq(cond=None). Inputs/outputs are float64 NumPy.
+    The SVD (== scipy lstsq with driver="gelsd") returns the min-norm solution
+    for under-determined and rank-deficient systems, with the cutoff of the CPU
+    solver (_rank_cutoff in core/optimizer.py); for full rank both give the same solution and
+    QR is many times faster (core/dense_ls.py). Inputs/outputs are float64 NumPy.
     """
     import torch
     A = np.asarray(A)                  # [FIX HOST-MEM] widened on the device
@@ -1307,7 +1358,10 @@ def lstsq(A, y):
     m, n = A.shape
     At = _to_torch(A, torch.float64)
     yt = _to_torch(y, torch.float64).reshape(-1)
-    U, S, Vh = torch.linalg.svd(At, full_matrices=False)
+    coef = _dls().qr_lstsq(At, yt)
+    if coef is not None:
+        return _to_numpy(coef, np.float64)
+    U, S, Vh = _dls()._svd(At)
     rcond = max(m, n) * torch.finfo(torch.float64).eps
     cutoff = rcond * S.max()
     Sinv = torch.where(S > cutoff, 1.0 / S, torch.zeros_like(S))
@@ -1424,10 +1478,9 @@ def qr_solve(A, y):
     """QR least squares with an SVD fallback for rank-deficient / wide systems.
 
     Matches _solve_qr semantics: QR for full-rank tall systems, SVD (min-norm)
-    when the system is underdetermined or rank deficient. CUDA gels SILENTLY
-    returns NaN/inf for rank-deficient inputs (pytorch#117122), so we first
-    factorize R only (mode="r", no Q materialization), check its diagonal with
-    the same threshold _solve_qr uses, then run the fast gels solve.
+    when the system is underdetermined or rank deficient (core/dense_ls.py:
+    one factorization of [A y] and a bound on the condition number; CUDA gels
+    SILENTLY returns NaN/inf for rank-deficient inputs, pytorch#117122).
     """
     import torch
     A = np.asarray(A)                  # [FIX HOST-MEM] widened on the device
@@ -1444,7 +1497,7 @@ def _qr_solve_tensor(At, yt):
 
     def svd_fallback():
         # Reuse the uploaded inputs for rank-deficient/wide subsets.
-        U, S, Vh = torch.linalg.svd(At, full_matrices=False)
+        U, S, Vh = _dls()._svd(At)
         cutoff = max(m, n) * torch.finfo(torch.float64).eps * S.max()
         inv = torch.where(S > cutoff, S.reciprocal(), torch.zeros_like(S))
         return Vh.T @ (inv * (U.T @ yt))
@@ -1452,27 +1505,12 @@ def _qr_solve_tensor(At, yt):
     if m < n:
         return svd_fallback()          # underdetermined -> min-norm SVD
     try:
-        _R = torch.linalg.qr(At, mode="r")
-        # mode="r" returns only R, but the container differs across torch
-        # versions (named tuple with .R, or a plain (R,) tuple).
-        R = _R.R if hasattr(_R, "R") else (_R[-1] if isinstance(_R, tuple) else _R)
-        diag = R.diagonal().abs()
-        if diag.numel() == 0:
-            return svd_fallback()
-        dmax = float(diag.max().item())
-        if dmax == 0.0:
-            return svd_fallback()
-        tol = torch.finfo(torch.float64).eps * max(m, n) * dmax
-        if float(diag.min().item()) <= tol:
-            return svd_fallback()      # rank deficient -> SVD
-        coef = torch.linalg.lstsq(At, yt, driver="gels").solution
+        coef = _dls().qr_lstsq(At, yt, force=True)
     except (torch.cuda.OutOfMemoryError, MemoryError):
         raise
     except Exception:
-        return svd_fallback()
-    if not bool(torch.isfinite(coef).all()):
-        return svd_fallback()
-    return coef
+        coef = None
+    return svd_fallback() if coef is None else coef
 
 
 def ridge_solve(A, y, alpha):
@@ -1941,6 +1979,7 @@ class GpuLassoCV(object):
 
         G_full = At.T @ At
         b_full = At.T @ yt
+        self.alphas = _fit_ckpt().agree("LASSO grid", self.alphas)
 
         cv_tol = float(os.environ.get(
             "PHEASY_CV_TOL", str(max(float(self.tol), 1e-3))))
@@ -2046,9 +2085,30 @@ class GpuLassoCV(object):
                 o_k = float((_e * _e).mean().item())
             return m_k, r_k, o_k
 
+        _wkey = _fit_ckpt().digest(pw)
+
+        def recorded_pass(k, alphas_desc, need_ols):
+            nonlocal _cv_max_n_iter, _cv_hit_cap
+
+            def run():
+                nonlocal _cv_max_n_iter, _cv_hit_cap
+                before, _cv_max_n_iter, _cv_hit_cap = (_cv_max_n_iter, _cv_hit_cap), 0, False
+                out = fold_pass(k, alphas_desc, need_ols)
+                info = {"n_iter": _cv_max_n_iter, "converged": not _cv_hit_cap}
+                _cv_max_n_iter, _cv_hit_cap = before
+                return {"out": out, "x": fold_x[k], "chain": fold_state[k], "info": info}
+            done = _fit_ckpt().step("LASSO fold %d, dense on a card" % (k + 1),
+                                  {"alphas": alphas_desc, "ols": need_ols, "x0": fold_x[k], "chain": fold_state[k],
+                                   "weights": _wkey, "tol": cv_tol}, run, limit=cv_max_iter)
+            _cv_max_n_iter = max(_cv_max_n_iter, done["info"]["n_iter"])
+            _cv_hit_cap = _cv_hit_cap or not done["info"]["converged"]
+            fold_x[k] = None if done["x"] is None else torch.as_tensor(done["x"], device=At.device)
+            fold_state[k] = done["chain"]
+            return done["out"]
+
         _desc = self.alphas[::-1]
         for k in range(n_folds):
-            m_k, r_k, o_k = fold_pass(k, _desc, _ols_on)
+            m_k, r_k, o_k = recorded_pass(k, _desc, _ols_on)
             mse_path[:, k] = m_k[::-1]
             resolved[:, k] = r_k[::-1]
             if _ols_on:
@@ -2072,7 +2132,7 @@ class GpuLassoCV(object):
             new_mse = np.full((new.size, n_folds), np.nan)
             new_res = np.zeros((new.size, n_folds), dtype=bool)
             for k in range(n_folds):
-                m_k, r_k, _ = fold_pass(k, new[::-1], False)
+                m_k, r_k, _ = recorded_pass(k, new[::-1], False)
                 new_mse[:, k] = m_k[::-1]
                 new_res[:, k] = r_k[::-1]
             self.alphas = np.concatenate([new, self.alphas])
@@ -2117,19 +2177,27 @@ class GpuLassoCV(object):
                 S_f, s_f, lip_f, pw_f = G_full, b_full, _power_lipschitz(G_full), pw
             # full-data descending warm-start path down to alpha* only (the
             # path below alpha* is never used)
-            x_full = None
-            for a_i in range(n_alphas - 1, best_i, -1):
-                x_full, nit = _fista_gram(S_f, s_f, float(self.alphas[a_i]), x0=x_full,
-                                          max_iter=cv_max_iter, tol=cv_tol,
-                                          lipschitz=lip_f, penalty_weights=pw_f,
-                                          n_samples=n_samples, _info={},
-                                          alpha_tol_ratio=_ratio, quiet=True)
-                _cv_max_n_iter = max(_cv_max_n_iter, nit)
-            z_t, nfin = _fista_gram(S_f, s_f, self.alpha_, x0=x_full,
-                                    max_iter=self.max_iter, tol=float(self.tol),
-                                    lipschitz=lip_f, penalty_weights=pw_f,
-                                    n_samples=n_samples, _info=final_info,
-                                    alpha_tol_ratio=_ratio)
+            def path_and_refit():
+                x_full, info, largest = None, {}, 0
+                for a_i in range(n_alphas - 1, best_i, -1):
+                    x_full, nit = _fista_gram(S_f, s_f, float(self.alphas[a_i]), x0=x_full,
+                                              max_iter=cv_max_iter, tol=cv_tol,
+                                              lipschitz=lip_f, penalty_weights=pw_f,
+                                              n_samples=n_samples, _info={},
+                                              alpha_tol_ratio=_ratio, quiet=True)
+                    largest = max(largest, nit)
+                z, nit = _fista_gram(S_f, s_f, self.alpha_, x0=x_full,
+                                     max_iter=self.max_iter, tol=float(self.tol),
+                                     lipschitz=lip_f, penalty_weights=pw_f,
+                                     n_samples=n_samples, _info=info,
+                                     alpha_tol_ratio=_ratio)
+                return {"x": z, "info": info, "n_iter": nit, "path_n_iter": largest}
+            done = _fit_ckpt().step("LASSO path and refit, dense on a card",
+                                  {"alphas": self.alphas[best_i:], "weights": _wkey, "path": [cv_max_iter, cv_tol]},
+                                  path_and_refit, limit=self.max_iter)
+            z_t, nfin = torch.as_tensor(done["x"], device=At.device), done["n_iter"]
+            final_info.update(done["info"])
+            _cv_max_n_iter = max(_cv_max_n_iter, done["path_n_iter"])
             if red_full is not None:
                 coef_t = red_full.to_full(z_t)
                 # certificate of the reduced problem: relative to the penalized
@@ -2161,8 +2229,8 @@ class GpuLassoCV(object):
 class GpuRidgeCV(object):
     """Ridge CV over an alpha grid via grouped K-fold CV (closed form, GPU).
 
-    [FIX P46/P47] grouped CV -- one torch SVD per fold -- instead of the old
-    leave-one-out GCV. LOO leaks the other 3N-1 rows of the same configuration
+    [FIX P46/P47] grouped CV -- one eigendecomposition per fold, refined
+    (core/dense_ls.py), SVD as fallback -- instead of the old leave-one-out GCV. LOO leaks the other 3N-1 rows of the same configuration
     into training and biases alpha* toward 0. The Optimizer pre-scales A and y
     by sqrt(weights) for weighted ridge, so fit() takes no sample_weight.
     """
@@ -2223,17 +2291,14 @@ class GpuRidgeCV(object):
 
         def _fold_cpu(k):
             tr, va = splits[k]
-            U, S, Vh = np.linalg.svd(np.asarray(A64[tr], dtype=np.float64),
-                                     full_matrices=False)
-            Uty = U.T @ y64[tr]
-            AvV = np.asarray(A64[va], dtype=np.float64) @ Vh.T
-            col = np.empty(len(alphas), dtype=np.float64)
-            for j, a in enumerate(alphas):
-                pred = AvV @ ((S / (S * S + float(a))) * Uty)
-                col[j] = float(((pred - y64[va]) ** 2).mean())
-            return col
+            return _dls().ridge_cv_errors(np.asarray(A64[tr], dtype=np.float64), y64[tr],
+                                        np.asarray(A64[va], dtype=np.float64), y64[va], alphas)
 
         def _fold(k, dev):
+            return _fit_ckpt().step("RIDGE fold %d, dense on a card" % (k + 1), {"alphas": alphas},
+                                  lambda: {"mse": _fold_errors(k, dev)})["mse"]
+
+        def _fold_errors(k, dev):
             tr, va = splits[k]
             # [M1] torch's CURRENT device is thread-local and inherits cuda:0;
             # cuSOLVER handles/workspace follow the current device, so pin the
@@ -2248,16 +2313,7 @@ class GpuRidgeCV(object):
                     yt = torch.as_tensor(y64[tr], device=d)
                     Avat = torch.as_tensor(A64[va], device=d).to(torch.float64)
                     yvat = torch.as_tensor(y64[va], device=d)
-                    U, S, Vh = torch.linalg.svd(At, full_matrices=False)
-                    del At
-                    Uty = U.T @ yt
-                    del U
-                    AvV = Avat @ Vh.T         # A_va @ V  (Vh = V^H; real -> V^T)
-                    col = np.empty(len(alphas), dtype=np.float64)
-                    for j, a in enumerate(alphas):
-                        pred = AvV @ ((S / (S * S + float(a))) * Uty)
-                        col[j] = float(((pred - yvat) ** 2).mean().item())
-                    return col
+                    return _dls().ridge_cv_errors(At, yt, Avat, yvat, alphas)
             except torch.cuda.OutOfMemoryError as exc:
                 torch.cuda.empty_cache()
                 if gpu_mode_required() or os.environ.get("PHEASY_GPU_FALLBACK", "0").lower() not in ("1", "true", "yes", "on"):
@@ -2305,16 +2361,15 @@ class GpuRidgeCV(object):
                   % float(alphas[0]), flush=True)
         self.alpha_ = float(alphas[best_i])
         # final refit at the selected alpha (closed form, full data, device())
-        At = _to_torch(A64, torch.float64)
-        yt = _to_torch(y64, torch.float64).reshape(-1)
-        U, S, Vh = torch.linalg.svd(At, full_matrices=False)
-        Uty = U.T @ yt
-        self.coef_ = _to_numpy(Vh.T @ ((S / (S * S + self.alpha_)) * Uty),
-                               np.float64)
+        coef, how = _fit_ckpt().step(
+            "RIDGE refit, dense on a card", {"alpha": self.alpha_},
+            lambda: _dls().ridge_fit(_to_torch(A64, torch.float64),
+                                     _to_torch(y64, torch.float64).reshape(-1), self.alpha_))
+        self.coef_ = _to_numpy(coef, np.float64) if isinstance(coef, torch.Tensor) else coef
         self.intercept_ = 0.0
         self.mse_path_ = mse_path
         self.regularized_solver_info_ = {
-            "solver": "GPU Ridge SVD", "backend": "gpu_dense",
+            "solver": "GPU Ridge " + how, "backend": "gpu_dense",
             "device": str(device()), "dtype": "float64",
             "stage": "regularized_refit_before_metrics"
         }
@@ -2946,6 +3001,12 @@ class GpuTwoLevelOperator:
     row masks so folds do not duplicate the factors.  Only setup uploads and
     public result downloads cross the host boundary.
     """
+    def __new__(cls, A=None, *_args, **_kw):
+        # [MATRIX-FREE] factors that are evaluated, not stored: same interface
+        if cls is GpuTwoLevelOperator and _matrix_free(A):
+            from .matrix_free import GpuDisplacementOperator as cls
+        return object.__new__(cls)
+
     def __init__(self, A, device_id=None, extra_workspace_bytes=0, host_factors=None,
                  device_ids=None):
         import scipy.sparse as sp
@@ -3509,11 +3570,12 @@ def solve_resident_subset(base, target, columns, rows=None, column_scale=None,
         raise ValueError("subset target must match full operator row count")
     if view.rows is not None:
         y = y.index_select(0, view.rows)
+    saving = _saving(_fit_ckpt().claim())
     if ridge_alpha > 0:
         coef, info = _iterative_ridge_tensor(view, y, ridge_alpha, atol, btol, maxiter,
-                                             penalty_scale=view.column_scale)
+                                             penalty_scale=view.column_scale, **saving)
     else:
-        coef, info = _iterative_lstsq_tensor(view, y, atol, btol, maxiter)
+        coef, info = _iterative_lstsq_tensor(view, y, atol, btol, maxiter, **saving)
     info = dict(info, n_samples=view.shape[0], n_features=view.shape[1],
                 fit_scope="full" if rows is None else "fold", ridge_alpha=float(ridge_alpha))
     _floor_reasons = ("precision_floor", "stall_above_floor")
@@ -3532,13 +3594,37 @@ def solve_resident_subset(base, target, columns, rows=None, column_scale=None,
     return coef / view.column_scale, info
 
 
-def iterative_ridge(A, y, alpha, atol=1e-8, btol=1e-8, maxiter=5000, rows=None, x0=None):
+def iterative_ridge(A, y, alpha, atol=1e-8, btol=1e-8, maxiter=5000, rows=None, x0=None,
+                    checkpoint=None):
     """Solve ridge on a CUDA-resident operator, returning NumPy coefficients."""
-    x, info = _iterative_ridge_tensor(A, y, alpha, atol, btol, maxiter, rows, x0=x0)
+    x, info = _iterative_ridge_tensor(A, y, alpha, atol, btol, maxiter, rows, x0=x0, **_saving(checkpoint))
     return x.detach().cpu().numpy(), info
 
 
-def _iterative_ridge_tensor(A, y, alpha, atol=1e-8, btol=1e-8, maxiter=5000, rows=None, penalty_scale=None, x0=None):
+def _fit_ckpt():
+    """core/fit_checkpoint.py, imported on first use: this file is also loaded on its own."""
+    from . import fit_checkpoint
+    return fit_checkpoint
+
+
+def _saving(checkpoint):
+    """The checkpoint argument, only when there is one."""
+    return {} if checkpoint is None else {"checkpoint": checkpoint}
+
+
+def _recorded_solve(name, key, limit, like, solve, keep_last=True):
+    """(x, info) of solve(), a step of the running fit (core/fit_checkpoint.py); x like `like`."""
+    import torch
+
+    def run():
+        x, info = solve()
+        return {"x": x, "info": info}
+    done = _fit_ckpt().step(name + ", resident", key, run, limit=limit, keep_last=keep_last)
+    return torch.as_tensor(done["x"], dtype=like.dtype, device=like.device), done["info"]
+
+
+def _iterative_ridge_tensor(A, y, alpha, atol=1e-8, btol=1e-8, maxiter=5000, rows=None, penalty_scale=None, x0=None,
+                            checkpoint=None):
     """Augmented CGLS with CUDA coefficient output."""
     torch = A.torch
     dev = A.device
@@ -3586,7 +3672,7 @@ def _iterative_ridge_tensor(A, y, alpha, atol=1e-8, btol=1e-8, maxiter=5000, row
             return A.rmatvec(z[:A.shape[0]] * mask) + sa * z[A.shape[0]:]
     return _iterative_lstsq_tensor(Augmented(),
                                    torch.cat((y * mask, y.new_zeros(A.shape[1]))),
-                                   atol, btol, maxiter, x0)
+                                   atol, btol, maxiter, x0, **_saving(checkpoint))
 
 
 def _operator_norm_estimate(A, iters=10):
@@ -3607,9 +3693,13 @@ def _operator_norm_estimate(A, iters=10):
     return float(t.linalg.vector_norm(A.matvec(v)).item())
 
 
-def iterative_lstsq(A, y, atol=1e-8, btol=1e-8, maxiter=5000):
-    """Solve min_x ||A x-y|| with GPU-resident CGLS, returning NumPy coefficients."""
-    x, info = _iterative_lstsq_tensor(A, y, atol, btol, maxiter)
+def iterative_lstsq(A, y, atol=1e-8, btol=1e-8, maxiter=5000, checkpoint=None):
+    """Solve min_x ||A x-y|| with GPU-resident CGLS, returning NumPy coefficients.
+
+    checkpoint: an opened core.ols_checkpoint.Checkpoint; the solve continues from its
+    state and saves its own.
+    """
+    x, info = _iterative_lstsq_tensor(A, y, atol, btol, maxiter, **_saving(checkpoint))
     return x.detach().cpu().numpy(), info
 
 
@@ -3687,7 +3777,8 @@ def _cgls_relative_floor(torch, dtype, norma, alpha=None):
     return min(eps * cond, _cgls_floor_cap(torch, dtype))
 
 
-def _iterative_lstsq_tensor(A, y, atol=1e-8, btol=1e-8, maxiter=5000, x0=None):
+def _iterative_lstsq_tensor(A, y, atol=1e-8, btol=1e-8, maxiter=5000, x0=None,
+                            checkpoint=None):
     """CGLS core returning CUDA coefficients and the same convergence diagnostics.
 
     Two things separate this from a textbook CGLS, and both are forced by the
@@ -3730,6 +3821,10 @@ def _iterative_lstsq_tensor(A, y, atol=1e-8, btol=1e-8, maxiter=5000, x0=None):
     if (not np.isfinite(atol) or not np.isfinite(btol) or atol < 0 or btol < 0
             or not np.isfinite(maxiter) or maxiter <= 0 or int(maxiter) != maxiter):
         raise ValueError("atol/btol must be finite nonnegative and maxiter a finite positive integer")
+    # [CHECKPOINT] an interrupted OLS solve: the recurrence is continued, not restarted
+    saved = checkpoint.resume("CGLS") if checkpoint is not None else None
+    if checkpoint is not None and x0 is None:
+        x0 = checkpoint.coefficients("CGLS")
     warm = None
     if x0 is not None:
         # A warm start is an optimization, never a contract: the alpha path hands
@@ -3746,17 +3841,25 @@ def _iterative_lstsq_tensor(A, y, atol=1e-8, btol=1e-8, maxiter=5000, x0=None):
                           "finite values, got %d"
                           % (A.shape[1], candidate.numel()),
                           RuntimeWarning, stacklevel=2)
-    x = warm.clone() if warm is not None else torch.zeros(A.shape[1], dtype=y.dtype, device=device)
-    # Every recurrence below is rebuilt from this residual, so a warm x must
-    # produce it exactly as the loop would on its own.
-    r = (y - A.matvec(x)) if warm is not None else y.clone()
-    s = A.rmatvec(r)
-    p = s.clone()
-    gamma = torch.dot(s, s)
     rhs_norm = torch.linalg.vector_norm(y).clamp_min(torch.finfo(y.dtype).tiny)
-    normal_norm = torch.linalg.vector_norm(s)
-    residual_norm = torch.linalg.vector_norm(r)
-    norma = A.norm_estimate() if hasattr(A, "norm_estimate") else _operator_norm_estimate(A)
+    if saved is None:
+        x = warm.clone() if warm is not None else torch.zeros(A.shape[1], dtype=y.dtype, device=device)
+        # Every recurrence below is rebuilt from this residual, so a warm x must
+        # produce it exactly as the loop would on its own.
+        r = (y - A.matvec(x)) if warm is not None else y.clone()
+        s = A.rmatvec(r)
+        p = s.clone()
+        gamma = torch.dot(s, s)
+        normal_norm = torch.linalg.vector_norm(s)
+        residual_norm = torch.linalg.vector_norm(r)
+        norma = A.norm_estimate() if hasattr(A, "norm_estimate") else _operator_norm_estimate(A)
+    else:
+        def _saved(name):
+            value = saved[name]
+            return None if value is None else torch.as_tensor(value, dtype=y.dtype, device=device)
+        x, r, p = _saved("x"), _saved("r"), _saved("p")
+        gamma, normal_norm, residual_norm = map(_saved, ("gamma", "normal_norm", "residual_norm"))
+        norma = saved["norma"]
     tol_floor = _cgls_relative_floor(torch, y.dtype, norma,
                                      getattr(A, "penalty_alpha", None))
     atol_eff = max(float(atol), tol_floor)
@@ -3789,8 +3892,9 @@ def _iterative_lstsq_tensor(A, y, atol=1e-8, btol=1e-8, maxiter=5000, x0=None):
         return bool((finite & bool(np.isfinite(norma)) & (residual_norm <= rhs_norm)
                     & ((normal_norm <= atol_eff * norma * residual_norm)
                        | (residual_norm <= btol_eff * rhs_norm + atol_eff * norma * normx))).item())
-    converged = meets_tolerance()
-    n_iter = 0
+    # a saved verdict was reached with the tolerances of that run
+    converged = meets_tolerance() and not (saved is not None and saved["honest_only"])
+    n_iter = start = 0 if saved is None else saved["itn"]
     stop_reason = "iteration_limit"
     honest_only = False        # the recurrence test has been caught lying
     next_verify = 0
@@ -3821,6 +3925,28 @@ def _iterative_lstsq_tensor(A, y, atol=1e-8, btol=1e-8, maxiter=5000, x0=None):
     probe_count = 0
     stall_floor = None         # best criterion an honest probe reached
     stall_iteration = None
+    if saved is not None:
+        honest_only, next_verify = saved["honest_only"], saved["next_verify"]
+        best_true, stalls = _saved("best_true"), saved["stalls"]
+        if saved["best_criterion"] is not None:
+            best_iterate = (saved["best_criterion"], _saved("best_x"), _saved("best_r"), _saved("best_n"))
+        probe_count, stall_floor = saved["probe_count"], saved["stall_floor"]
+        stall_iteration = saved["stall_iteration"]
+        if probe_count:
+            next_probe = saved["next_probe"]
+
+    def _state():
+        """Everything the top of an iteration needs (see core/ols_checkpoint.py)."""
+        number = lambda v: None if v is None else float(v)
+        best = best_iterate if best_iterate is not None else (None,) * 4
+        scalars = dict(
+            gamma=number(gamma), normal_norm=number(normal_norm), residual_norm=number(residual_norm),
+            norma=float(norma), honest_only=honest_only, next_verify=next_verify,
+            best_true=number(best_true), stalls=stalls, best_criterion=number(best[0]),
+            best_r=number(best[2]), best_n=number(best[3]), next_probe=next_probe,
+            probe_count=probe_count, stall_floor=number(stall_floor), stall_iteration=stall_iteration)
+        vectors = dict(x=x, r=r, p=p, **({} if best[1] is None else {"best_x": best[1]}))
+        return "CGLS", n_iter, scalars, {k: v.detach().cpu().numpy() for k, v in vectors.items()}
 
     def _record_honest(r_norm, n_norm):
         """Update the best-criterion bookkeeping from one honest measurement.
@@ -3844,7 +3970,20 @@ def _iterative_lstsq_tensor(A, y, atol=1e-8, btol=1e-8, maxiter=5000, x0=None):
         else:
             stalls += 1
         return rel, improved
-    for it in range(int(maxiter)):
+    # One line after a minute, then every PHEASY_PROGRESS_SECS (as the CPU LSMR
+    # prints, see _MatvecProgress); the many short solves of a CV stay silent.
+    report_every = float(os.environ.get("PHEASY_PROGRESS_SECS", "600"))
+    t_start = time.time()
+    next_report = t_start + min(60.0, report_every) if report_every > 0 else float("inf")
+    verified = False           # x has passed the test on y - A x
+    for it in range(start, int(maxiter)):
+        if n_iter > start and time.time() >= next_report:
+            next_report = time.time() + report_every
+            _spent = time.time() - t_start
+            print("[GPU CGLS] iteration %d (limit %d), %.3f s/iteration, %.1f min elapsed"
+                  % (n_iter, int(maxiter), _spent / (n_iter - start), _spent / 60), flush=True)
+        if checkpoint is not None and n_iter > start and checkpoint.due():
+            checkpoint.save(*_state())
         if not honest_only and not converged and it >= next_probe:
             # Periodic honest probe: the cheap recurrence test has not fired, so
             # nothing else in this loop measures the TRUE residual.  This is what
@@ -3881,7 +4020,7 @@ def _iterative_lstsq_tensor(A, y, atol=1e-8, btol=1e-8, maxiter=5000, x0=None):
             residual_norm = torch.linalg.vector_norm(true_r)
             normal_norm = torch.linalg.vector_norm(A.rmatvec(true_r))
             if meets_tolerance():
-                converged = True
+                converged = verified = True
                 stop_reason = "converged_on_true_residual" if honest_only else "converged"
                 break
             if best_true is not None and bool((residual_norm > 10.0 * rhs_norm).item()):
@@ -3962,12 +4101,24 @@ def _iterative_lstsq_tensor(A, y, atol=1e-8, btol=1e-8, maxiter=5000, x0=None):
         p = s_new + (gamma_new / gamma) * p
         s = s_new
         gamma = gamma_new
+    if checkpoint is not None and stop_reason in ("converged", "converged_on_true_residual",
+                                                  "iteration_limit"):
+        # the other endings keep the last regular save: x and r no longer belong together
+        checkpoint.save_last(*_state())
     # Certify the delivered coefficients, not only the recursively updated residual.
+    # A verified x is not measured again: products on a card repeat only to rounding, and
+    # near the precision floor the second value, a few per cent off, refused correct solves.
     recurrence_converged = bool(converged)
-    true_r = y - A.matvec(x)
-    residual_norm = torch.linalg.vector_norm(true_r)
-    normal_norm = torch.linalg.vector_norm(A.rmatvec(true_r))
-    certified = meets_tolerance()
+    if not verified:
+        true_r = y - A.matvec(x)
+        residual_norm = torch.linalg.vector_norm(true_r)
+        normal_norm = torch.linalg.vector_norm(A.rmatvec(true_r))
+        again = float((normal_norm / (norma * residual_norm)).item())
+        if recurrence_converged and stop_reason == "precision_floor" and again <= floor_cap:
+            # the best x, measured twice: the floor is the larger value, under the same cap
+            measured_floor = max(measured_floor, again)
+            atol_eff = max(atol_eff, min(measured_floor * (1.0 + _CGLS_FLOOR_MARGIN), floor_cap))
+    certified = verified or meets_tolerance()
     _denom_end = float((norma * residual_norm).item())
     _rel_end = ((float(normal_norm.item()) / _denom_end) if _denom_end > 0
                 else float("inf"))
@@ -4219,7 +4370,27 @@ def _fista_twolevel(A, y, alpha, x0, max_iter, tol, lipschitz, rows=None, penalt
     best_x = None
     stalls = 0
     measured_floor = None
-    for it in range(int(max_iter)):
+    state = _fit_ckpt().claim()
+    first = 0
+
+    def running():
+        arrays = dict(x=x, z=z, momentum=momentum, L=L)
+        if best_x is not None:
+            arrays["best_x"] = best_x
+        return ("FISTA resident", n_iter, dict(prev_f=prev_f, n_inflate=n_inflate, best_kkt=best_kkt, stalls=stalls),
+                {k: _to_numpy(v) for k, v in arrays.items()})
+
+    saved = None if state is None else state.resume("FISTA resident")
+    if saved is not None:
+        first = n_iter = saved["itn"]
+        x, z, momentum, L = (torch.as_tensor(saved[k], dtype=y.dtype, device=y.device)
+                             for k in ("x", "z", "momentum", "L"))
+        prev_f, n_inflate, best_kkt, stalls = (saved[k] for k in ("prev_f", "n_inflate", "best_kkt", "stalls"))
+        if "best_x" in saved:
+            best_x = torch.as_tensor(saved["best_x"], dtype=y.dtype, device=y.device)
+    for it in range(first, int(max_iter)):
+        if state is not None and it > first and state.due():
+            state.save(*running())
         n_iter = it + 1
         residual = (A.matvec(z) - y) * mask
         grad = A.rmatvec(residual)
@@ -4334,12 +4505,15 @@ def _fista_twolevel(A, y, alpha, x0, max_iter, tol, lipschitz, rows=None, penalt
                 x = best_x
                 stop_reason = "stall_above_floor"
                 break
-    certificate = kkt(x)
-    value = float(certificate.item())
+    if state is not None and stop_reason == "iteration_limit":
+        state.save_last(*running())
+    # x has just passed: the value it passed with, not a second one that differs by rounding
+    value = cert if converged else float(kkt(x).item())
     if stop_reason == "converged_measured_floor":
-        # Certify against the measured floor (the re-derived certificate is the
-        # same deterministic quantity, with _FISTA_FLOOR_MARGIN headroom for the
-        # +-2 % kernel-accumulation spread the CGLS valve documents).
+        # Certify against the measured floor.  The certificate of best_x is derived a
+        # second time and differs by rounding; the larger value is the floor.
+        if value <= _floor_max:
+            measured_floor, tol_eff = max(measured_floor, value), max(tol_eff, value)
         converged = bool(np.isfinite(value) and value <= tol_eff)
         if not converged:
             stop_reason = "stall_above_floor"
@@ -4388,8 +4562,23 @@ def _masked_cgls(A, y, rows=None, x0=None, tol=1e-6, maxiter=2000, refresh=50):
     kkt = float(s.abs().max().item()) / scale
     best_kkt, best_x = kkt, x.clone()
     n_iter = 0
+    state = _fit_ckpt().claim()
+
+    def running():
+        return ("masked CGLS", n_iter, dict(kkt=kkt, best_kkt=best_kkt),
+                {k: _to_numpy(v) for k, v in dict(x=x, r=r, p=p, gamma=gamma, best_x=best_x).items()})
+
+    first = 0
+    saved = None if state is None else state.resume("masked CGLS")
+    if saved is not None:
+        first = n_iter = saved["itn"]
+        kkt, best_kkt = saved["kkt"], saved["best_kkt"]
+        x, r, p, gamma, best_x = (torch.as_tensor(saved[k], dtype=y.dtype, device=y.device)
+                                  for k in ("x", "r", "p", "gamma", "best_x"))
     stop = "converged" if kkt <= tol else "iteration_limit"
     while kkt > tol and n_iter < int(maxiter):
+        if state is not None and n_iter > first and state.due():
+            state.save(*running())
         q = A.matvec(p) * mask
         denom = torch.dot(q, q)
         if not bool(torch.isfinite(denom).item()) or float(denom.item()) <= 0.0:
@@ -4416,6 +4605,8 @@ def _masked_cgls(A, y, rows=None, x0=None, tol=1e-6, maxiter=2000, refresh=50):
             break
         p = s.clone() if honest else s + (gamma_new / gamma) * p
         gamma = gamma_new
+    if state is not None and stop == "iteration_limit":
+        state.save_last(*running())
     # certify the delivered vector on the recomputed residual
     r = ym - A.matvec(x) * mask
     kkt = float(A.rmatvec(r).abs().max().item()) / scale
@@ -4520,7 +4711,7 @@ class GpuTwoLevelLassoCV(GpuLassoCV):
     PHEASY_LASSO_TIE_RTOL affects flat-tail diagnostics only.
     """
     def __init__(self, *args, standardize=False, adaptive=False, gamma=1.0,
-                 init_alpha=1e-3, eps=1e-8, nalpha=None, decades=4.0,
+                 init_alpha=0.0, eps=1e-8, nalpha=None, decades=4.0,
                  alpha_auto=True, unpenalized=None, ols_reference=False, **kwargs):
         # [FIX CV-RES] exact alpha -> 0 end of the CV path; Optimizer turns it on
         # for AUTO grids (ols_limit), direct callers opt in.
@@ -4648,7 +4839,8 @@ class GpuTwoLevelLassoCV(GpuLassoCV):
             print("[gpu_resident] internal Jacobi scaling (unstandardized model kept "
                   "through the L1 weights)", flush=True)
         print("[gpu_resident] Lipschitz estimate started", flush=True)
-        L = op.lipschitz()
+        L = torch.as_tensor(_fit_ckpt().step("Lipschitz constant, resident", {}, lambda: {"L": op.lipschitz()})["L"],
+                            dtype=op._value_dtype, device=op.device)
         print("[gpu_resident] Lipschitz estimate ready elapsed=%.2fs" % (time.monotonic() - started), flush=True)
         # [HARM_DENSE] unpenalized block.  Three things change, all derived from
         # ONE resident OLS of y on the free columns (x_top):
@@ -4674,8 +4866,9 @@ class GpuTwoLevelLassoCV(GpuLassoCV):
             pen_mask_t = (~free_t).to(op._value_dtype)
             if jac is not None:
                 pen_mask_t = pen_mask_t / jac      # unit x-space weight -> z-space
-            _xf, _finfo = solve_resident_subset(op, yt, free_idx_np,
-                                                raise_on_nonconvergence=False)
+            _xf, _finfo = _recorded_solve(
+                "unpenalized block", {}, 5000, yt,
+                lambda: solve_resident_subset(op, yt, free_idx_np, raise_on_nonconvergence=False))
             x_top = torch.zeros(A.shape[1], dtype=op._value_dtype, device=op.device)
             x_top[torch.as_tensor(free_idx_np, dtype=torch.long, device=op.device)] = \
                 _xf.to(op._value_dtype)
@@ -4706,8 +4899,14 @@ class GpuTwoLevelLassoCV(GpuLassoCV):
             # error concentrates.  1e-5 is the coarsest setting inside a 1% weight
             # budget on that operator.
             pilot_tol = float(os.environ.get("PHEASY_ALASSO_PILOT_TOL", "1e-5"))
-            pilot, pilot_info = iterative_lstsq(
-                op, yt, atol=pilot_tol, btol=pilot_tol, maxiter=self.max_iter)
+            pilot, pilot_info = _recorded_solve(
+                "ALASSO pilot", {"tol": pilot_tol, **({"alpha": self.init_alpha} if self.init_alpha > 0 else {})},
+                self.max_iter, yt,
+                lambda: (iterative_ridge(op, yt, self.init_alpha, atol=pilot_tol, btol=pilot_tol,
+                                         maxiter=self.max_iter, **_saving(_fit_ckpt().claim()))
+                         if self.init_alpha > 0 else
+                         iterative_lstsq(op, yt, atol=pilot_tol, btol=pilot_tol, maxiter=self.max_iter,
+                                         **_saving(_fit_ckpt().claim()))))
             # Keep the pilot certificate: if it did not converge the weights are
             # still usable, but nothing else in the fit would say so.
             self.pilot_info_ = dict(pilot_info) if isinstance(pilot_info, dict) else pilot_info
@@ -4769,6 +4968,8 @@ class GpuTwoLevelLassoCV(GpuLassoCV):
             # [FIX RES-JACOBI] plain LASSO in z = s*x: weight 1/s keeps the
             # unstandardized penalty alpha*|x_j| exactly
             penalty_weights = 1.0 / jac
+        self.alphas = _fit_ckpt().agree("LASSO grid", self.alphas)
+        _wkey = _fit_ckpt().digest(penalty_weights)
         cv_tol = float(os.environ.get("PHEASY_CV_TOL", str(max(self.tol, 1e-3))))
         # CV only needs the MSE *ranking* across alphas, not a tight solution per
         # alpha. The mid-grid alphas (the sparse->dense transition) converge
@@ -4828,8 +5029,10 @@ class GpuTwoLevelLassoCV(GpuLassoCV):
                     x = None if st["x"] is None else st["x"].to(worker.device)
                     if not st["started"] and free_idx_np is not None:
                         # [HARM_DENSE] top-of-grid solution on THIS fold's rows
-                        _xk, _ = solve_resident_subset(worker, target, free_idx_np, rows=tr,
-                                                       raise_on_nonconvergence=False)
+                        _xk, _ = _recorded_solve(
+                            "unpenalized block, fold %d" % (k + 1), {}, 5000, target,
+                            lambda: solve_resident_subset(worker, target, free_idx_np, rows=tr,
+                                                          raise_on_nonconvergence=False))
                         x = torch.zeros(A.shape[1], dtype=target.dtype, device=worker.device)
                         x[torch.as_tensor(free_idx_np, dtype=torch.long,
                                           device=worker.device)] = _xk.to(target.dtype)
@@ -4845,11 +5048,14 @@ class GpuTwoLevelLassoCV(GpuLassoCV):
                             continue
                         # CV folds are a capped, ranking-only approximation by design:
                         # hitting the cap is information (see _cv_hit_cap), not waste.
-                        x, info = _fista_twolevel(worker, target, alpha, x,
-                                                 cv_cap, cv_tol, estimate, trt,
-                                                 penalty_weights=pw_dev, n_samples=int(trt.numel()),
-                                                 auto_floor=False, alpha_tol_ratio=_ratio,
-                                                 quiet=True)
+                        x, info = _recorded_solve(
+                            "LASSO fold %d" % (k + 1),
+                            {"alpha": alpha, "x0": x, "weights": _wkey, "tol": cv_tol}, cv_cap, target,
+                            lambda: _fista_twolevel(worker, target, alpha, x,
+                                                    cv_cap, cv_tol, estimate, trt,
+                                                    penalty_weights=pw_dev, n_samples=int(trt.numel()),
+                                                    auto_floor=False, alpha_tol_ratio=_ratio,
+                                                    quiet=True), keep_last=False)
                         err = worker.matvec(x)[vat] - target[vat]
                         values[j] = float(err.square().mean().item())
                         res_i = bool(info.get("resolved", True)) if _aware else True
@@ -4879,8 +5085,9 @@ class GpuTwoLevelLassoCV(GpuLassoCV):
                         _pm = st["pen_rel_min"]
                         _need = cv_tol if _pm is None else min(cv_tol, _pm)
                         _tol_o = max(_rho * _need, _prec_floor)
-                        x_o, ols_info = _masked_cgls(worker, target, trt, x0=x, tol=_tol_o,
-                                                     maxiter=ols_cap)
+                        x_o, ols_info = _recorded_solve(
+                            "OLS limit, fold %d" % (k + 1), {"x0": x, "tol": _tol_o}, ols_cap, target,
+                            lambda: _masked_cgls(worker, target, trt, x0=x, tol=_tol_o, maxiter=ols_cap))
                         ols_ok = bool(np.isfinite(ols_info["kkt_relative"])
                                       and ols_info["kkt_relative"] <= max(_need, _prec_floor))
                         ols_info["resolved"] = ols_ok
@@ -4970,13 +5177,16 @@ class GpuTwoLevelLassoCV(GpuLassoCV):
             # The exact least-squares fit IS the selected model (alpha* = 0).
             _ols_tol = float(os.environ.get("PHEASY_OLS_ATOL", "1e-8"))
             if torch.device(op.device).type == "cuda":
-                x, info = _iterative_lstsq_tensor(op, yt, _ols_tol, _ols_tol,
-                                                  max(int(self.max_iter), 5000))
+                x, info = _recorded_solve(
+                    "OLS limit, all data", {"tol": _ols_tol}, max(int(self.max_iter), 5000), yt,
+                    lambda: _iterative_lstsq_tensor(op, yt, _ols_tol, _ols_tol, max(int(self.max_iter), 5000),
+                                                    **_saving(_fit_ckpt().claim())))
                 info = dict(info)
             else:
-                x, info = _masked_cgls(op, yt, None, x0=None,
-                                       tol=max(float(self.tol), _prec_floor),
-                                       maxiter=max(int(self.max_iter), 5000))
+                _tol_o = max(float(self.tol), _prec_floor)
+                x, info = _recorded_solve(
+                    "OLS limit, all data", {"tol": _tol_o}, max(int(self.max_iter), 5000), yt,
+                    lambda: _masked_cgls(op, yt, None, x0=None, tol=_tol_o, maxiter=max(int(self.max_iter), 5000)))
             info.setdefault("n_iter", info.get("itn", 0))
             print("[gpu_resident] final: OLS limit (alpha* = 0) n_iter=%d converged=%s "
                   "elapsed=%.2fs" % (info["n_iter"], info.get("converged"),
@@ -4989,16 +5199,20 @@ class GpuTwoLevelLassoCV(GpuLassoCV):
             for i in range(len(self.alphas) - 1, best_i - 1, -1):
                 # The alpha-path walk is warm-started and capped on purpose (each
                 # alpha only needs to be roughly right to rank the grid).
-                x, path_info = _fista_twolevel(op, yt, float(self.alphas[i]), x, cv_cap, cv_tol, L,
-                                             penalty_weights=penalty_weights, n_samples=A.shape[0],
-                                             auto_floor=False, alpha_tol_ratio=_ratio,
-                                             quiet=True)
+                x, path_info = _recorded_solve(
+                    "LASSO path", {"alpha": self.alphas[i], "x0": x, "weights": _wkey, "tol": cv_tol}, cv_cap, yt,
+                    lambda: _fista_twolevel(op, yt, float(self.alphas[i]), x, cv_cap, cv_tol, L,
+                                            penalty_weights=penalty_weights, n_samples=A.shape[0],
+                                            auto_floor=False, alpha_tol_ratio=_ratio,
+                                            quiet=True), keep_last=False)
                 print("[gpu_resident] full-path alpha=%.6e n_iter=%d kkt=%.3e converged=%s elapsed=%.2fs" %
                       (self.alphas[i], path_info["n_iter"], path_info["kkt_relative"],
                        path_info["converged"], time.monotonic() - started), flush=True)
-            x, info = _fista_twolevel(op, yt, self.alpha_, x, self.max_iter, self.tol, L,
-                                      penalty_weights=penalty_weights, n_samples=A.shape[0],
-                                      alpha_tol_ratio=_ratio)
+            x, info = _recorded_solve(
+                "LASSO refit", {"alpha": self.alpha_, "x0": x, "weights": _wkey}, self.max_iter, yt,
+                lambda: _fista_twolevel(op, yt, self.alpha_, x, self.max_iter, self.tol, L,
+                                        penalty_weights=penalty_weights, n_samples=A.shape[0],
+                                        alpha_tol_ratio=_ratio))
             print("[gpu_resident] final alpha=%.6e n_iter=%d kkt=%.3e converged=%s elapsed=%.2fs" %
                   (self.alpha_, info["n_iter"], info["kkt_relative"], info["converged"],
                    time.monotonic() - started), flush=True)

@@ -5,7 +5,7 @@ The reduced IFC vector is [HARM | ANHARM3 ...].  With an unpenalized (free)
 harmonic block every sparse method must
 
   * never zero, shrink or eliminate a free coefficient (LASSO, ALASSO, ARDR,
-    RVM, RFE, RFE-OLS-TSQR, and the debias / zero-tolerance post-processing);
+    RFE, RFE-OLS-TSQR, and the debias / zero-tolerance post-processing);
   * anchor the alpha grid at the PENALIZED block's KKT threshold on the
     residual of the free-block OLS (not at max|A^T y| over every column);
   * for LASSO, reproduce the Frisch-Waugh-Lovell reference exactly: sklearn
@@ -42,7 +42,7 @@ ENV = {
     "PHEASY_USE_GPU": "0", "PHEASY_GPU_SM": "0", "PHEASY_TWOLEVEL_CACHE_T": "0",
     "PHEASY_MAX_CORES": "1", "PHEASY_N_JOBS": "1",
     "PHEASY_CV_GROUP_SIZE": str(ROWS), "PHEASY_RFE_PATIENCE": "50",
-    "PHEASY_RVM_VERBOSE": "0", "PHEASY_ARDR_VERBOSE": "0",
+    "PHEASY_ARDR_VERBOSE": "0",
     "PHEASY_LSQR_ATOL": "1e-14", "PHEASY_LSQR_BTOL": "1e-14",
     "PHEASY_LSQR_MAXITER": "20000",
 }
@@ -474,19 +474,6 @@ class EliminationAndBayesTests(HarmDenseBase):
         # the reference (no mask) really does prune harmonic terms here
         self.assertTrue(np.any(ref.results["coef"][self.free] == 0.0))
 
-    def test_rvm_keeps_free_block(self):
-        with patch.dict(os.environ, {"PHEASY_RVM_THRESHOLD": "1e2"}):
-            o = opt.Optimizer("RVM", unpenalized=self.free)
-            o.fit(self.A, self.y)
-            ref = opt.Optimizer("RVM")
-            ref.fit(self.A, self.y)
-        c = o.results["coef"]
-        self.assert_free_kept(c)
-        self.assertLess(np.count_nonzero(c[~self.free]), P_3)
-        truth = self.beta[~self.free] != 0
-        self.assertTrue(np.all(c[~self.free][truth] != 0))
-        self.assertTrue(np.any(ref.results["coef"][self.free] == 0.0))
-
     def test_ols_and_ridge_ignore_the_mask(self):
         o = opt.Optimizer("OLS", unpenalized=self.free)
         o.fit(self.A, self.y)
@@ -564,6 +551,9 @@ class GpuEmulationTests(HarmDenseBase):
                                        unpenalized=self.free)
             m3.fit(opt.TwoLevelSM(prime, ns), self.y)
         self.assertTrue(np.all(m3.penalty_weights_[self.free] == 0.0))
+        # and least squares behind the others, as in the CPU backends
+        x = np.linalg.lstsq(self.A, self.y, rcond=None)[0][~self.free]
+        np.testing.assert_allclose(m3.penalty_weights_[~self.free], 1 / (np.abs(x) + 1e-8), rtol=1e-6)
         self.assertTrue(np.all(np.isfinite(m3.alphas_)))
         self.assertLess(np.log10(np.max(m3.alphas_) / np.min(m3.alphas_)), 12.0)
         self.assert_free_kept(m3.coef_)

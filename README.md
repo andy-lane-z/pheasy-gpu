@@ -12,11 +12,57 @@ TwoLevel OLS still measured *slower* than CPU at the sizes tried. See
 [`GPU.md`](GPU.md) for activation, the per-row env of every measured benchmark,
 and correctness checks.
 
+**Large fits in little memory:** `PHEASY_MATRIX_FREE=1` fits without loading a sensing
+matrix, with every method. The products are evaluated from the displacements, so the
+memory hardly depends on the number of configurations: for 200 configurations of a
+432-atom cell the stored sparse matrix and its transpose take about 60 GB, the tables of
+this mode, null space included, 0.4 GB. It is the same problem in float64. The `-d` stage
+still writes `sm_prime.npz`, a few configurations at a time; the fit does not read it.
+OLS, RIDGE, LASSO, ALASSO and RFE-OLS need nothing else of that size; ARDR and RFE-OLS-TSQR
+also need dense matrices that grow with the square of the number of force constants. See
+"Fits without a sensing matrix in memory" in [`GPU.md`](GPU.md).
+
+**Fast sensing matrix (`-d`):** the matrix is built for all configurations at once, directly in
+sparse form, instead of configuration by configuration. 45 configurations of a 189-atom cell take
+1 s instead of 84 s on one core, 450 take 3 s; the matrix is the same to rounding (1e-16).
+`PHEASY_N_JOBS` sets the number of threads (default: the cores of the job, at most 16). The threads
+share one copy of the cluster space, so more of them do not need more memory.
+
+**Interrupted fits continue:** every method saves its progress every 10 minutes (OLS to
+`ols_checkpoint.npz`, the others to `fit_checkpoint/`). Start the same command again after a
+time limit and it goes on from there, on the CPU and on the cards (`PHEASY_OLS_CHECKPOINT` and
+`PHEASY_FIT_CHECKPOINT` in [`GPU.md`](GPU.md)).
+
+**Small OLS fits are solved directly:** a fit whose matrix fits in memory and takes at most 2 × 10¹²
+operations is factorized instead of iterated. 3600 × 538 with constants up to sixth order: 2 s instead of 140 s
+on four cores. `PHEASY_OLS_DIRECT=0`, or any setting of the iterative solver, keeps the iterative one.
+
 This is a separate package named `pheasy_gpu` and a separate console command
 `pheasy-gpu`, so it can be installed alongside the original `pheasy` without
 touching it.
 
 Force-constant extraction from finite-displacement / AIMD data.
+
+**Same inputs as pheasy:** `--disp_file` reads `disp_matrix.pkl` / `force_matrix.pkl` if they are there, otherwise
+one file per configuration as pheasy does: `DISP.POSCAR.001` / `vasprun.xml.001`, or `DISP.in.001` / `DISP.out.001`
+with `--qe`. `--disp_matrix_file` and `--force_matrix_file` name `.npy` or `.pkl` files. The examples of the pheasy
+repository run with the same command lines; `python -m unittest dev.test_high_order` checks the parts of them that need
+no download.
+
+**Same results as pheasy:** `dev/official_options.py` runs one option after another through both programs (development
+version, commit 555e64a) and compares the number of free constants, the constants and the files. Cutoffs, orders 2 to 4,
+`-b`, `--rasr` (also for polar crystals), `--nac 3`, `--q2r`, `--q2r_xml`, `--gpu_pbte`, trajectories (`--mode AIMD`), residual forces (`--rforce`,
+or `--offset` as in pheasy) and OLS agree to rounding. What differs:
+
+- With `--nac -3` pheasy writes the short-range second-order constants to `FORCE_CONSTANTS` and `fc2.hdf5`. Here they
+  are the total ones, as phonopy expects them. `espresso.fc` holds the short-range part and the Born charges in both;
+  read back with `--fc2_fmt Q2R`, the dipole-dipole part is added again.
+- LASSO and ALASSO derive their penalties from the data. `--no-alpha_auto` uses `--alpha_min` and `--alpha_max`, for LASSO
+  with the meaning they have in pheasy. The fit still differs in three ways: the second-order constants are not
+  penalized (`PHEASY_HARM_DENSE=0`: they are), the constants that LASSO keeps are fitted again
+  (`PHEASY_LASSO_DEBIAS=0`: they are not), and the L1 norm depends on the basis of the free constants, which the two
+  programs choose differently. With both variables set and the same basis the constants agree to 1e-11.
+- Not here at all: phonons and thermodynamics, self-consistent phonons, SSCHA, multipoles beyond the dipole.
 
 ## Install
 
@@ -54,15 +100,18 @@ unless `PHEASY_ALLOW_UNACCEPTED_FIT=1` is set.
 
 | flag | method |
 |---|---|
-| `OLS` | ordinary least squares (LSMR / SVD) |
+| `OLS` | ordinary least squares (LSMR / QR, SVD if rank deficient) |
 | `LASSO` | L1 with cross-validated alpha, then debias refit |
-| `ALASSO` | adaptive LASSO (Zou 2006) |
+| `ALASSO` | adaptive LASSO (Zou 2006), no refit (`PHEASY_LASSO_DEBIAS=1` adds one) |
 | `RFE-OLS` (alias `RFE`) | recursive feature elimination, OLS base; feature count by grouped CV + 1-SE |
 | `RFE-OLS-TSQR` | the same elimination with a Q-less tall-skinny QR base solver; feature count by AIC (`PHEASY_TSQR_CRITERION=aic\|bic\|cv`) |
 | `RIDGE` | L2 with cross-validated alpha |
+| `ARDR` | automatic relevance determination (sparse Bayesian); needs the p x p Gram matrix |
 
-By default the sparse methods (LASSO, ALASSO, RFE-OLS, RFE-OLS-TSQR, ARDR,
-RVM) act on the anharmonic block only (`PHEASY_HARM_DENSE` unset, or `=1`;
+`RVM` was removed (it ran on the CPU only); commit 252d5cc is the last one that has it.
+
+By default the sparse methods (LASSO, ALASSO, RFE-OLS, RFE-OLS-TSQR,
+ARDR) act on the anharmonic block only (`PHEASY_HARM_DENSE` unset, or `=1`;
 `HARM_DENSE=true` in `pheasy_fit.sh`): the harmonic (FC2) columns carry no L1
 penalty / a flat prior / are never eliminated, and are refitted jointly.
 Pruning FC2 removes the weak interlayer / inter-cage couplings first, and those
@@ -83,6 +132,58 @@ With `--fix_fc2` the fit sees only the anharmonic residual forces (total minus t
 `fit_manifest.json` records the effective state under `harm_dense`
 (`enabled`, `source` env|default, `applied`, `harmonic_columns`).
 See `dev/test_harm_dense.py` for the contract.
+
+### How coefficients are removed, compared with other codes
+
+| | this package | others |
+|---|---|---|
+| RFE, what goes first | smallest \|coefficient\| × column norm | the same in hiPhive (scikit-learn `RFECV` on standardized columns) |
+| RFE, how many per round | 5 % of those still present | hiPhive: 4 % of the original number |
+| RFE, when to stop | `RFE-OLS`: fewest within one standard error of the lowest CV error, folds of whole configurations (`PHEASY_RFE_1SE=0`: the lowest). `RFE-OLS-TSQR`: AIC | hiPhive: lowest CV error, folds of single force components |
+| ALASSO weights | 1/\|coefficient\|, once, from OLS | the same in ALAMODE and in the pheasy paper. pheasy's code and hiPhive: 1/√\|coefficient\|, repeated until they stop changing, starting from OLS (pheasy) or from 1 (hiPhive) |
+| After the selection | RFE and LASSO: OLS on what is left. ALASSO: nothing | RFE in hiPhive: OLS. LASSO and adaptive LASSO: nothing in pheasy and hiPhive, optional in ALAMODE (`DEBIAS_OLS`, off) |
+| Second-order constants | never removed (`PHEASY_HARM_DENSE=0`: like the others) | treated like the others |
+
+With the same number removed per round, `RFE-OLS` leaves exactly the columns that scikit-learn's `RFE` leaves
+(`python -m unittest dev.test_selection`). The rules that differ change how many are kept, not the ranking.
+
+The choices that differ from other codes were tested against a known answer: pheasy's silicon example (4 × 4 × 4, FC3 to
+7.2 Å, 716 constants, 8 configurations), with forces computed from known constants (a sparse set with 245 nonzeros and a
+dense one) plus random noise as large as the misfit of the DFT forces. Mean and standard deviation of ten draws of the
+noise, κ at 300 K on a 9 × 9 × 9 mesh, force error on two configurations left out
+(`article/figures/fig2_speed_agreement/data/selection_known.csv`):
+
+| | force error, % | κ / known κ, sparse | κ / known κ, dense |
+|---|---|---|---|
+| OLS | 0.119 / 0.119 | 0.85 ± 0.06 | 0.91 ± 0.07 |
+| LASSO | 0.088 / 0.119 | 0.94 ± 0.07 | 0.97 ± 0.08 |
+| LASSO, `PHEASY_LASSO_DEBIAS=0` | 0.071 / 0.110 | 1.01 ± 0.05 | 1.11 ± 0.09 |
+| ALASSO | 0.070 / 0.109 | 0.99 ± 0.04 | 1.04 ± 0.08 |
+| ALASSO, `PHEASY_LASSO_DEBIAS=1` | 0.094 / 0.119 | 0.91 ± 0.06 | 0.95 ± 0.08 |
+| ALASSO, `PHEASY_ALASSO_RIDGE_ALPHA=1e-3` | 0.072 / 0.113 | 1.01 ± 0.04 | 1.06 ± 0.08 |
+| RFE-OLS | 0.089 / 0.127 | 0.94 ± 0.02 | 1.00 ± 0.08 |
+| RFE-OLS-TSQR | 0.100 / 0.122 | 0.91 ± 0.06 | 0.94 ± 0.08 |
+| pheasy, A-LASSO | 0.070 / 0.115 | 1.03 ± 0.03 | 1.10 ± 0.12 |
+| pheasy, LASSO, `--tol 1e-8` | 0.077 / 0.108 | 1.02 ± 0.04 | 1.07 ± 0.08 |
+| pheasy, LASSO, default `--tol 1e-4` | 0.792 / 0.815 | 0.91 ± 0.00 | 1.10 ± 0.00 |
+
+- **Weights of ALASSO.** Least squares as the first estimate gives lower force errors than the ridge fit that the CPU and
+  dense GPU paths used until 25 December 2026 (2 to 4 % here, up to 17 % with two configurations) and the same κ within
+  the noise. Repeating the weights as pheasy's code and hiPhive do, or computing them again in every fold, improved neither.
+- **Refit after LASSO.** LASSO shrinks every constant, so κ comes out too high. The refit removes that and fits noise
+  instead: the force error rises and κ comes out a little low. It is closer for the dense set and further off for the
+  sparse one. On pheasy's SrTiO3 example to sixth order (3,126 constants, 3,600 forces, two groups of six configurations
+  left out) the refit lowers the force error at ten times the selected penalty (0.043 to 0.042 and 0.076 to 0.056 eV/Å)
+  and raises it or changes nothing at the selected one (0.040 to 0.050 and 0.051 to 0.051 eV/Å). It stays on because it
+  protects against a penalty that is too large; compare with `PHEASY_LASSO_DEBIAS=0`.
+- **Refit after ALASSO.** Off since 24 December 2026: the weights hardly shrink the large constants, and the refit
+  makes forces worse and κ too low.
+- **Tolerance of pheasy's LASSO.** With its default `--tol 1e-4` the coordinate descent stops before small penalties are
+  converged, and the cross-validation picks the largest one. On the DFT forces of this example it keeps 34 constants
+  and misses the forces left out by 0.83 %; with `--tol 1e-6` it keeps 380 and misses them by 0.24 %.
+
+With few configurations least squares puts noise into FC3, and that lowers κ: compare κ for more configurations before
+trusting an OLS value.
 
 ## Cross-validation on large fits (alpha-resolved CV)
 
@@ -144,13 +245,15 @@ biases alpha*/ridge toward 0.
 | `PHEASY_RESIDENT_JACOBI` | `1` | Jacobi-scaled resident FISTA for unstandardized fits |
 | `PHEASY_RIDGE_ALPHA_AUTO` | `1` | RIDGE grid also spans `[lambda_max*10^-PHEASY_RIDGE_DECADES, lambda_max]` of A^T A |
 | `PHEASY_RIDGE_DECADES` / `_PER_DECADE` / `_NMAX` | `8` / `2.5` / `40` | RIDGE auto-grid span / density / cap |
-| `PHEASY_ARD_STD` | `unit_variance` | ARDR/RVM `--std` convention (`unit_norm` = legacy) |
-| `PHEASY_ARD_YSTD` | `1` | ARDR/RVM `--std` also scales the forces to unit std, as trainstation does (`0` = old, unit-dependent pruning) |
-| `PHEASY_ARDR_THRESHOLDS` / `PHEASY_RVM_THRESHOLDS` | `1e4,3e4,...,1e8,1e12` | pruning thresholds lambda_t searched by grouped CV (per-fold Grams; 1e12 = no threshold pruning) |
-| `PHEASY_ARDR_THRESHOLD` / `PHEASY_RVM_THRESHOLD` | unset | one fixed lambda_t: no CV (the old behaviour with `1e4`) |
-| `PHEASY_ARDR_CV` / `PHEASY_RVM_CV` | `1` | `0` = no lambda_t CV, use `PHEASY_*_THRESHOLD` (default `1e4`) |
+| `PHEASY_ARD_STD` | `unit_variance` | ARDR `--std` convention (`unit_norm` = legacy) |
+| `PHEASY_ARD_YSTD` | `1` | ARDR `--std` also scales the forces to unit std, as trainstation does (`0` = old, unit-dependent pruning) |
+| `PHEASY_ARDR_THRESHOLDS` | `1e4,3e4,...,1e8,1e12` | pruning thresholds lambda_t searched by grouped CV (per-fold Grams; 1e12 = no threshold pruning) |
+| `PHEASY_ARDR_THRESHOLD` | unset | one fixed lambda_t: no CV (the old behaviour with `1e4`) |
+| `PHEASY_ARDR_CV` | `1` | `0` = no lambda_t CV, use `PHEASY_ARDR_THRESHOLD` (default `1e4`) |
 | `PHEASY_RFE_JACOBI` | `1` for operators | Jacobi-preconditioned RFE subset solves |
 | `PHEASY_RFE_GRAM_GB` | `min(16, free/4)` | host budget of the exact per-fold Gram RFE engine (`0` = off) |
+| `PHEASY_RFE_GRAM_DEVICE` | `auto` | where that engine runs: `auto` = GPU for dense input when a GPU is enabled and the Grams fit, host otherwise; `gpu` = any input, error if it does not fit; `cpu` |
+| `PHEASY_LASSO_CPU_SOLVER` | `cd` | dense LASSO / ALASSO on the CPU: `cd` = scikit-learn coordinate descent, `fista` = the Gram FISTA of the GPU path |
 | `PHEASY_RFE_GRAM_DENSE` | `1` | the per-fold Gram engine also runs the rounds of dense input (the `--fix_fc2` SM is dense): QR/SVD per subset costs ~6 m p^2 per round, the Gram engine m p^2 once and ~6 p^3/3 per round (measured 28x faster at 24000 x 1500, identical support and coefficients). The engine needs 8 (K+4) p^2 bytes within `PHEASY_RFE_GRAM_GB` and takes over from the round where the active set fits. The delivered final solve of dense input stays the dense QR/SVD (the fold Grams are freed before it); `0` = QR rounds |
 | `PHEASY_RFE_SUPPORT_NPY` / `PHEASY_RFE_SUPPORT_CV` | unset / `0` | skip the RFE rounds and refit exactly on a saved support (`rfe_support.npy` indices); with `PHEASY_RFE_SUPPORT_CV=1` the support is also scored with the rounds' grouped CV (Gram engine when it fits `PHEASY_RFE_GRAM_GB`, else QR folds), logged as `[RFE] support override CV` and stored in `backend_metadata.support_override_cv` (mean, SE and the per-fold RMSEs), so two supports of one data set can be compared by their paired fold differences |
 | `PHEASY_RFE_GRAM_CV` | `0` | `1` = streaming exact RFE-OLS (`[RFE-GRAM-STREAM]`, GPU.md "Streaming exact RFE-OLS"): the per-fold Grams are built in one pass at any p, fold by fold, and every round, the CV and the final refit are exact dense solves -- no resident SpMV, no LSMR, no GPU needed, and every failure raises instead of falling back. The column norms come from the Gram diagonal. `PHEASY_RFE_GRAM_GB` is this engine's RAM budget too (default here: 0.8 of the available RAM) |
@@ -174,15 +277,14 @@ Other method fixes in the same change:
   whole spectrum of `A^T A` on a large fit, so every alpha returned OLS. With
   `--alpha_auto` the grid is widened to the spectrum, and a grid-edge alpha* is
   reported.
-* **ARDR/RVM:** `--std` scaled columns to unit L2 norm, which raises the
+* **ARDR:** `--std` scaled columns to unit L2 norm, which raises the
   absolute pruning threshold `lambda_t = 1e4` by a factor of n (the number of
-  rows), so large fits pruned almost nothing. They now use unit variance, as
+  rows), so large fits pruned almost nothing. It now uses unit variance, as
   in hiphive and Fransson et al. (2020).
 * **RFE:** Jacobi scaling is now on by default for matrix-free input.
-* **float32 operator input, all methods ([FIX GRAM-F64], [FIX EXACT-LS],
-  [FIX RVM-BETA]):** a large fit reaches the fitters as a float32 two-level
+* **float32 operator input, all methods ([FIX GRAM-F64], [FIX EXACT-LS]):** a large fit reaches the fitters as a float32 two-level
   operator whose matvec/rmatvec run in float32.
-  - The Gram builders (ARDR, RVM, the CPU FISTA LASSO/ALASSO Gram path) took
+  - The Gram builders (ARDR, the CPU FISTA LASSO/ALASSO Gram path) took
     `b = A^T y` -- and on the block route `G` itself -- from those float32
     products (1.9% coefficient error on a kappa~1e2 test); they are float64 now.
   - OLS, the RIDGE CV and the LASSO/ALASSO relaxed refit (debias) solved with
@@ -194,10 +296,6 @@ Other method fixes in the same change:
     solvers (they certify their tolerance); an explicit
     `PHEASY_GPU_RIDGE_RESIDENT=1` / `PHEASY_GPU_OLS_RESIDENT=1` /
     `PHEASY_GPU_TSQR=1` also keeps the requested solver.
-  - RVM: the noise precision is the evidence update `(N - sum gamma)/RSS`
-    (was `N/RSS`, which ignored the fitted parameters and kept too many basis
-    functions); `PHEASY_RVM_BETA` now really fixes beta; batch additions
-    (`PHEASY_RVM_ADD_BATCH>1`) use fresh statistics.
   - ARDR on dense input: `PHEASY_ARDR_MAX_ITER` default 300 -> 1000 (300 stopped
     sklearn's loop unconverged where the Gram loop converged).
 * **RFE / RFE-OLS-TSQR, exact CV ([FIX RFE-GRAM]):** on operator or sparse
@@ -215,7 +313,7 @@ Other method fixes in the same change:
   (`PHEASY_RFE_RIDGE_ALPHA` only regularizes ranking and CV;
   `PHEASY_RFE_FINAL_RIDGE` opts in). Also: sparse input whose final solve would
   have been the float32 LSQR iterate gets the exact refit (the resident CSR path
-  keeps its GPU solve), sample weights are refused instead of ignored, an explicit
+  keeps its GPU solve, unregularized as well), sample weights are refused instead of ignored, an explicit
   `PHEASY_GPU_RFE_RESIDENT=1` with `PHEASY_N_JOBS>1` serializes instead of
   failing, and RFE-OLS-TSQR no longer materializes a dense SM larger than
   `PHEASY_MAX_DENSE_GB`.
@@ -257,8 +355,9 @@ Other method fixes in the same change:
   3.8 % / 55 % error): now float64 normal equations over row blocks, or the
   recorded damped LSQR. The dense RFE final refit honours the delivered-refit
   contract (unregularized unless `PHEASY_RFE_FINAL_RIDGE`); it used
-  `PHEASY_RFE_RIDGE_ALPHA`.
-* **ARDR / RVM with `--std` ([FIX ARD-YSTD], [FIX RVM-CYCLE]):** the pruning
+  `PHEASY_RFE_RIDGE_ALPHA`, and the resident GPU refits did so until now, so a GPU and
+  a CPU fit with a large ranking ridge delivered different coefficients.
+* **ARDR with `--std` ([FIX ARD-YSTD]):** the pruning
   threshold lambda_t = 1e4 (hiphive / trainstation, Fransson et al. 2020) is
   defined with the columns AND the forces standardized; `--std` scaled only the
   columns, so the threshold sat in force units and pruned anything below
@@ -266,21 +365,16 @@ Other method fixes in the same change:
   of 1303 features at 17% relative error; MoS2: 7-8% against 0.26% for the
   other methods). The forces are now scaled to unit std for the fit and the
   coefficients scaled back, so the selection no longer depends on the units of
-  F. The fast RVM also stalled whenever a precision re-estimate (or an
-  addition) landed above `alpha_ceiling`: clamped back onto the ceiling it was
-  a no-op that kept winning the step until `max_steps` (26060 steps in each of
-  10 beta rounds, `converged=False`). Above the ceiling it is now the
-  alpha -> infinity limit, i.e. a deletion / no addition.
-* **ARDR / RVM pruning threshold by CV ([FIX ARD-CV]):** lambda_t is a
+  F.
+* **ARDR pruning threshold by CV ([FIX ARD-CV]):** lambda_t is a
   hyperparameter, not a constant: with both sides standardized, 1e4 prunes
   every coefficient that moves the forces by less than 1% of std(F), while
   force-constant fits resolve well below that. Unless one value is given
-  (`PHEASY_ARDR_THRESHOLD` / `PHEASY_RVM_THRESHOLD`), lambda_t is now chosen
+  (`PHEASY_ARDR_THRESHOLD`), lambda_t is now chosen
   by grouped CV over a grid, scored exactly from per-fold Grams (one streaming
   pass; needs (K+3) p^2 doubles within `PHEASY_EXACT_GRAM_GB`, otherwise one
-  threshold with a warning). ARDR runs one evidence fit per (threshold, fold);
-  for RVM the threshold is a post-step, so one fit per fold scores the whole
-  grid. A threshold grid also routes dense ARDR to the Gram evidence loop (the
+  threshold with a warning). ARDR runs one evidence fit per (threshold, fold).
+  A threshold grid also routes dense ARDR to the Gram evidence loop (the
   same iteration as sklearn's ARDRegression). The manifest records
   `threshold_lambda` and the per-threshold CV RMSE (`threshold_cv`).
 * **RFE-OLS / RFE-OLS-TSQR naming and selection ([RFE-OLS]):** `RFE-OLS` is the
@@ -328,6 +422,13 @@ pheasy-gpu --dim 3 3 3 -w 3 -f --c3 5.2 --ndata 45 -l OLS --full_ifc --hdf5
 
 ## Notes
 
+- Polar crystals: `--nac` reads `BORN`, or `born.fmt` (pheasy's name). `--nac -3` is `--nac 3 --lr`. When all
+  pairs of the supercell are fitted, subtracting the dipole-dipole forces first gives the same total constants
+  (checked on pheasy's NaCl example to 1e-15), so the total is fitted and written; `--lr` together with `--c2` is
+  refused.
+- Orders five and six: versions before this one could end with no free sixth-order constant at all, because
+  rounding noise in the constraint matrix (729 columns) counted as constraints. Orders two to five were not
+  affected. The counts and the space of allowed constants now equal pheasy's for SrTiO3 up to sixth order.
 - `--fc3_compact` writes `fc3.hdf5` (and `fc4.hdf5`) in the phono3py compact
   layout `(n_patom, natoms, natoms, 3, 3, 3)` with a `p2s_map` dataset, even
   together with `--full_ifc` (which then only applies to fc2).  The full fc3

@@ -22,6 +22,8 @@ test/*/FORCE_CONSTANTS
 test/*/FORCE_CONSTANTS_3RD
 test/*/FORCE_CONSTANTS_4TH
 test/*/phi.npz
+test/*/ols_checkpoint.npz*
+test/*/fit_checkpoint/
 
 # local-only agent notes with real GPU-box identifiers (never commit)
 AGENTS.local.md
@@ -33,4 +35,4 @@ test/dsh-session-*/
 # fit result dirs / one-off artifacts (regenerated per run, not source)
 userfit_*/
 rfe_support.npy
-wangchao_3090
+*_3090

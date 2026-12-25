@@ -1,0 +1,6 @@
+# Figure 4b. Held-out force error: fit on n_conf configurations (whole mirrored pairs), test on
+# configurations of the same dataset that no fit used. The test set is the same for every row. RUNS_NEEDED.md R4.
+# heldout_rel_l2 : ||F_pred - F||_2 / ||F||_2 on the held-out configurations
+# nnz_pct        : nonzero share of the anharmonic coefficients (100 for OLS/RIDGE)
+method,n_conf,heldout_rel_l2,nnz_pct
+OLS,200,5.99e-4,100

@@ -11,7 +11,7 @@
 #  │  OLS            普通最小二乘。稠密→SVD(gelsd)，稀疏→LSQR，两级→LSMR │
 #  │                 (按内存自动分发)。无正则化，基准方法。              │
 #  │  LASSO          L1 正则 + 交叉验证选 alpha，默认去偏 (relaxed)。    │
-#  │  ALASSO         自适应 LASSO (Zou 2006)：初始岭估计 → 自适应权重 →  │
+#  │  ALASSO         自适应 LASSO (Zou 2006)：最小二乘初值 → 自适应权重 →│
 #  │                 LASSO。比 LASSO 更少收缩偏差。                     │
 #  │  RFE-OLS        递归特征消除 (OLS 子模型)：scale-invariant 重要性， │
 #  │                 特征数按分组 CV + 1-SE 选。                        │
@@ -20,7 +20,6 @@
 #  │  RIDGE          L2 岭回归 (CV 选 alpha)。                          │
 #  │  ARDR           自动相关确定回归 (稀疏贝叶斯)：迭代剪枝，按单位方差 │
 #  │                 标准化 (PHEASY_ARD_STD=unit_variance，默认)。       │
-#  │  RVM            相关向量机 (稀疏贝叶斯)，与 ARDR 同族。            │
 #  └─────────────────────────────────────────────────────────────────────┘
 #
 #  ┌─────────────────────────────────────────────────────────────────────┐
@@ -54,7 +53,7 @@
 #  │                  物化，仅当稀疏乘积也放不下内存时才划算)            │
 #  │ 【稀疏化范围】                                                       │
 #  │   HARM_DENSE     true = 二阶块不惩罚/不剪 (PHEASY_HARM_DENSE=1)，   │
-#  │                  LASSO/ALASSO/RFE-OLS/RFE-OLS-TSQR(及 ARDR/RVM) 只稀疏│
+#  │                  LASSO/ALASSO/RFE-OLS/RFE-OLS-TSQR(及 ARDR) 只稀疏│
 #  │                  化三阶；二阶随三阶联合重拟合 (默认 true)            │
 #  │                  false = PHEASY_HARM_DENSE=0，二阶和三阶一起剪      │
 #  │                  (低频声学支和 κ 会失真，日志会打印警告)            │
@@ -62,16 +61,14 @@
 #
 #  其它常用环境变量：
 #    PHEASY_EXECUTABLE=      拟合程序路径 (默认 pheasy-gpu)
-#    PHEASY_LASSO_DEBIAS=0   关闭 LASSO/ALASSO 去偏
+#    PHEASY_LASSO_DEBIAS=    选完系数后是否再做一次最小二乘：不设时 LASSO 做、ALASSO 不做；1/0 对两者都生效
 #    PHEASY_RFE_STEP=0.05    RFE 每轮删除比例
 #    PHEASY_RFE_MIN_FEATURES RFE 最小保留特征数
 #    PHEASY_RFE_1SE=1        RFE-OLS 取 CV 最小值一个标准误以内最稀疏的特征数 (0 = 取 CV 最小)
 #    PHEASY_RFE_FINAL_LSMR_MAXITER= RFE 最终精确重拟合放弃(内存不够)时，交付系数那次 LSMR 的迭代上限
 #                            (默认同 PHEASY_LSQR_MAXITER=5000；只放宽这一次，不拖慢每轮 ranking)
-#    PHEASY_ARD_STD=          ARDR/RVM 的 --std 约定 (unit_variance 默认 | unit_norm 旧版)
+#    PHEASY_ARD_STD=          ARDR 的 --std 约定 (unit_variance 默认 | unit_norm 旧版)
 #    PHEASY_ARDR_MAX_ITER=    ARDR 迭代上限 (默认 1000)
-#    PHEASY_RVM_BETA=         RVM 固定噪声精度 (默认按证据更新)
-#    PHEASY_RVM_ADD_BATCH=    RVM 每轮批量加入的基函数数 (默认 1)
 #    PHEASY_TSQR_CRITERION=aic  RFE-OLS-TSQR 选特征数的判据: aic (默认) | bic | cv
 #                             (cv 就是 RFE-OLS 的 CV+1-SE, 两者结果逐位相同)
 #    PHEASY_BIC_N_EFF=samples  AIC/BIC 的样本数 n: samples = 力分量行数 (默认);
@@ -118,7 +115,7 @@
 #    PHEASY_CV_EXTEND_DECADES=6  最多向下延伸的 decade 数 (0=关闭)
 #    PHEASY_CV_EXTEND_STEP=2     每轮延伸的 decade 数
 #    PHEASY_RIDGE_ALPHA_AUTO=1 RIDGE 网格按 A^T A 谱尺度扩展 (MU_MIN/MU_MAX 区间仍包含在内)
-#    PHEASY_ARD_STD=unit_variance  ARDR/RVM --std 用单位方差 (旧: unit_norm)
+#    PHEASY_ARD_STD=unit_variance  ARDR --std 用单位方差 (旧: unit_norm)
 #
 #  示例：
 #    bash pheasy_fit.sh FIT_METHOD=OLS    C3_CUTOFF=5.2
@@ -199,8 +196,8 @@ for kv in "$@"; do
 done
 
 case "$FIT_METHOD" in
-  OLS|LASSO|ALASSO|RFE-OLS|RFE-OLS-TSQR|RIDGE|ARDR|RVM) ;;
-  *) echo "FIT_METHOD=$FIT_METHOD 不是合法方法; 可选: OLS LASSO ALASSO RFE-OLS RFE-OLS-TSQR RIDGE ARDR RVM" >&2; exit 2 ;;
+  OLS|LASSO|ALASSO|RFE-OLS|RFE-OLS-TSQR|RIDGE|ARDR) ;;
+  *) echo "FIT_METHOD=$FIT_METHOD 不是合法方法; 可选: OLS LASSO ALASSO RFE-OLS RFE-OLS-TSQR RIDGE ARDR" >&2; exit 2 ;;
 esac
 if [ "$FIT_ORDER" -ge 4 ] && { [ "$C4_CUTOFF" = "None" ] || [ "$C4_CUTOFF" = "none" ]; }; then
   echo "FIT_ORDER=4 但没有设 C4_CUTOFF；四阶不截断会让轨道数爆炸。" >&2
@@ -347,7 +344,7 @@ echo "[4/4] fit ($FIT_METHOD, ndata=$NDATA)"
 FIT_FLAGS="-l $FIT_METHOD --hdf5"
 # --std 对 LASSO / ALASSO / RIDGE 都生效。RIDGE 尤其需要：列范数跨度可达 1e2，
 # 不标准化等于对不同项施加差百倍的 L2 惩罚。
-if [ "$STANDARDIZE" = "true" ] && [[ "$FIT_METHOD" =~ ^(LASSO|ALASSO|RIDGE|ARDR|RVM)$ ]]; then
+if [ "$STANDARDIZE" = "true" ] && [[ "$FIT_METHOD" =~ ^(LASSO|ALASSO|RIDGE|ARDR)$ ]]; then
   FIT_FLAGS="$FIT_FLAGS --std"
 fi
 if [[ "$FIT_METHOD" =~ ^(LASSO|ALASSO)$ ]]; then

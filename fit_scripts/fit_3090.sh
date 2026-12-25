@@ -141,7 +141,7 @@ for kv in "$@"; do
     *) echo "Arguments must be KEY=VALUE: $kv" >&2; exit 2 ;;
   esac
 done
-case "$FIT_METHOD" in OLS|LASSO|ALASSO|RFE-OLS|RFE-OLS-TSQR|RIDGE|ARDR|RVM) ;; *) echo "Unsupported FIT_METHOD=$FIT_METHOD (OLS LASSO ALASSO RFE-OLS RFE-OLS-TSQR RIDGE ARDR RVM)" >&2; exit 2 ;; esac
+case "$FIT_METHOD" in OLS|LASSO|ALASSO|RFE-OLS|RFE-OLS-TSQR|RIDGE|ARDR) ;; *) echo "Unsupported FIT_METHOD=$FIT_METHOD (OLS LASSO ALASSO RFE-OLS RFE-OLS-TSQR RIDGE ARDR)" >&2; exit 2 ;; esac
 command -v "$PYTHON" >/dev/null || { echo "Python not found: $PYTHON" >&2; exit 2; }
 command -v "$PHEASY_EXECUTABLE" >/dev/null || { echo "pheasy-gpu not found; install with pip install -e '.[gpu]'" >&2; exit 2; }
 for f in POSCAR SPOSCAR disp_matrix.pkl force_matrix.pkl; do [[ -f "$f" ]] || { echo "Missing $f in $(pwd)" >&2; exit 2; }; done

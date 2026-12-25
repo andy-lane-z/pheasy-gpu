@@ -382,6 +382,9 @@ def null_space_dense(mat, eps=1e-4):
     Set environment variable PHEASY_SVD_THRESHOLD=N to change the threshold.
     """
     import os
+    if mat.ndim == 2 and mat.size and np.abs(mat).max() <= 1e-3 * eps:
+        # the constraint holds already (rounding errors only): nothing to remove
+        return np.eye(mat.shape[1])
     _threshold = int(os.environ.get("PHEASY_SVD_THRESHOLD", "500"))
     _use_svd = (_threshold > 0) and (max(mat.shape) > _threshold)
 
@@ -392,7 +395,9 @@ def null_space_dense(mat, eps=1e-4):
         # For wide/square matrix (m<=n): full_matrices=True needed for complete Vh.
         m, n = mat.shape
         _, s, vh = np.linalg.svd(mat, full_matrices=(m <= n))
-        tol = float(s[0]) * eps if len(s) > 0 else eps
+        # at least eps itself, as in the RREF branch: a constraint that already holds
+        # leaves a matrix of rounding errors, whose largest singular value is no scale
+        tol = max(float(s[0]), 1.0) * eps if len(s) > 0 else eps
         num = int(np.sum(s > tol))
         ns = vh[num:, :].conj().T
         if ns.shape[1] == 0:

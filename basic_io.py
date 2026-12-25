@@ -184,7 +184,30 @@ class InputParser(argparse.ArgumentParser):
             action="store_true",
             default=False,
             help="""Only valid when MODE='RANDOM'. With this option, the code
-                    will read displaced configrations from files.""",
+                    will read displaced configurations from files:
+                    disp_matrix.pkl and force_matrix.pkl if they are there,
+                    otherwise DISP.POSCAR.001 / vasprun.xml.001 and so on
+                    (DISP.in.001 / DISP.out.001 with --qe).""",
+        )
+        self.add_argument(
+            "--disp_matrix_file",
+            dest="DISP_MATRIX_FILE",
+            action="store",
+            default=None,
+            type=str,
+            help="""Only valid when MODE='RANDOM'. A NumPy (.npy) or pickle
+                    (.pkl) file with the displacements in angstrom, shape
+                    (nsample, natoms, 3). Implies --disp_file.""",
+        )
+        self.add_argument(
+            "--force_matrix_file",
+            dest="FORCE_MATRIX_FILE",
+            action="store",
+            default=None,
+            type=str,
+            help="""Only valid when MODE='RANDOM'. A NumPy (.npy) or pickle
+                    (.pkl) file with the forces in eV/angstrom, shape
+                    (nsample, natoms, 3) or (nsample * natoms, 3).""",
         )
         self.add_argument(
             "-w",
@@ -296,12 +319,14 @@ class InputParser(argparse.ArgumentParser):
         )
         self.add_argument(
             "--rforce",
+            "--offset",
             dest="RFORCE",
             action="store_true",
             default=False,
             help="""Useful for low-symmetry materials. This option allows to
                     remove residual forces from perfect supercell. The filename
-                    must be rforce.xml of VASP or rforce.out of QE.""",
+                    must be rforce.xml of VASP or rforce.out of QE; offset.xml and
+                    offset.out, the names official pheasy uses, are read too.""",
         )
 
         """Linear model and fitting"""
@@ -312,15 +337,14 @@ class InputParser(argparse.ArgumentParser):
             action="store",
             default="OLS",
             type=str,
-            choices=["OLS", "LASSO", "ALASSO", "RFE", "RFE-OLS", "ARDR", "RVM",
+            choices=["OLS", "LASSO", "ALASSO", "RFE", "RFE-OLS", "ARDR",
                      "RFE-OLS-TSQR", "RIDGE"],
             help="Linear model for fitting force constants: "
                  "OLS (ordinary least squares), LASSO (L1 + CV alpha), "
                  "ALASSO (adaptive LASSO), RFE-OLS (recursive feature "
                  "elimination with an OLS base estimator, feature count by "
                  "grouped CV + 1-SE; RFE is an alias), ARDR (automatic "
-                 "relevance determination regression), RVM (fast "
-                 "marginal-likelihood sparse Bayesian regression), "
+                 "relevance determination regression), "
                  "RFE-OLS-TSQR (the same elimination with a tall-skinny QR "
                  "solver, feature count by AIC; PHEASY_TSQR_CRITERION=aic|bic|cv), "
                  "or RIDGE.",
