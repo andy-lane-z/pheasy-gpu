@@ -34,7 +34,6 @@ DisplacementSM.stored().  Settings:
     PHEASY_MF_THREADS            CPU threads (default: the cores of the job)
     PHEASY_MF_NORM_CONFIGS       configurations sampled for the Jacobi scaling of OLS (4)
 """
-import contextlib
 import copy
 import functools
 import os
@@ -50,6 +49,7 @@ from scipy.sparse.linalg import LinearOperator
 from .gpu_backend import GpuTwoLevelOperator
 from .optimizer import TwoLevelSM, _row_slice_op
 from .sparse_io import make_csr
+from .utilities import OneBlasThread
 
 
 def _on(name, default="0"):
@@ -206,37 +206,6 @@ def _distinct_rows(NS):
     return group, distinct.T.tocsr()
 
 
-class _OneBlasThread:
-    """BLAS on one thread while atoms are spread over threads.
-
-    Counted, because CV folds may run at the same time: only the first one in and the
-    last one out touch the setting.
-    """
-
-    def __init__(self):
-        self.lock, self.users, self.limit = threading.Lock(), 0, None
-        try:
-            from threadpoolctl import ThreadpoolController
-            self.ctl = ThreadpoolController()
-        except Exception:
-            self.ctl = None
-
-    @contextlib.contextmanager
-    def __call__(self):
-        with self.lock:
-            self.users += 1
-            if self.users == 1 and self.ctl is not None:
-                self.limit = self.ctl.limit(limits=1)
-        try:
-            yield
-        finally:
-            with self.lock:
-                self.users -= 1
-                if self.users == 0 and self.limit is not None:
-                    self.limit.restore_original_limits()
-                    self.limit = None
-
-
 class _Tables:
     """What does not depend on the displacements; shared by the row slices of an operator."""
 
@@ -245,7 +214,7 @@ class _Tables:
         self.terms, self.ncol = build_terms(cluster_space, natoms)
         self.offset = np.cumsum([0] + [len(t.perm) * t.q for t in self.terms])
         self.threads = threads
-        self._blas, self._pool = _OneBlasThread(), None
+        self._blas, self._pool = OneBlasThread(), None
         self._lock, self._pattern, self._columns = threading.Lock(), None, None
 
     @functools.cached_property

@@ -45,6 +45,30 @@ def forces(u, frac, dim):
 
 
 class NullSpace(unittest.TestCase):
+    def test_clusters_are_treated_on_one_blas_thread(self):
+        """With more, the threads wait for each other on a shared machine: SrTiO3, sixth order, 70 s instead of 8 s."""
+        from threadpoolctl import threadpool_info, threadpool_limits
+        from core.symmetry_constraints import SymmetryConstraints
+
+        def threads():
+            return {i["num_threads"] for i in threadpool_info() if i["user_api"] == "blas"}
+
+        class Cluster:
+            is_proper, seen = True, []
+
+            def build_isotropy_symmetry_constraints(self, crys_basis):
+                self.seen.append(threads())
+                return [np.eye(9)[:4]]
+
+        cons = SymmetryConstraints.__new__(SymmetryConstraints)
+        cons._crys_basis, cons._eps = False, 1e-4
+        with threadpool_limits(limits=2, user_api="blas"):
+            before = threads()
+            ns = cons._orbit_null_spaces([[Cluster()], [Cluster()]], 2)
+            self.assertEqual(threads(), before)
+        self.assertEqual(Cluster.seen, [{1}, {1}])
+        self.assertEqual([n.shape for n, _ in ns], [(9, 5), (9, 5)])
+
     def test_a_constraint_that_holds_removes_nothing(self):
         noise = np.random.default_rng(0).normal(size=(729, 729)) * 1e-16
         self.assertEqual(null_space_dense(noise).shape, (729, 729))

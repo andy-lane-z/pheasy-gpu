@@ -218,7 +218,7 @@ other way round 102. A relative force error of a few percent on DFT forces is th
 On large, overdetermined fits the LASSO/ALASSO CV used to put alpha* at the
 bottom of *every* auto grid ("effectively unregularized"). That was an
 optimiser artefact, not a property of the data. The FISTA CV solves stopped
-on a relative KKT residual (`PHEASY_CV_TOL`, 1e-3 on the GPU paths) that is far
+on a relative KKT residual (`PHEASY_CV_TOL`, 1e-3 on the GPU paths then) that was far
 above the L1 penalty of the small alphas (`alpha/alpha_max` = 1e-6 at the
 bottom of a 6-decade grid; float32 cannot even certify below ~1e-4). The CV
 curve therefore followed the accumulated iteration count down the

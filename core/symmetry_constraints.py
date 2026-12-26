@@ -17,6 +17,7 @@ import scipy.sparse as spmat
 from sklearn.preprocessing import normalize
 
 from .utilities import (
+    OneBlasThread,
     block_diag_sparse,
     eliminate_rows,
     get_permutation_tensor,
@@ -146,6 +147,32 @@ class SymmetryConstraints(object):
         """
         return self._constraints
 
+    def _orbit_null_spaces(self, orbits, order):
+        """Null space and last constraint matrix of every representative cluster.
+
+        Many decompositions of matrices of at most 3**order rows.  More BLAS threads do not make them
+        faster, and on a machine whose cores are shared they wait for each other: the sixth order of
+        SrTiO3 took 70 s instead of 8 s.  So BLAS runs on one thread here.
+        """
+        with OneBlasThread()():
+            return [self._orbit_null_space(orbit, order) for orbit in orbits]
+
+    def _orbit_null_space(self, orbit, order):
+        cons_list = orbit[0].build_isotropy_symmetry_constraints(self._crys_basis)
+        """Permutation symmetry constraints for improper clusters."""
+        if not orbit[0].is_proper:
+            cons_list += orbit[0].build_improper_permutation_symmetry_constraints()
+        ns_mat = np.eye(3 ** order)
+        for cons_mat in cons_list:
+            ns_mat_tmp = null_space_dense(cons_mat.dot(ns_mat), self._eps)
+            if ns_mat_tmp.shape == (0,):
+                ns_mat = ns_mat_tmp
+                break
+            else:
+                ns_mat = ns_mat.dot(ns_mat_tmp)
+                ns_mat = normalize(ns_mat, axis=0)
+        return spmat.coo_matrix(ns_mat), cons_mat
+
     def impose_symmtery_constaints(self, cluster_space, rigid=None):
         """Build constraint matrix from all kinds of symmetry that IFCs obey.
 
@@ -180,25 +207,7 @@ class SymmetryConstraints(object):
             ifc_free_clus[order] = deque()
 
             """Isotropy symmetry constraints."""
-            for orbit in clusters[order]:
-                cons_list = orbit[0].build_isotropy_symmetry_constraints(
-                    self._crys_basis
-                )
-                """Permutation symmetry constraints for improper clusters."""
-                if not orbit[0].is_proper:
-                    cons_list += orbit[
-                        0
-                    ].build_improper_permutation_symmetry_constraints()
-                ns_mat = np.eye(3 ** order)
-                for cons_mat in cons_list:
-                    ns_mat_tmp = null_space_dense(cons_mat.dot(ns_mat), self._eps)
-                    if ns_mat_tmp.shape == (0,):
-                        ns_mat = ns_mat_tmp
-                        break
-                    else:
-                        ns_mat = ns_mat.dot(ns_mat_tmp)
-                        ns_mat = normalize(ns_mat, axis=0)
-                ns_mat = spmat.coo_matrix(ns_mat)
+            for ns_mat, cons_mat in self._orbit_null_spaces(clusters[order], order):
                 null_space[order].append(ns_mat)
                 ifc_free_clus[order].append(ns_mat.shape[1])
                 cons_mat_dict[order].append(cons_mat)

@@ -1,15 +1,20 @@
 # Figure 3c. MnIn2Se4 (189 atoms, 45 configurations): time against the cutoff of the third order (Angstrom).
 # Same command lines for both programs, which took turns; ordinary least squares, all four stages (s, c, d, f: seconds), one run each;
 # peak_GB: largest peak memory of a stage. program: dev = official pheasy, development version 555e64a; ours = pheasy-gpu on the CPU;
-# gpu = on one card. Written by dev/scaling.py. Machine: 4 Intel Xeon cores at 2.1 GHz, 15 GB, no GPU, 26 December 2026.
+# gpu = the fit on one card. Written by dev/scaling.py. Machine: 4 cores of an Intel Xeon E5-2680 v4 at 2.4 GHz and one GeForce RTX 3090 of a host with other users, 26 December 2026.
 cutoff,free,program,s,c,d,f,peak_GB,status
-4,639,dev,5.19,3.54,7.40,11.22,1.55,
-5.2,1303,dev,7.29,9.55,15.28,17.54,2.13,
-6,1837,dev,7.90,13.57,20.05,23.12,2.45,
-7,3678,dev,13.93,32.32,37.43,48.35,4.12,
-8,6787,dev,27.35,53.40,66.05,172.67,7.27,
-4,639,ours,1.92,1.97,2.22,3.23,0.57,
-5.2,1303,ours,2.63,2.23,3.53,4.79,1.05,
-6,1837,ours,2.68,2.53,3.38,6.70,1.42,
-7,3678,ours,3.78,2.98,3.98,13.37,2.72,
-8,6787,ours,5.44,3.83,5.54,27.82,5.01,
+4,639,dev,9.64,5.83,13.21,17.57,1.55,
+5.2,1303,dev,13.71,15.36,25.29,27.74,2.12,
+6,1837,dev,17.41,22.29,34.12,36.96,2.40,
+7,3678,dev,25.55,45.81,62.31,92.67,3.96,
+8,6787,dev,42.55,91.15,123.26,323.86,6.74,
+4,639,ours,3.78,3.83,4.33,6.49,0.60,
+5.2,1303,ours,4.43,4.18,4.43,10.75,1.09,
+6,1837,ours,4.48,4.88,4.98,12.25,1.46,
+7,3678,ours,6.58,6.93,6.48,25.22,2.76,
+8,6787,ours,9.25,8.19,9.59,59.40,5.05,
+4,639,gpu,3.43,3.78,4.28,8.69,1.08,
+5.2,1303,gpu,4.33,4.80,5.53,10.41,1.41,
+6,1837,gpu,4.93,5.09,5.93,12.05,1.65,
+7,3678,gpu,7.29,6.83,6.38,16.26,2.44,
+8,6787,gpu,10.20,7.39,9.60,26.26,3.66,

@@ -339,6 +339,48 @@ class GpuMemoryAndOffloadTests(unittest.TestCase):
                     precompute=True).fit(Xs, y).coef_
         np.testing.assert_allclose(m.coef_, ref, atol=1e-6)
 
+    def _illconditioned(self, spread):
+        rng = np.random.default_rng(5)
+        n_cfg, g, p = 40, 6, 80
+        X = rng.normal(size=(n_cfg * g, p)) @ np.diag(np.logspace(0, -spread, p)) @ np.linalg.qr(rng.normal(size=(p, p)))[0]
+        X /= np.linalg.norm(X, axis=0)
+        return X, X @ (rng.normal(size=p) * (rng.random(p) < 0.6)) + 1e-6 * rng.normal(size=len(X)), g
+
+    @_emulated
+    def test_default_limits_find_the_penalty_of_the_cpu(self):
+        """SrTiO3 to sixth order: the cap of 800 iterations hid the small penalties."""
+        X, y, g = self._illconditioned(3.5)
+        for w in (None, (np.arange(X.shape[1]) >= 6).astype(float)):
+            args, kw = (np.logspace(-9, -4, 11), 5, 1e-4, 100000, 0), dict(group_size=g, penalty_weights=w)
+            p1, p2, p3, p4 = self._gpu_on(None)
+            with p1, p2, p3, p4, contextlib.redirect_stdout(io.StringIO()), \
+                    patch.dict(os.environ, {"PHEASY_GRAM_MAX_GB": "4"}):
+                cpu = opt._LassoCVIterative(*args, None, **kw)
+                cpu.fit(X, y)
+                gpu = gb.GpuLassoCV(*args, **kw)
+                gpu.fit(X, y)
+            self.assertLess(cpu.alpha_, 1e-6)
+            self.assertTrue(gpu.cv_resolved_.all())
+            self.assertEqual(gpu.alpha_, cpu.alpha_)
+            np.testing.assert_array_equal(gpu.coef_ != 0, cpu.coef_ != 0)
+            np.testing.assert_allclose(gpu.coef_, cpu.coef_, rtol=1e-7, atol=1e-9)
+
+    @_emulated
+    def test_default_limits_of_the_resident_path(self):
+        """The same with the cap of 400 iterations of the two-level path."""
+        X, y, g = self._illconditioned(2.0)
+        A = opt.TwoLevelSM(sp.csr_matrix(X), sp.eye(X.shape[1], format="csr"))
+        args = (np.logspace(-8, -4, 9), 5, 1e-4, 100000, 0)
+        p1, p2, p3, p4 = self._gpu_on(None)
+        with p1, p2, p3, p4, contextlib.redirect_stdout(io.StringIO()):
+            cpu = opt._LassoCVIterative(*args, None, group_size=g)
+            cpu.fit(X, y)
+            gpu = gb.GpuTwoLevelLassoCV(*args, group_size=g, alpha_auto=False, standardize=True)
+            gpu.fit(A, y)
+        self.assertTrue(gpu.cv_resolved_.all())
+        self.assertEqual(gpu.alpha_, cpu.alpha_)
+        self.assertLess(np.linalg.norm(X @ (gpu.coef_ - cpu.coef_)), 1e-4 * np.linalg.norm(y))
+
     def test_rfe_final_refit_inplace_syrk_is_exact(self):
         rng = np.random.default_rng(4)
         X = rng.normal(size=(500, 30))

@@ -5,9 +5,17 @@ The official pheasy is the baseline of the article, for speed and for numerical 
 
 ## Official examples, on your machine (R5a: Fig 3, Table 2)
 
-The numbers now in Fig 3 were measured on an idle 4-core machine with 15 GB of memory and no GPU. The article needs them
-from the node that also runs the naphthalene fits, with the GPU column. One script runs the examples, one program at a
-time, and compares the force constants; a second one lets the problem grow (Fig 3c and 3d):
+**State on 26 December 2026.** Done on the host with the RTX 3090: NaCl, Si, MnIn2Se4, the cutoff series, the LASSO fit of SrTiO3. **Open:** the
+sixth-order SrTiO3 examples, because their constraint stage depended on the load of the host up to and
+including commit 8bd0169 (`CHANGES.md`, seventeenth pass). With a later commit, about one hour:
+
+1. `official_examples.py` with `--case SrTiO3-4A`, programs `dev`, `ours`, `gpu`, `--repeat 3`;
+2. `official_examples.py` with `--case SrTiO3`, programs `ours`, `gpu`, `--repeat 3`;
+3. `scaling.py order`, programs `dev`, `ours`, `gpu`.
+
+The commands are below. `prepare_data.py --gpu-host "machine" <directories>` writes `gpu_host_*.csv`; the rows of the order series replace those of `orders.csv`.
+
+One script runs the examples, one program at a time, and compares the force constants; a second one lets the problem grow (Fig 3c and 3d):
 
 ```bash
 git clone https://gitlab.com/cplin/pheasy pheasy-official
@@ -41,12 +49,11 @@ python dev/scaling.py order --examples pheasy-official/examples --out runs_order
 ```
 
 ```bash
-python article/figures/fig3_performance/prepare_data.py "CPU model, cores used, GPU, date" runs_official
+python article/figures/fig3_performance/prepare_data.py --gpu-host "CPU model, cores used, GPU, date" runs_official
 ```
 
 The rows of `runs_cutoff.csv` replace those of `figures/fig3_performance/data/scaling.csv`, the rows of `runs_order.csv` those of
-`orders.csv`; keep the comment lines and put the machine into them. Copy the new times of `-d` for `SrTiO3-4A` to
-`fig1_concept/data/numbers.csv` and those of the two fits of the paper to `fig2_validation/data/fits.csv`. Then:
+`orders.csv`; keep the comment lines and put the machine into them. Then:
 
 ```bash
 python article/figures/build_all.py fig1 fig2 fig3
@@ -56,6 +63,8 @@ python article/figures/build_all.py fig1 fig2 fig3
   limit through the scheduler, because the official version needs more than 15 GB for the full SrTiO3 example.
 * 0.0.2 needs `numpy<2`; it builds the sensing matrix on one core and may hit `--limit`. That is a result too.
 * The program that comes first (`dev`) is the reference of `accuracy.csv`.
+* LASSO and ALASSO on the GPU: only with the version that solves them exactly (after 26 December 2026). Before, the fit on the card selected
+  too large a penalty for the full SrTiO3 example (10.4 instead of 7.0 meV/Å). `ours` and `gpu` must have the same RMSE.
 * Use a commit of 26 December 2026 or later. Before the 25th the penalties of the full SrTiO3 example meant something else
   than in the official pheasy; since the 26th more OLS fits are solved directly and the output files are written faster.
 * Every option of the official program, about ten minutes, no GPU:
@@ -167,7 +176,7 @@ on GPU and CPU.
 | R5b | The official pheasy on the naphthalene inputs with `-l OLS`, all four stages: the development version (commit `555e64a`) and, if time allows, 0.0.2 from PyPI, under `/usr/bin/time -v`, with a memory limit through the scheduler so that it cannot take down the node. See "Official pheasy" above | peak resident memory and how it stopped | `memory.csv` (kind = upstream, measured = 1, note), the memory paragraph |
 | R6 | Wigner κ from the fitted FC2 and FC3 for 100 to 500 K in steps of 50 K, all temperatures in one run: first 3 × 5 × 3 as a check, then 9 × 13 × 9 | κ tensors, `kappa-*.hdf5` | `fig5_naphthalene/data/kappa_T.csv` (rows `fit`), `kappa_sources.csv` (300 K), Table 3, Figs 5c and 5d |
 | R7 | The fit and κ with 200 and 400 pairs (not fewer than 100, see below), on one RTX 3090 with the settings of R2 (the memory hardly depends on the number of configurations). `cs.pkl`, the null-space files and their `.meta.json` files are the ones of the 100-pair fit; only `disp_matrix.pkl`, `force_matrix.pkl` and `--ndata` change, and only the `-f` stage runs | κP, κC, wall time, peak memory | `kappa_vs_nconf.csv`, `fit_times.csv`, `memory.csv`, `holdout.csv`, Fig 5d |
-| R11 | Fit stage alone, MnIn2Se4, 4,536 × 3,678, with `dev/idle_baseline.py`. The CPU half is done (table below). Open: the same script and code version on the GPU, on a host whose cores are idle | `gpu.json` | `fig3_performance/data/single_fits.csv`, Fig 3e, Table 2 (lower half) |
+| R11 | Fit stage alone, MnIn2Se4, 4,536 × 3,678, with `dev/idle_baseline.py`. Done on the CPU and on one RTX 3090 (table below). Open: LASSO and ALASSO on the CPU node with the active-set solver (`--device cpu --cases dense --methods LASSO-FISTA,ALASSO-FISTA`) | `cpu.json` | `fig3_performance/data/single_fits.csv`, Fig 3e, Table 2 (lower half) |
 | R13 | Repeat the MoS2 method screen (Fig 4): seven methods × the six FC3 cutoffs of Fig 4b (3.54, 4.19, 4.73, 5.24, 5.86, 6.50 Å) on the existing 36 configurations (the five shells of the AutoZT skill `fit-fc-thermal`, S3_sweep, 3.54, 4.49, 5.24, 5.86 and 6.50 Å, do as well if all methods use them), all with the current code (ALASSO starts from least squares and is no longer refitted, so its archived κ are out of date; commit of the tenth pass or later), each with its own `fit_manifest.json` (`metrics.re`, number of nonzero coefficients). In the archived benchmark six methods share one identical `cutoff_scan.json`, so their force errors are not their own. Do not cut the second order (`PHEASY_C2_CUTOFF` empty, see the README) and report the cutoff used. A LASSO whose log says "alpha* = 0 (OLS limit) is a FALLBACK" is least squares, not LASSO: before the thirteenth pass this happened when the penalties began too high, so check the archived logs for that line. First report the displacement amplitude and whether the configurations come in mirrored pairs (u, −u) | force error, nonzeros and κ (100 to 800 K) per method and cutoff | `fig4_methods/data/mos2_scan.csv`, `mos2_kappa_T.csv`, `mos2_selected.csv`, Figs 4b and 4c, abstract, MoS2 paragraphs |
 | R5c | The two sixth-order fits of the paper with the official development version, on a node with 64 GB or more: `python dev/official_examples.py --archive data --case Si-6th --case WS2-6th --out runs_paper --repeat 1 --limit 86400 --program dev=/path/to/dev-env/bin/pheasy --program ours=pheasy-gpu` (`data` from `data.zip` of the archive). pheasy-gpu is done on the 15 GB machine; the development version ran out of memory there. Expect about 6 h for its Si sensing matrix, on one core | `stages.csv`, `accuracy.csv` | replaces the estimate in `fig3_performance/data/estimated_stages.csv` and the times in `fig2_validation/data/fits.csv`, Figs 2 and 3, Table 2 |
 | R9 (optional) | RIDGE cross-validation in float32 on the GPU and in float64 on the CPU, same grid | selected penalty, fold-error path | the paragraph on agreement |
@@ -198,18 +207,18 @@ modes below 6 THz (100 pairs: 0.4 % and 15 %); κP was 0.0000 on the 3 × 5 × 3
 50 pairs gives the same κP. A check on configurations of the fit cannot show this; use the ones of R4.
 
 **What Table 2 can say about single fits (R11).** Fit stage only, MnIn2Se4, 4,536 × 3,678. Clean CPU times (dual EPYC 9755, 256 cores, exclusive node, fastest layout) and
-the best GPU times so far (one RTX 3090; to be repeated on idle host cores, see the rules):
+GPU times of one RTX 3090 with four host cores (26 December 2026):
 
 | Row | CPU (s) | Layout | GPU (s) |
 |---|---|---|---|
 | LSTSQ (`gelsd`, original OLS) | 3.92 | 1 × 32 | OLS row |
-| OLS | 0.780 | 1 × 16 | 0.455 |
-| RIDGE | 6.31 | 1 × 16 | 5.40 |
-| LASSO (coordinate descent) | 272.6 | 20 × 4 | 15.7 |
+| OLS | 0.780 | 1 × 16 | 0.443 |
+| RIDGE | 6.31 | 1 × 16 | 5.25 |
+| LASSO (coordinate descent) | 272.6 | 20 × 4 | 12.8 |
 | LASSO-FISTA | 20.4 | 1 × 32 | LASSO row |
-| ALASSO (coordinate descent) | 772 | 5 × 16 | 21.0 |
+| ALASSO (coordinate descent) | 772 | 5 × 16 | 20.1 |
 | ALASSO-FISTA | 26.8 | 1 × 32 | ALASSO row |
-| RFE-OLS | 7.39 | 1 × 16 | 2.74 |
+| RFE-OLS | 7.39 | 1 × 16 | 2.72 |
 
 With the same algorithm one consumer card is as fast as a 256-core node or up to 3 times faster on this
 small matrix. The larger factors for LASSO are mostly the change of algorithm. Two comparisons are fair and

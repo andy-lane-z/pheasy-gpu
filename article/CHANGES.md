@@ -360,6 +360,12 @@ derived numbers are in this repository.
   - *Consequences.* Figure 2f shows the third curve, Section 4.1 explains it, and `dev/test_official_options.py` (`LayerRotation`) keeps the 142
     constants. Times, memory and every other comparison refer to the present development version and do not change; for silicon the paper and pheasy-gpu count the same 2,239
     constants. The authors of pheasy should hear of this before the paper is submitted.
+* **LASSO on the GPU selected too large a penalty** (found by run R5a, 26 December 2026). For SrTiO3 with its own 6 Å cutoffs the fit on
+  the card had a force error of 10.4 meV/Å, the fit on the CPU 7.0. The GPU cross-validation stopped after 800 iterations per penalty (400 for
+  two-level matrices); the small penalties were then not converged and were left out of the selection. The GPU now has the limits
+  and the exact active-set solver of the CPU. The GPU code, run on a CPU with the same matrix and folds, now resolves 20 of 20 penalties
+  (8 before), keeps the same constants as the CPU solver, and the constants agree to 4e-13 (10 % before). LASSO and ALASSO times on
+  the GPU from before this change must not be used; OLS, RIDGE and RFE are not affected.
 * **Crystal pictures from structure files.** The coordinates are now in `figures/common/crystals/*.vasp` (Si, NaCl, SrTiO3, WS2, MoS2, MnIn2Se4, naphthalene)
   and no longer in the scripts; `common/render.py` draws them. The figures did not change (at most 1 of 255 color steps). Naphthalene is drawn
   with the structure measured at 298 K; the calculations used the relaxed cell of ref 25 (8.09, 5.92, 8.62 Å, 124.6°).
@@ -379,11 +385,26 @@ derived numbers are in this repository.
   of the official program of 25 December were taken while the machine was up to 1.4 times slower; they are replaced.
   The estimate for silicon to sixth order (about 6 h) uses the fastest time per cluster of up to four measurements; the slowest would give 10 h.
 
+## Seventeenth pass: first GPU times (26 December 2026)
+
+Runs R5a and R11 on four cores (Xeon E5-2680 v4) and one RTX 3090 of a host with other users.
+
+* **Filled.** Fig 3c (cutoff series, now from this host for all three programs), the GPU bars of Fig 3e, and Table 2, which has a new
+  part for the host with the GPU. The brackets in the abstract, the introduction, Section 4.3 and the conclusions are replaced by measured numbers.
+* **What the GPU gains.** Nothing on the small examples: starting it adds 2 to 3 s to the fit. MnIn2Se4 with 8 Å cutoffs: fit 59 to 26 s, whole run 86 to 53 s
+  (pheasy 581 s). LASSO fit of SrTiO3 with 6 Å cutoffs: 407 to 68 s. Fits of the MnIn2Se4 benchmark: LASSO 13 s and ALASSO 20 s,
+  21 and 38 times less than coordinate descent on a 256-core node.
+* **The LASSO fix holds on the card.** SrTiO3, 6 Å: force error 6.970408 meV/Å on the CPU and on the GPU, force constants equal to 1e-11.
+* **The constraint stage waited for other users.** For the sixth order of SrTiO3 the stage `-c` took 72, 105 and 650 s in three runs of the same command. It
+  decomposes thousands of small matrices, and BLAS used all threads for each; on busy cores the threads wait for each other. With four busy
+  processes on a four-core machine: 70 s, on one thread 8 s, idle 7 s either way. The stage now runs BLAS on one thread; the null spaces are identical
+  bit for bit. The times of `-c` for SrTiO3 from this host are left out (`gpu_host_times.csv`), and Fig 3d still shows the machine without a GPU.
+
 ## Placeholders still open
 
 * Authors, affiliations and e-mail.
 * GPU regression in other codes: none found, but the authors should confirm this for ALAMODE and TDEP.
-* GPU times on a host with idle cores (runs R5a and R11) and every GPU speedup.
+* SrTiO3 on the host with the GPU, whole run and order series (R5a, last part); CPU times of LASSO and ALASSO with the active-set solver (R11).
 * The force source for MnIn2Se4.
 * The naphthalene results (`RUNS_NEEDED.md`).
 * Acknowledgments (funding, disclosure of AI tools) and Supporting Information contents.
