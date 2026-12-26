@@ -2743,15 +2743,20 @@ class _BlockSolver:
     def _factorize(self, idx):
         if self.whole is None and 5 * idx.size >= 4 * len(self.G):
             try:
-                self.whole = _sb.cho_factor(self.G, lower=True, check_finite=False)[0]
-                pivots = np.diag(self.whole)
+                self.whole = self._cholesky()
+                pivots = self.whole.diagonal()
                 if pivots.min() < 1e-6 * pivots.max():
                     self.whole = ()
             except (np.linalg.LinAlgError, ValueError):
                 self.whole = ()
             if len(self.whole):
                 return self.start()
-        self._use(idx, _sb.cho_factor(self.G[np.ix_(idx, idx)], lower=True, overwrite_a=True, check_finite=False)[0])
+        self._use(idx, self._cholesky(idx))
+
+    def _cholesky(self, idx=None):
+        if idx is None:
+            return _sb.cho_factor(self.G, lower=True, check_finite=False)[0]
+        return _sb.cho_factor(self.G[np.ix_(idx, idx)], lower=True, overwrite_a=True, check_finite=False)[0]
 
     def _half(self, v, trans):
         return spla.solve_triangular(self.factor, v, lower=True, trans=trans, check_finite=False)
@@ -2788,7 +2793,7 @@ class _BlockSolver:
         left = None if own else self._left(idx)
         if left is None:
             if own:
-                self._use(idx, _sb.cho_factor(self.G[np.ix_(idx, idx)], lower=True, overwrite_a=True, check_finite=False)[0])
+                self._use(idx, self._cholesky(idx))
             else:
                 self._factorize(idx)
             left = np.setdiff1d(np.arange(self.set.size), self.place[idx], assume_unique=True)

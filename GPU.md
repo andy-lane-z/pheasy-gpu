@@ -1675,11 +1675,11 @@ else; set these first to reproduce them:
 
 | knob | default | effect |
 |---|---|---|
-| `PHEASY_CV_TOL` | `max(tol, 1e-3)` | GPU CV paths run at 1e-3, not the caller's `tol` (the CPU `_LassoCVIterative` path instead uses `tol` itself) |
-| `PHEASY_CV_MAX_ITER` | `min(max_iter, 400)` | resident two-level CV cap; the dense GPU `GpuLassoCV` uses `min(max_iter, 800)` and the CPU iterative path uses `max_iter` uncapped — the three backends do NOT share a CV budget, so a cross-backend alpha* comparison must set the env vars explicitly |
+| `PHEASY_CV_TOL` | `tol`; resident two-level path `max(tol, 1e-3)` | upper limit of the tolerance in the CV; every solve goes below a tenth of the L1 term of its penalty anyway |
+| `PHEASY_CV_MAX_ITER` | `max_iter` | iterations of one CV solve, all backends. Until 26 December 2026 the GPU paths stopped at 400 (resident) or 800 (dense): on ill-conditioned fits the small penalties stayed unresolved, were left out, and too large a penalty was selected |
 | `PHEASY_LASSO_DEBIAS` | LASSO `1`, ALASSO `0` | with `1`, `results["coef"]` is the OLS refit on the support, not the raw FISTA/CD solution |
 | `PHEASY_ALASSO_RIDGE_ALPHA` | `0` | ridge of the first estimate behind the ALASSO weights, on the scaled columns (1e-3 on the CPU and the dense GPU path until 25 December 2026; the resident path ignored it) |
-| `PHEASY_ACTIVE_SET_MAX` | `6000` | CPU: LASSO and ALASSO on a stored Gram matrix (`PHEASY_GRAM_MAX_GB`, 4) are solved exactly by an active set while at most this many constants are nonzero; above it, for a singular block, or with `0`, FISTA iterates. The active set needs a few linear solves per penalty. Silicon to sixth order (24,576 x 2,239, five folds, 37 penalties): 21 s and a KKT error of 3e-10 instead of about 200 s and 5e-5 |
+| `PHEASY_ACTIVE_SET_MAX` | `6000` | CPU and dense GPU path: LASSO and ALASSO on a stored Gram matrix (`PHEASY_GRAM_MAX_GB`, 4) are solved exactly by an active set while at most this many constants are nonzero; above it, for a singular block, or with `0`, FISTA iterates. The active set needs a few linear solves per penalty. Silicon to sixth order (24,576 x 2,239, five folds, 37 penalties): 21 s and a KKT error of 3e-10 instead of about 200 s and 5e-5 |
 
 Run a small case twice and diff:
 
@@ -1694,13 +1694,8 @@ diff <(grep -E "OLS|LASSO" gpu.out) <(grep -E "OLS|LASSO" cpu.out)
 OLS should match to ~1e-8 (same algorithm). LASSO/ALASSO match to ~1e-9..1e-7 in
 the sparse regime (nnz < 60%), degrading to ~1e-6 as nnz -> 100%. That is the
 joint relaxation of the two solvers' stopping criteria in the near-OLS regime,
-not a GPU-specific limit.  NOTE (verified by reading the defaults, not by a GPU
-run): the CPU `_LassoCVIterative` does NOT share the GPU CV caps -- it uses the
-caller's `tol`/`max_iter` (1e-4/20000 at the CLI defaults) while `GpuLassoCV` uses
-`max(tol,1e-3)`/`min(max_iter,800)` and `GpuTwoLevelLassoCV` uses
-`min(max_iter,400)`.  A CPU-vs-GPU alpha* comparison must set `PHEASY_CV_TOL` and
-`PHEASY_CV_MAX_ITER` explicitly on both sides, or the two runs are not solving the
-same CV problem. The fixed-alpha scan (`dev/alpha_scan.py`) measured
+not a GPU-specific limit.  CPU and
+GPU use the same limits in the CV since 26 December 2026. The fixed-alpha scan (`dev/alpha_scan.py`) measured
 LASSO |FISTA-CD|/|CD| 1.8e-10 -> 1.25e-6 as nnz ran 1.5% -> 98.5% on the c7 SM.
 The recheck's raw (debias-off) LASSO 3.5e-4 at ~92% nnz is a tol=1e-6 artifact,
 not a conditioning floor. To force the identical sklearn solver for a bit-exact

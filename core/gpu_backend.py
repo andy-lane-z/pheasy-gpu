@@ -1629,10 +1629,11 @@ def lasso_gram_footprint_bytes(n, m, reduce=False):
 
     A (n x m) + the largest validation slice (<= n/2 x m) + G_full, the fold's
     G_va temporary, G_tr and one Cholesky / eigvalsh workspace (4 m^2), plus
-    the Schur reduction (S, C) when an unpenalized block is eliminated.
+    the Schur reduction (S, C) when an unpenalized block is eliminated and the
+    factors of the active-set solver (2 m^2).
     """
     n, m = int(n), int(m)
-    return int(8 * (1.5 * n * m + (6.0 if reduce else 4.0) * m * m)) + 64 * 1024 ** 2
+    return int(8 * (1.5 * n * m + (8.0 if reduce else 6.0) * m * m)) + 64 * 1024 ** 2
 
 
 def _gram_ols_t(Gt, bt):
@@ -1725,6 +1726,7 @@ class _FreeBlockReductionT(object):
         self.s = s / d
         self.w = pw_t.index_select(0, self.P).to(dtype=S.dtype) / d
         self.lip = _power_lipschitz(self.S)
+        self.blocks = _block_solver_t(self.S)
 
     def to_full(self, z):
         import torch
@@ -1735,12 +1737,92 @@ class _FreeBlockReductionT(object):
         return x
 
 
+class _GramOnCard(object):
+    """The Gram matrix on the card as optimizer._active_set_lasso uses it: G @ x for NumPy vectors."""
+
+    def __init__(self, Gt):
+        self.Gt = Gt
+
+    def __matmul__(self, x):
+        return _to_numpy(self.Gt @ self.Gt.new_tensor(x))
+
+
+def _block_solver_t(Gt):
+    """optimizer._BlockSolver with the matrix, its factors and the triangular solves on the card."""
+    import torch
+    from .optimizer import _BlockSolver
+
+    class BlockSolverT(_BlockSolver):
+        def _use(self, idx, factor):
+            super()._use(idx, factor)
+            self.U, self.UU = factor.new_empty((0, idx.size)), factor.new_empty((0, 0))
+
+        def _at(self, idx):
+            return torch.as_tensor(idx, dtype=torch.long, device=self.G.device)
+
+        def _cholesky(self, idx=None):
+            M = self.G if idx is None else self.G.index_select(0, self._at(idx)).index_select(1, self._at(idx))
+            factor, info = torch.linalg.cholesky_ex(M)
+            if int(info) or not bool(torch.isfinite(factor.diagonal()).all()):
+                raise np.linalg.LinAlgError("not positive definite")
+            return factor
+
+        def _half(self, v, trans):
+            w = v if v.ndim == 2 else v.unsqueeze(1)
+            w = torch.linalg.solve_triangular(self.factor.mT if trans else self.factor, w, upper=bool(trans))
+            return w if v.ndim == 2 else w.squeeze(1)
+
+        def _hold(self, left):
+            new = left[self.row[left] < 0]
+            if new.size:
+                unit = self.G.new_zeros((self.set.size, new.size))
+                unit[self._at(new), torch.arange(new.size, device=unit.device)] = 1.0
+                n, total = self.held, self.held + new.size
+                if total > len(self.U):
+                    room = max(2 * total, 32)
+                    U, UU = self.G.new_empty((room, self.set.size)), self.G.new_empty((room, room))
+                    U[:n], UU[:n, :n] = self.U[:n], self.UU[:n, :n]
+                    self.U, self.UU = U, UU
+                self.U[n:total] = self._half(unit, 0).T
+                self.UU[n:total, :total] = self.U[n:total] @ self.U[:total].T
+                self.UU[:n, n:total] = self.UU[n:total, :n].T
+                self.row[new], self.held = np.arange(n, total), total
+            return self.row[left]
+
+        def solve(self, idx, rhs, own=False):
+            left = None if own else self._left(idx)
+            if left is None:
+                if own:
+                    self._use(idx, self._cholesky(idx))
+                else:
+                    self._factorize(idx)
+                left = np.setdiff1d(np.arange(self.set.size), self.place[idx], assume_unique=True)
+            where = self._at(self.place[idx])
+            full = self.G.new_zeros(self.set.size)
+            full[where] = self.G.new_tensor(rhs)
+            w = self._half(full, 0)
+            if left.size:
+                at = self._at(self._hold(left))
+                L, info = torch.linalg.cholesky_ex(self.UU.index_select(0, at).index_select(1, at))
+                if int(info):
+                    raise np.linalg.LinAlgError("not positive definite")
+                U = self.U[:self.held]
+                push = self.G.new_zeros(self.held)
+                push[at] = torch.cholesky_solve((U @ w)[at].unsqueeze(1), L).squeeze(1)
+                w = w - push @ U
+            return _to_numpy(self._half(w, 1)[where])
+
+    return BlockSolverT(Gt)
+
+
 def _fista_gram(Gt, bt, alpha, x0=None, max_iter=3000, tol=1e-7,
                 lipschitz=None, penalty_weights=None, n_samples=None, _info=None,
-                alpha_tol_ratio=None, quiet=False):
+                alpha_tol_ratio=None, quiet=False, blocks=None):
     """FISTA LASSO on the precomputed Gram: min 0.5||Ax-y||^2 + alpha sum w|x|.
 
-    Mirrors optimizer._fista_lasso (Gram path) on GPU tensors (same fixed point).
+    Mirrors optimizer._fista_lasso (Gram path) on GPU tensors (same fixed point): up to
+    PHEASY_ACTIVE_SET_MAX constants the exact active-set solution, FISTA where that does not work.
+    blocks: _block_solver_t(Gt), kept between penalties.
     Returns (x, n_iter) with x a GPU tensor.
 
     The adaptive-restart overshoot check needs one host scalar per iteration;
@@ -1813,6 +1895,21 @@ def _fista_gram(Gt, bt, alpha, x0=None, max_iter=3000, tol=1e-7,
         gx = Gt @ coef
         return float((0.5 * torch.dot(coef, gx) - torch.dot(bt, coef)
                       + (penalty * coef.abs()).sum()).item())
+
+    from .optimizer import _active_set_lasso, _active_set_max
+    if _active_set_max() > 0 and Gt.dtype == torch.float64:
+        pen = _to_numpy(penalty) if isinstance(penalty, torch.Tensor) else penalty
+        exact = _active_set_lasso(_GramOnCard(Gt), _to_numpy(bt), np.broadcast_to(pen, (n,)), _to_numpy(x),
+                                  _active_set_max(), blocks=blocks if blocks is not None else _block_solver_t(Gt))
+        if exact is not None:
+            x = Gt.new_tensor(exact[0])
+            kkt = kkt_relative(x)
+            if np.isfinite(kkt) and kkt <= max(tol, 1e-10):
+                if _info is not None:
+                    _info.update(n_iter=exact[1], converged=True, kkt_relative=kkt, stop_reason="active_set",
+                                 lipschitz=lipschitz, lipschitz_inflations=0, penalty_relative=_pen_rel,
+                                 tol_effective=float(tol), resolved=bool(kkt <= _pen_rel))
+                return x, exact[1]
 
     converged = False
     kkt = float("inf")
@@ -1981,10 +2078,10 @@ class GpuLassoCV(object):
         b_full = At.T @ yt
         self.alphas = _fit_ckpt().agree("LASSO grid", self.alphas)
 
-        cv_tol = float(os.environ.get(
-            "PHEASY_CV_TOL", str(max(float(self.tol), 1e-3))))
-        cv_max_iter = int(os.environ.get(
-            "PHEASY_CV_MAX_ITER", str(min(self.max_iter, 800))))
+        # The defaults of the CPU solver.  A cap of 800 left the small penalties of ill-conditioned
+        # fits unresolved; they were excluded and a penalty that is too large was selected.
+        cv_tol = float(os.environ.get("PHEASY_CV_TOL", str(float(self.tol))))
+        cv_max_iter = int(os.environ.get("PHEASY_CV_MAX_ITER", str(self.max_iter)))
 
         # [FIX CV-RES] alpha-resolved CV (see optimizer._cv_alpha_aware_cfg)
         from .optimizer import (_cv_alpha_aware_cfg, _select_cv_alpha,
@@ -2035,12 +2132,12 @@ class GpuLassoCV(object):
             y_va = yt[va_t]
             G_tr = G_full - A_va.T @ A_va
             b_tr = b_full - A_va.T @ y_va
-            red = lip = None
+            red = lip = blocks = None
             if _reduce:
                 # [HARM_DENSE] each fold from ITS OWN training Gram (no leak)
                 red = _FreeBlockReductionT(G_tr, b_tr, _free_t, pw)
             else:
-                lip = _power_lipschitz(G_tr)
+                lip, blocks = _power_lipschitz(G_tr), _block_solver_t(G_tr)
             st = fold_state[k]
             x_k = fold_x[k]
             m_k = np.full(len(alphas_desc), np.nan)
@@ -2054,14 +2151,14 @@ class GpuLassoCV(object):
                                             max_iter=cv_max_iter, tol=cv_tol,
                                             lipschitz=red.lip, penalty_weights=red.w,
                                             n_samples=len(tr), _info=_fold_info,
-                                            alpha_tol_ratio=_ratio, quiet=True)
+                                            alpha_tol_ratio=_ratio, quiet=True, blocks=red.blocks)
                     coef_full = red.to_full(coef)
                 else:
                     coef, nit = _fista_gram(G_tr, b_tr, float(alpha), x0=x_k,
                                             max_iter=cv_max_iter, tol=cv_tol,
                                             lipschitz=lip, penalty_weights=pw,
                                             n_samples=len(tr), _info=_fold_info,
-                                            alpha_tol_ratio=_ratio, quiet=True)
+                                            alpha_tol_ratio=_ratio, quiet=True, blocks=blocks)
                     coef_full = coef
                 x_k = coef
                 _cv_max_n_iter = max(_cv_max_n_iter, nit)
@@ -2172,9 +2269,11 @@ class GpuLassoCV(object):
             if _reduce:
                 red_full = _FreeBlockReductionT(G_full, b_full, _free_t, pw)
                 S_f, s_f, lip_f, pw_f = red_full.S, red_full.s, red_full.lip, red_full.w
+                blocks_f = red_full.blocks
             else:
                 red_full = None
                 S_f, s_f, lip_f, pw_f = G_full, b_full, _power_lipschitz(G_full), pw
+                blocks_f = _block_solver_t(G_full)
             # full-data descending warm-start path down to alpha* only (the
             # path below alpha* is never used)
             def path_and_refit():
@@ -2184,13 +2283,13 @@ class GpuLassoCV(object):
                                               max_iter=cv_max_iter, tol=cv_tol,
                                               lipschitz=lip_f, penalty_weights=pw_f,
                                               n_samples=n_samples, _info={},
-                                              alpha_tol_ratio=_ratio, quiet=True)
+                                              alpha_tol_ratio=_ratio, quiet=True, blocks=blocks_f)
                     largest = max(largest, nit)
                 z, nit = _fista_gram(S_f, s_f, self.alpha_, x0=x_full,
                                      max_iter=self.max_iter, tol=float(self.tol),
                                      lipschitz=lip_f, penalty_weights=pw_f,
                                      n_samples=n_samples, _info=info,
-                                     alpha_tol_ratio=_ratio)
+                                     alpha_tol_ratio=_ratio, blocks=blocks_f)
                 return {"x": z, "info": info, "n_iter": nit, "path_n_iter": largest}
             done = _fit_ckpt().step("LASSO path and refit, dense on a card",
                                   {"alphas": self.alphas[best_i:], "weights": _wkey, "path": [cv_max_iter, cv_tol]},
@@ -4272,9 +4371,7 @@ def _fista_floor_cfg(auto_floor=None, max_iter=None):
     the constants above).  PHEASY_FISTA_FLOOR_MAX is where stopping early wins
     over certifying a tolerance this precision cannot express.
 
-    auto_floor=False is for the callers where hitting the cap is BY DESIGN (CV
-    folds, the alpha path walk): there the cheap approximate solve is the point
-    and the hit-cap diagnostic is information, not waste.
+    auto_floor=False switches it off for one call.
     """
     def _num(name, default):
         try:
@@ -4310,8 +4407,11 @@ def _fista_twolevel(A, y, alpha, x0, max_iter, tol, lipschitz, rows=None, penalt
     Masked residuals give the exact training objective without fold CSR copies.
 
     auto_floor: run the measured-floor valve (see _fista_floor_cfg).  None =
-    follow PHEASY_FISTA_AUTO_FLOOR (default on), False = never valve (CV/path).
+    follow PHEASY_FISTA_AUTO_FLOOR (default on), False = never valve.
+    quiet: no warnings (CV folds, which report through `resolved`).
     """
+    import warnings
+    warn = (lambda *_a, **_k: None) if quiet else warnings.warn
     torch = A.torch
     n = A.shape[0] if rows is None else rows.numel()
     if alpha < 0 or not np.isfinite(alpha):
@@ -4440,8 +4540,7 @@ def _fista_twolevel(A, y, alpha, x0, max_iter, tol, lipschitz, rows=None, penalt
             # flat, and certifying that as a measured floor would label a
             # step-size failure as a precision limit.
             if not bool(torch.isfinite(L).item()) or n_inflate >= _max_inflate:
-                import warnings
-                warnings.warn(
+                warn(
                     "FISTA step-size estimate diverged: lipschitz=%g (finite=%s) "
                     "after %d inflations in %s (budget %d).  Backtracking doubled L "
                     "every time the objective rose, i.e. it is chasing rounding "
@@ -4471,8 +4570,7 @@ def _fista_twolevel(A, y, alpha, x0, max_iter, tol, lipschitz, rows=None, penalt
                 if measured_floor <= _floor_max:
                     accepted = min(measured_floor * (1.0 + _floor_margin), _floor_max)
                     if accepted > tol_eff:
-                        import warnings
-                        warnings.warn(
+                        warn(
                             "FISTA cannot reach tol=%g in %s: the relative KKT "
                             "certificate improved by less than %g%% in every "
                             "%d-iteration check for the last %d iterations "
@@ -4492,8 +4590,7 @@ def _fista_twolevel(A, y, alpha, x0, max_iter, tol, lipschitz, rows=None, penalt
                     x = best_x
                     stop_reason = "converged_measured_floor"
                     break
-                import warnings
-                warnings.warn(
+                warn(
                     "FISTA stalled at relative KKT=%g, past "
                     "PHEASY_FISTA_FLOOR_MAX=%g: this precision cannot certify any "
                     "meaningful tolerance here, so the run stops at iteration %d "
@@ -4525,9 +4622,8 @@ def _fista_twolevel(A, y, alpha, x0, max_iter, tol, lipschitz, rows=None, penalt
                 tol_effective=tol_eff, measured_floor=measured_floor,
                 stall_points=int(_stall_limit), penalty_relative=_pen_rel,
                 resolved=bool(np.isfinite(value) and value <= _pen_rel))
-    if not converged and not quiet:
-        import warnings
-        warnings.warn("Resident FISTA did not converge: iterations=%d, relative KKT=%g, tol=%g"
+    if not converged:
+        warn("Resident FISTA did not converge: iterations=%d, relative KKT=%g, tol=%g"
                       " (stop_reason=%s)" %
                       (n_iter, value, tol, stop_reason), RuntimeWarning, stacklevel=2)
     return x, info
@@ -4971,12 +5067,10 @@ class GpuTwoLevelLassoCV(GpuLassoCV):
         self.alphas = _fit_ckpt().agree("LASSO grid", self.alphas)
         _wkey = _fit_ckpt().digest(penalty_weights)
         cv_tol = float(os.environ.get("PHEASY_CV_TOL", str(max(self.tol, 1e-3))))
-        # CV only needs the MSE *ranking* across alphas, not a tight solution per
-        # alpha. The mid-grid alphas (the sparse->dense transition) converge
-        # extremely slowly under FISTA and hit the cap with KKT ~1e-2 either way;
-        # 400 vs 800 iterations leaves the selected alpha unchanged on c2.6
-        # (5 seeds + full 99792 rows) while ~halving CV wall time.
-        cv_cap = int(os.environ.get("PHEASY_CV_MAX_ITER", str(min(self.max_iter, 400))))
+        # Every penalty must be resolved (KKT residual below its L1 term) or it is left out of the
+        # selection.  A cap of 400 left the small penalties of ill-conditioned fits unresolved, and a
+        # penalty that is too large was selected; the solver stops by itself when it no longer improves.
+        cv_cap = int(os.environ.get("PHEASY_CV_MAX_ITER", str(self.max_iter)))
         if cv_cap < 1 or cv_tol <= 0:
             raise ValueError("CV max_iter and tol must be positive")
         # [FIX CV-RES] alpha-resolved CV: every (alpha, fold) solve must push its
@@ -5046,15 +5140,13 @@ class GpuTwoLevelLassoCV(GpuLassoCV):
                                                       if st["on_plateau"] else
                                                       "below the solver's resolution")))
                             continue
-                        # CV folds are a capped, ranking-only approximation by design:
-                        # hitting the cap is information (see _cv_hit_cap), not waste.
                         x, info = _recorded_solve(
                             "LASSO fold %d" % (k + 1),
                             {"alpha": alpha, "x0": x, "weights": _wkey, "tol": cv_tol}, cv_cap, target,
                             lambda: _fista_twolevel(worker, target, alpha, x,
                                                     cv_cap, cv_tol, estimate, trt,
                                                     penalty_weights=pw_dev, n_samples=int(trt.numel()),
-                                                    auto_floor=False, alpha_tol_ratio=_ratio,
+                                                    alpha_tol_ratio=_ratio,
                                                     quiet=True), keep_last=False)
                         err = worker.matvec(x)[vat] - target[vat]
                         values[j] = float(err.square().mean().item())
@@ -5197,13 +5289,11 @@ class GpuTwoLevelLassoCV(GpuLassoCV):
             # Preserve independent full-data descending warm-start path.
             x = None if x_top is None else x_top.clone()   # [HARM_DENSE] exact at the top
             for i in range(len(self.alphas) - 1, best_i - 1, -1):
-                # The alpha-path walk is warm-started and capped on purpose (each
-                # alpha only needs to be roughly right to rank the grid).
                 x, path_info = _recorded_solve(
                     "LASSO path", {"alpha": self.alphas[i], "x0": x, "weights": _wkey, "tol": cv_tol}, cv_cap, yt,
                     lambda: _fista_twolevel(op, yt, float(self.alphas[i]), x, cv_cap, cv_tol, L,
                                             penalty_weights=penalty_weights, n_samples=A.shape[0],
-                                            auto_floor=False, alpha_tol_ratio=_ratio,
+                                            alpha_tol_ratio=_ratio,
                                             quiet=True), keep_last=False)
                 print("[gpu_resident] full-path alpha=%.6e n_iter=%d kkt=%.3e converged=%s elapsed=%.2fs" %
                       (self.alphas[i], path_info["n_iter"], path_info["kkt_relative"],

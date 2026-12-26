@@ -360,6 +360,12 @@ derived numbers are in this repository.
   - *Consequences.* Figure 2f shows the third curve, Section 4.1 explains it, and `dev/test_official_options.py` (`LayerRotation`) keeps the 142
     constants. Times, memory and every other comparison refer to the present development version and do not change; for silicon the paper and pheasy-gpu count the same 2,239
     constants. The authors of pheasy should hear of this before the paper is submitted.
+* **LASSO on the GPU selected too large a penalty** (found by run R5a, 26 December 2026). For SrTiO3 with its own 6 Å cutoffs the fit on
+  the card had a force error of 10.4 meV/Å, the fit on the CPU 7.0. The GPU cross-validation stopped after 800 iterations per penalty (400 for
+  two-level matrices); the small penalties were then not converged and were left out of the selection. The GPU now has the limits
+  and the exact active-set solver of the CPU. The GPU code, run on a CPU with the same matrix and folds, now resolves 20 of 20 penalties
+  (8 before), keeps the same constants as the CPU solver, and the constants agree to 4e-13 (10 % before). LASSO and ALASSO times on
+  the GPU from before this change must not be used; OLS, RIDGE and RFE are not affected.
 * **Crystal pictures from structure files.** The coordinates are now in `figures/common/crystals/*.vasp` (Si, NaCl, SrTiO3, WS2, MoS2, MnIn2Se4, naphthalene)
   and no longer in the scripts; `common/render.py` draws them. The figures did not change (at most 1 of 255 color steps). Naphthalene is drawn
   with the structure measured at 298 K; the calculations used the relaxed cell of ref 25 (8.09, 5.92, 8.62 Å, 124.6°).

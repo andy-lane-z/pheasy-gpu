@@ -56,6 +56,8 @@ python article/figures/build_all.py fig1 fig2 fig3
   limit through the scheduler, because the official version needs more than 15 GB for the full SrTiO3 example.
 * 0.0.2 needs `numpy<2`; it builds the sensing matrix on one core and may hit `--limit`. That is a result too.
 * The program that comes first (`dev`) is the reference of `accuracy.csv`.
+* LASSO and ALASSO on the GPU: only with the version that solves them exactly (after 26 December 2026). Before, the fit on the card selected
+  too large a penalty for the full SrTiO3 example (10.4 instead of 7.0 meV/Å). `ours` and `gpu` must have the same RMSE.
 * Use a commit of 26 December 2026 or later. Before the 25th the penalties of the full SrTiO3 example meant something else
   than in the official pheasy; since the 26th more OLS fits are solved directly and the output files are written faster.
 * Every option of the official program, about ten minutes, no GPU:
