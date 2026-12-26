@@ -1,0 +1,227 @@
+# Figure 4d. Known answer for the silicon example: 4 x 4 x 4 supercell, FC3 cutoff 7.2 A, 716 free constants, 8 configurations.
+# Forces = matrix x known constants + random noise with the standard deviation of the DFT misfit, ten draws. Every program gets the same numbers.
+# truth: sparse = 245 nonzero constants (pheasy A-LASSO fit of the DFT forces), dense = 716 (OLS fit); kappa 103.26 and 85.17 W/m/K.
+# program: pheasy = official development version 555e64a (standardized, 20 penalties 1e-7..1e-3, 4 folds).
+# kept: nonzero constants. force_error_pct: relative error on configurations 9 and 10, without noise.
+# kappa_ratio: kappa of the fit / kappa of the known constants, phono3py 4.15.0, 300 K, 9 x 9 x 9 mesh, relaxation-time approximation.
+truth,draw,method,program,variant,kept,force_error_pct,kappa_ratio
+sparse,0,OLS,pheasy-gpu,,716,0.1203,0.9204
+sparse,1,OLS,pheasy-gpu,,716,0.1173,0.8369
+sparse,2,OLS,pheasy-gpu,,716,0.1220,0.8582
+sparse,3,OLS,pheasy-gpu,,716,0.1140,0.9216
+sparse,4,OLS,pheasy-gpu,,716,0.1169,0.8282
+sparse,5,OLS,pheasy-gpu,,716,0.1245,0.8331
+sparse,6,OLS,pheasy-gpu,,716,0.1304,0.7074
+sparse,7,OLS,pheasy-gpu,,716,0.1145,0.8219
+sparse,8,OLS,pheasy-gpu,,716,0.1161,0.9084
+sparse,9,OLS,pheasy-gpu,,716,0.1108,0.8341
+dense,0,OLS,pheasy-gpu,,716,0.1203,0.9184
+dense,1,OLS,pheasy-gpu,,716,0.1173,0.9044
+dense,2,OLS,pheasy-gpu,,716,0.1220,1.0130
+dense,3,OLS,pheasy-gpu,,716,0.1140,0.9438
+dense,4,OLS,pheasy-gpu,,716,0.1169,0.8887
+dense,5,OLS,pheasy-gpu,,716,0.1245,0.8489
+dense,6,OLS,pheasy-gpu,,716,0.1304,0.7588
+dense,7,OLS,pheasy-gpu,,716,0.1145,0.9324
+dense,8,OLS,pheasy-gpu,,716,0.1161,0.9809
+dense,9,OLS,pheasy-gpu,,716,0.1108,0.8927
+sparse,0,LASSO,pheasy-gpu,refit,264,0.0937,0.9725
+sparse,1,LASSO,pheasy-gpu,refit,256,0.0932,0.9630
+sparse,2,LASSO,pheasy-gpu,refit,251,0.0887,0.9603
+sparse,3,LASSO,pheasy-gpu,refit,257,0.0881,0.9940
+sparse,4,LASSO,pheasy-gpu,refit,159,0.0782,0.9850
+sparse,5,LASSO,pheasy-gpu,refit,270,0.0948,0.9552
+sparse,6,LASSO,pheasy-gpu,refit,256,0.0900,0.7827
+sparse,7,LASSO,pheasy-gpu,refit,269,0.0882,0.9342
+sparse,8,LASSO,pheasy-gpu,refit,167,0.0817,1.0097
+sparse,9,LASSO,pheasy-gpu,refit,237,0.0817,0.8869
+dense,0,LASSO,pheasy-gpu,refit,481,0.1198,0.9991
+dense,1,LASSO,pheasy-gpu,refit,454,0.1196,0.9723
+dense,2,LASSO,pheasy-gpu,refit,493,0.1200,1.0063
+dense,3,LASSO,pheasy-gpu,refit,480,0.1148,1.0512
+dense,4,LASSO,pheasy-gpu,refit,486,0.1171,0.9554
+dense,5,LASSO,pheasy-gpu,refit,477,0.1230,0.9279
+dense,6,LASSO,pheasy-gpu,refit,565,0.1270,0.7813
+dense,7,LASSO,pheasy-gpu,refit,462,0.1171,1.0013
+dense,8,LASSO,pheasy-gpu,refit,476,0.1162,1.0256
+dense,9,LASSO,pheasy-gpu,refit,454,0.1110,0.9312
+sparse,0,LASSO,pheasy-gpu,no refit,264,0.0729,1.0444
+sparse,1,LASSO,pheasy-gpu,no refit,256,0.0745,1.0160
+sparse,2,LASSO,pheasy-gpu,no refit,251,0.0724,1.0176
+sparse,3,LASSO,pheasy-gpu,no refit,257,0.0647,1.0566
+sparse,4,LASSO,pheasy-gpu,no refit,159,0.0781,1.0772
+sparse,5,LASSO,pheasy-gpu,no refit,270,0.0678,1.0175
+sparse,6,LASSO,pheasy-gpu,no refit,256,0.0692,0.9070
+sparse,7,LASSO,pheasy-gpu,no refit,269,0.0663,0.9709
+sparse,8,LASSO,pheasy-gpu,no refit,167,0.0784,1.0429
+sparse,9,LASSO,pheasy-gpu,no refit,237,0.0638,0.9848
+dense,0,LASSO,pheasy-gpu,no refit,481,0.1126,1.1789
+dense,1,LASSO,pheasy-gpu,no refit,454,0.1147,1.1259
+dense,2,LASSO,pheasy-gpu,no refit,493,0.1123,1.1474
+dense,3,LASSO,pheasy-gpu,no refit,480,0.1080,1.1648
+dense,4,LASSO,pheasy-gpu,no refit,486,0.1111,1.1443
+dense,5,LASSO,pheasy-gpu,no refit,477,0.1056,1.0700
+dense,6,LASSO,pheasy-gpu,no refit,565,0.1075,0.8738
+dense,7,LASSO,pheasy-gpu,no refit,462,0.1113,1.1385
+dense,8,LASSO,pheasy-gpu,no refit,476,0.1128,1.1955
+dense,9,LASSO,pheasy-gpu,no refit,454,0.1077,1.0575
+sparse,0,ALASSO,pheasy-gpu,,255,0.0780,1.0268
+sparse,1,ALASSO,pheasy-gpu,,231,0.0744,0.9954
+sparse,2,ALASSO,pheasy-gpu,,251,0.0739,0.9810
+sparse,3,ALASSO,pheasy-gpu,,239,0.0686,1.0083
+sparse,4,ALASSO,pheasy-gpu,,210,0.0670,1.0128
+sparse,5,ALASSO,pheasy-gpu,,266,0.0711,1.0121
+sparse,6,ALASSO,pheasy-gpu,,220,0.0691,0.8766
+sparse,7,ALASSO,pheasy-gpu,,206,0.0643,0.9707
+sparse,8,ALASSO,pheasy-gpu,,195,0.0713,1.0115
+sparse,9,ALASSO,pheasy-gpu,,198,0.0641,0.9752
+dense,0,ALASSO,pheasy-gpu,,416,0.1102,1.0696
+dense,1,ALASSO,pheasy-gpu,,395,0.1111,1.0468
+dense,2,ALASSO,pheasy-gpu,,470,0.1110,1.0817
+dense,3,ALASSO,pheasy-gpu,,427,0.1051,1.1098
+dense,4,ALASSO,pheasy-gpu,,410,0.1073,1.0124
+dense,5,ALASSO,pheasy-gpu,,428,0.1081,1.0285
+dense,6,ALASSO,pheasy-gpu,,426,0.1099,0.8492
+dense,7,ALASSO,pheasy-gpu,,413,0.1101,1.0948
+dense,8,ALASSO,pheasy-gpu,,421,0.1108,1.1276
+dense,9,ALASSO,pheasy-gpu,,403,0.1075,0.9938
+sparse,0,ALASSO,pheasy-gpu,weights from ridge 1e-3 (before),257,0.0809,1.0440
+sparse,1,ALASSO,pheasy-gpu,weights from ridge 1e-3 (before),208,0.0741,1.0448
+sparse,2,ALASSO,pheasy-gpu,weights from ridge 1e-3 (before),178,0.0730,1.0016
+sparse,3,ALASSO,pheasy-gpu,weights from ridge 1e-3 (before),217,0.0698,1.0124
+sparse,4,ALASSO,pheasy-gpu,weights from ridge 1e-3 (before),168,0.0669,1.0550
+sparse,5,ALASSO,pheasy-gpu,weights from ridge 1e-3 (before),232,0.0692,1.0029
+sparse,6,ALASSO,pheasy-gpu,weights from ridge 1e-3 (before),235,0.0722,0.9039
+sparse,7,ALASSO,pheasy-gpu,weights from ridge 1e-3 (before),217,0.0656,0.9761
+sparse,8,ALASSO,pheasy-gpu,weights from ridge 1e-3 (before),173,0.0736,1.0169
+sparse,9,ALASSO,pheasy-gpu,weights from ridge 1e-3 (before),205,0.0712,0.9941
+dense,0,ALASSO,pheasy-gpu,weights from ridge 1e-3 (before),393,0.1150,1.0962
+dense,1,ALASSO,pheasy-gpu,weights from ridge 1e-3 (before),354,0.1159,1.0809
+dense,2,ALASSO,pheasy-gpu,weights from ridge 1e-3 (before),427,0.1139,1.0912
+dense,3,ALASSO,pheasy-gpu,weights from ridge 1e-3 (before),421,0.1124,1.1011
+dense,4,ALASSO,pheasy-gpu,weights from ridge 1e-3 (before),400,0.1099,1.0456
+dense,5,ALASSO,pheasy-gpu,weights from ridge 1e-3 (before),383,0.1128,1.0689
+dense,6,ALASSO,pheasy-gpu,weights from ridge 1e-3 (before),418,0.1102,0.8703
+dense,7,ALASSO,pheasy-gpu,weights from ridge 1e-3 (before),402,0.1103,1.1024
+dense,8,ALASSO,pheasy-gpu,weights from ridge 1e-3 (before),371,0.1162,1.1459
+dense,9,ALASSO,pheasy-gpu,weights from ridge 1e-3 (before),404,0.1114,1.0053
+sparse,0,ALASSO,pheasy-gpu,refit,255,0.1043,0.9689
+sparse,1,ALASSO,pheasy-gpu,refit,231,0.0977,0.9246
+sparse,2,ALASSO,pheasy-gpu,refit,251,0.1005,0.9457
+sparse,3,ALASSO,pheasy-gpu,refit,239,0.0927,0.9788
+sparse,4,ALASSO,pheasy-gpu,refit,210,0.0897,0.8908
+sparse,5,ALASSO,pheasy-gpu,refit,266,0.1015,0.9340
+sparse,6,ALASSO,pheasy-gpu,refit,220,0.0935,0.7643
+sparse,7,ALASSO,pheasy-gpu,refit,206,0.0872,0.8969
+sparse,8,ALASSO,pheasy-gpu,refit,195,0.0875,0.9508
+sparse,9,ALASSO,pheasy-gpu,refit,198,0.0835,0.8667
+dense,0,ALASSO,pheasy-gpu,refit,416,0.1209,0.9427
+dense,1,ALASSO,pheasy-gpu,refit,395,0.1222,0.9595
+dense,2,ALASSO,pheasy-gpu,refit,470,0.1233,1.0073
+dense,3,ALASSO,pheasy-gpu,refit,427,0.1140,1.0378
+dense,4,ALASSO,pheasy-gpu,refit,410,0.1197,0.9337
+dense,5,ALASSO,pheasy-gpu,refit,428,0.1222,0.9177
+dense,6,ALASSO,pheasy-gpu,refit,426,0.1249,0.7732
+dense,7,ALASSO,pheasy-gpu,refit,413,0.1159,1.0110
+dense,8,ALASSO,pheasy-gpu,refit,421,0.1185,1.0128
+dense,9,ALASSO,pheasy-gpu,refit,403,0.1132,0.9332
+sparse,0,RFE-OLS,pheasy-gpu,,197,0.0990,0.9586
+sparse,1,RFE-OLS,pheasy-gpu,,145,0.0852,0.9441
+sparse,2,RFE-OLS,pheasy-gpu,,189,0.0923,0.9334
+sparse,3,RFE-OLS,pheasy-gpu,,197,0.0910,0.9316
+sparse,4,RFE-OLS,pheasy-gpu,,175,0.0884,0.9265
+sparse,5,RFE-OLS,pheasy-gpu,,175,0.0874,0.9297
+sparse,6,RFE-OLS,pheasy-gpu,,150,0.0855,0.8841
+sparse,7,RFE-OLS,pheasy-gpu,,182,0.0871,0.9359
+sparse,8,RFE-OLS,pheasy-gpu,,175,0.0876,0.9427
+sparse,9,RFE-OLS,pheasy-gpu,,156,0.0828,0.9661
+dense,0,RFE-OLS,pheasy-gpu,,231,0.1295,1.0488
+dense,1,RFE-OLS,pheasy-gpu,,241,0.1239,1.0177
+dense,2,RFE-OLS,pheasy-gpu,,286,0.1239,1.0119
+dense,3,RFE-OLS,pheasy-gpu,,251,0.1221,1.0507
+dense,4,RFE-OLS,pheasy-gpu,,299,0.1218,0.9076
+dense,5,RFE-OLS,pheasy-gpu,,262,0.1330,1.0458
+dense,6,RFE-OLS,pheasy-gpu,,274,0.1332,0.8119
+dense,7,RFE-OLS,pheasy-gpu,,262,0.1262,1.0894
+dense,8,RFE-OLS,pheasy-gpu,,241,0.1305,1.0209
+dense,9,RFE-OLS,pheasy-gpu,,274,0.1227,0.9799
+sparse,0,RFE-OLS-TSQR,pheasy-gpu,,251,0.1083,0.9868
+sparse,1,RFE-OLS-TSQR,pheasy-gpu,,231,0.0999,0.8612
+sparse,2,RFE-OLS-TSQR,pheasy-gpu,,251,0.1049,0.9093
+sparse,3,RFE-OLS-TSQR,pheasy-gpu,,241,0.0968,0.9704
+sparse,4,RFE-OLS-TSQR,pheasy-gpu,,241,0.0955,0.9207
+sparse,5,RFE-OLS-TSQR,pheasy-gpu,,286,0.1107,0.9525
+sparse,6,RFE-OLS-TSQR,pheasy-gpu,,274,0.1069,0.8020
+sparse,7,RFE-OLS-TSQR,pheasy-gpu,,231,0.0938,0.8785
+sparse,8,RFE-OLS-TSQR,pheasy-gpu,,205,0.0925,0.9721
+sparse,9,RFE-OLS-TSQR,pheasy-gpu,,231,0.0930,0.8840
+dense,0,RFE-OLS-TSQR,pheasy-gpu,,373,0.1238,0.9621
+dense,1,RFE-OLS-TSQR,pheasy-gpu,,312,0.1238,0.9578
+dense,2,RFE-OLS-TSQR,pheasy-gpu,,408,0.1265,0.9825
+dense,3,RFE-OLS-TSQR,pheasy-gpu,,408,0.1117,0.9986
+dense,4,RFE-OLS-TSQR,pheasy-gpu,,357,0.1202,0.8781
+dense,5,RFE-OLS-TSQR,pheasy-gpu,,390,0.1251,0.8524
+dense,6,RFE-OLS-TSQR,pheasy-gpu,,390,0.1270,0.7653
+dense,7,RFE-OLS-TSQR,pheasy-gpu,,357,0.1208,1.0035
+dense,8,RFE-OLS-TSQR,pheasy-gpu,,390,0.1226,1.0291
+dense,9,RFE-OLS-TSQR,pheasy-gpu,,373,0.1174,0.9443
+sparse,0,LASSO,pheasy,tolerance 1e-4 (default),33,0.7891,0.9064
+sparse,1,LASSO,pheasy,tolerance 1e-4 (default),34,0.7921,0.9152
+sparse,2,LASSO,pheasy,tolerance 1e-4 (default),34,0.7903,0.9054
+sparse,3,LASSO,pheasy,tolerance 1e-4 (default),33,0.7962,0.9092
+sparse,4,LASSO,pheasy,tolerance 1e-4 (default),34,0.7930,0.9060
+sparse,5,LASSO,pheasy,tolerance 1e-4 (default),34,0.7899,0.9124
+sparse,6,LASSO,pheasy,tolerance 1e-4 (default),34,0.7907,0.9085
+sparse,7,LASSO,pheasy,tolerance 1e-4 (default),34,0.7899,0.9046
+sparse,8,LASSO,pheasy,tolerance 1e-4 (default),33,0.7931,0.8982
+sparse,9,LASSO,pheasy,tolerance 1e-4 (default),34,0.7950,0.9059
+dense,0,LASSO,pheasy,tolerance 1e-4 (default),33,0.8123,1.1057
+dense,1,LASSO,pheasy,tolerance 1e-4 (default),34,0.8150,1.1127
+dense,2,LASSO,pheasy,tolerance 1e-4 (default),34,0.8131,1.1004
+dense,3,LASSO,pheasy,tolerance 1e-4 (default),34,0.8190,1.1067
+dense,4,LASSO,pheasy,tolerance 1e-4 (default),34,0.8141,1.1037
+dense,5,LASSO,pheasy,tolerance 1e-4 (default),34,0.8127,1.1091
+dense,6,LASSO,pheasy,tolerance 1e-4 (default),34,0.8137,1.1030
+dense,7,LASSO,pheasy,tolerance 1e-4 (default),34,0.8127,1.1010
+dense,8,LASSO,pheasy,tolerance 1e-4 (default),34,0.8165,1.0955
+dense,9,LASSO,pheasy,tolerance 1e-4 (default),34,0.8160,1.1032
+sparse,0,LASSO,pheasy,tolerance 1e-8,226,0.0778,1.0548
+sparse,1,LASSO,pheasy,tolerance 1e-8,221,0.0841,1.0251
+sparse,2,LASSO,pheasy,tolerance 1e-8,215,0.0791,1.0303
+sparse,3,LASSO,pheasy,tolerance 1e-8,333,0.0716,1.0420
+sparse,4,LASSO,pheasy,tolerance 1e-8,235,0.0779,1.0752
+sparse,5,LASSO,pheasy,tolerance 1e-8,233,0.0731,1.0236
+sparse,6,LASSO,pheasy,tolerance 1e-8,227,0.0771,0.9298
+sparse,7,LASSO,pheasy,tolerance 1e-8,226,0.0728,0.9786
+sparse,8,LASSO,pheasy,tolerance 1e-8,218,0.0822,1.0386
+sparse,9,LASSO,pheasy,tolerance 1e-8,215,0.0740,0.9998
+dense,0,LASSO,pheasy,tolerance 1e-8,531,0.1099,1.1232
+dense,1,LASSO,pheasy,tolerance 1e-8,530,0.1119,1.0802
+dense,2,LASSO,pheasy,tolerance 1e-8,545,0.1084,1.1134
+dense,3,LASSO,pheasy,tolerance 1e-8,551,0.1055,1.1311
+dense,4,LASSO,pheasy,tolerance 1e-8,545,0.1071,1.0823
+dense,5,LASSO,pheasy,tolerance 1e-8,542,0.1041,1.0298
+dense,6,LASSO,pheasy,tolerance 1e-8,543,0.1086,0.8866
+dense,7,LASSO,pheasy,tolerance 1e-8,522,0.1071,1.0939
+dense,8,LASSO,pheasy,tolerance 1e-8,533,0.1094,1.1456
+dense,9,LASSO,pheasy,tolerance 1e-8,523,0.1045,1.0197
+sparse,0,ALASSO,pheasy,,203,0.0735,1.0634
+sparse,1,ALASSO,pheasy,,189,0.0771,1.0376
+sparse,2,ALASSO,pheasy,,206,0.0722,1.0164
+sparse,3,ALASSO,pheasy,,284,0.0647,1.0362
+sparse,4,ALASSO,pheasy,,201,0.0707,1.0656
+sparse,5,ALASSO,pheasy,,209,0.0638,1.0380
+sparse,6,ALASSO,pheasy,,212,0.0666,0.9491
+sparse,7,ALASSO,pheasy,,206,0.0643,1.0066
+sparse,8,ALASSO,pheasy,,195,0.0777,1.0428
+sparse,9,ALASSO,pheasy,,187,0.0677,1.0138
+dense,0,ALASSO,pheasy,,402,0.1189,1.1881
+dense,1,ALASSO,pheasy,,382,0.1208,1.1319
+dense,2,ALASSO,pheasy,,584,0.1103,1.0542
+dense,3,ALASSO,pheasy,,401,0.1143,1.1834
+dense,4,ALASSO,pheasy,,397,0.1148,1.1222
+dense,5,ALASSO,pheasy,,411,0.1089,1.1186
+dense,6,ALASSO,pheasy,,586,0.1130,0.8140
+dense,7,ALASSO,pheasy,,580,0.1054,1.0264
+dense,8,ALASSO,pheasy,,403,0.1218,1.2223
+dense,9,ALASSO,pheasy,,382,0.1168,1.0984

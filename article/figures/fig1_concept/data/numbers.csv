@@ -1,0 +1,10 @@
+# Numbers printed in Figure 1.
+# build_*: sensing matrix of SrTiO3 to sixth order, 4 A cutoffs (s), stage -d of ../fig3_performance/data/official_times.csv.
+# *_GiB: naphthalene, 432 atoms, 200 configurations, from ../fig5_naphthalene/data/memory.csv: dense SM' and A in float64,
+#   peak on one RTX 3090, memory of that card.
+key,value
+build_pheasy_s,228
+build_ours_s,2.7
+dense_GiB,376
+gpu_GiB,8.4
+card_GiB,24

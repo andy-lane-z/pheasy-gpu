@@ -1,23 +1,23 @@
-"""Shared figure style for the pheasy-gpu article.
+"""Shared look of the figures of the pheasy-gpu article.
 
-Every figure script imports this module so all five figures and the TOC
-graphic share one look: Arial-metric sans (Liberation Sans when Arial is not
-installed), 6-8 pt text at final print size, closed axes with ticks pointing
-inward and a centered "(a) Title" over every panel, as in the phono3py-gpu
-paper, and one fixed color assignment:
+Composite figures 7.0 in wide (a two-column figure of ACS journals), drawn at their final size:
+Arial-metric sans serif, 7 pt labels, bold "(a)" at the upper left of every panel, closed frames with
+ticks pointing inward, thin open markers for reference data and solid ones for this work.
 
-    GPU (pheasy-gpu)      blue   -- the emphasized series everywhere
-    CPU reference         gray   -- recessive
-    second CPU baseline   light gray
+One color, one meaning, in all figures:
+
+    pheasy (official)     grays, light = release 0.0.2, dark = development version
+    pheasy-gpu            blue, dark blue = on a GPU
+    limits, references    vermilion
     kappa_P / kappa_C     blue / orange
-    seven fitting methods fixed categorical order (METHOD_COLORS)
-
-Figures are drawn at the width they occupy in the manuscript (6.5 in for a
-full-width figure) so the font sizes printed here are the sizes on paper.
+    fitting methods       METHOD_COLORS; fits without selection are cool, sparse fits warm
 """
 from __future__ import annotations
 
+import csv
+import math
 import os
+import re
 from pathlib import Path
 
 import matplotlib
@@ -28,44 +28,40 @@ from matplotlib import font_manager  # noqa: E402
 
 # --------------------------------------------------------------------------
 # sizes (inches, points)
-FULL_WIDTH = 6.5          # text width of the manuscript page
-TOC_SIZE = (3.25, 1.75)   # TOC graphic of the ACS journals
-FONT_SIZE = 7.5
-SMALL = 6.5
-TITLE_SIZE = 8
+WIDTH = 7.0               # two-column figure of ACS journals
+TOC_SIZE = (3.25, 1.75)   # TOC graphic of ACS journals
+FS = 7.0                  # labels
+SMALL = 6.2               # ticks, legends, notes
+PANEL = 9.0               # panel letters
 
 # --------------------------------------------------------------------------
-# colors (validated categorical order; see article/figures/README.md)
-GPU = "#257de0"
-GPU_DARK = "#1b5fae"
-CPU = "#7a828c"
-CPU_LIGHT = "#b4bac2"
-KP = "#257de0"        # kappa_P (population)
-KC = "#f47230"        # kappa_C (coherence)
-GOOD = "#008a17"
-WARN = "#ec4647"
-TEXT = "#191919"
-TEXT2 = "#666666"
-GRID = "#e6e6e6"
-SURFACE = "#ffffff"
-SOFT_BLUE = "#e8f1fc"
-SOFT_GRAY = "#f2f3f5"
-SOFT_GREEN = "#e7f4ea"
-SOFT_ORANGE = "#fdeee6"
+# colors
+INK = "#1c2126"
+INK2 = "#5c656e"
+HAIR = "#d9dde1"
+OLD = "#c5cad0"           # pheasy 0.0.2
+REF = "#878f98"           # pheasy, development version
+OURS = "#2f78bd"          # pheasy-gpu
+OURS_SOFT = "#dbe8f5"
+GPU = "#12406f"           # pheasy-gpu on a GPU
+WARM = "#d9712c"
+WARM_SOFT = "#fbe7d9"
+RED = "#c23b32"
+TEAL = "#2a9d8f"
+TEAL_SOFT = "#dcefec"
+PURPLE = "#7b5ea7"
+GOLD = "#d9a520"
+PAPER = "#f5f6f8"
 
-METHODS = ["OLS", "RIDGE", "LASSO", "ALASSO", "RFE-OLS",
-           "RFE-OLS-TSQR", "ARDR"]
-METHOD_COLORS = dict(zip(METHODS, [
-    "#257de0",  # blue
-    "#f47230",  # orange
-    "#00b894",  # aqua
-    "#f2a600",  # yellow
-    "#ee7fac",  # magenta
-    "#008a17",  # green
-    "#6a4ce2",  # violet
-]))
-# secondary encoding so identity never rests on color alone
-METHOD_MARKERS = dict(zip(METHODS, ["o", "s", "^", "v", "D", "P", "X"]))
+METHODS = ["OLS", "LASSO", "ALASSO", "RIDGE", "ARDR", "RFE-OLS", "RFE-OLS-TSQR"]
+IN_PHEASY = METHODS[:3]   # what the fit of the official development version (commit 555e64a) accepts
+METHOD_LABELS = {"OLS": "OLS", "RIDGE": "Ridge", "LASSO": "LASSO", "ALASSO": "ALASSO", "RFE-OLS": "RFE",
+                 "RFE-OLS-TSQR": "RFE-TSQR", "ARDR": "ARDR"}
+# neighbors in this order stay apart for color-blind readers; the markers repeat the distinction
+METHOD_COLORS = {"OLS": "#2f78bd", "LASSO": "#c23b32", "ALASSO": "#e8833a", "RIDGE": "#49b0d9", "ARDR": "#7b5ea7",
+                 "RFE-OLS": "#2a9d8f", "RFE-OLS-TSQR": "#8bbf4d"}
+METHOD_MARKERS = {"OLS": "o", "RIDGE": "s", "LASSO": "^", "ALASSO": "v", "RFE-OLS": "D", "RFE-OLS-TSQR": "P",
+                  "ARDR": "X"}
 
 
 def _pick_font() -> str:
@@ -84,47 +80,50 @@ def apply() -> None:
     plt.rcParams.update({
         "font.family": "sans-serif",
         "font.sans-serif": [FONT, "DejaVu Sans"],
-        "font.size": FONT_SIZE,
+        "font.size": FS,
+        "text.color": INK,
         "mathtext.fontset": "custom",
         "mathtext.rm": FONT,
         "mathtext.it": f"{FONT}:italic",
         "mathtext.bf": f"{FONT}:bold",
         "mathtext.sf": FONT,
         "mathtext.cal": FONT,
-        "axes.titlesize": TITLE_SIZE,
-        "axes.titleweight": "normal",
-        "axes.titlepad": 5.0,
-        "axes.labelsize": FONT_SIZE,
-        "axes.labelcolor": TEXT,
-        "axes.edgecolor": TEXT,
-        "axes.linewidth": 0.7,
+        "axes.labelsize": FS,
+        "axes.labelcolor": INK,
+        "axes.labelpad": 2.5,
+        "axes.edgecolor": INK,
+        "axes.linewidth": 0.75,
+        "axes.unicode_minus": True,
+        "axes.axisbelow": True,
         "xtick.direction": "in",
         "ytick.direction": "in",
         "xtick.top": True,
         "ytick.right": True,
-        "axes.unicode_minus": True,
-        "xtick.labelsize": SMALL + 0.5,
-        "ytick.labelsize": SMALL + 0.5,
-        "xtick.color": TEXT,
-        "ytick.color": TEXT,
-        "xtick.labelcolor": TEXT,
-        "ytick.labelcolor": TEXT,
-        "xtick.major.width": 0.6,
-        "ytick.major.width": 0.6,
-        "xtick.minor.width": 0.4,
-        "ytick.minor.width": 0.4,
-        "xtick.major.size": 2.5,
-        "ytick.major.size": 2.5,
-        "xtick.minor.size": 1.5,
-        "ytick.minor.size": 1.5,
+        "xtick.labelsize": SMALL,
+        "ytick.labelsize": SMALL,
+        "xtick.color": INK,
+        "ytick.color": INK,
+        "xtick.major.width": 0.7,
+        "ytick.major.width": 0.7,
+        "xtick.minor.width": 0.5,
+        "ytick.minor.width": 0.5,
+        "xtick.major.size": 2.8,
+        "ytick.major.size": 2.8,
+        "xtick.minor.size": 1.6,
+        "ytick.minor.size": 1.6,
+        "xtick.major.pad": 2.5,
+        "ytick.major.pad": 2.5,
         "legend.fontsize": SMALL,
         "legend.frameon": False,
-        "legend.handlelength": 1.4,
-        "legend.borderaxespad": 0.3,
+        "legend.handlelength": 1.5,
+        "legend.handletextpad": 0.5,
+        "legend.labelspacing": 0.3,
+        "legend.borderaxespad": 0.4,
+        "legend.columnspacing": 1.0,
         "lines.linewidth": 1.1,
-        "lines.markersize": 4.0,
-        "patch.linewidth": 0.0,
-        "hatch.linewidth": 0.6,
+        "lines.markersize": 3.6,
+        "patch.linewidth": 0.6,
+        "hatch.linewidth": 0.5,
         "savefig.dpi": 600,
         "figure.dpi": 150,
         "pdf.fonttype": 42,   # embed TrueType: editable text in the PDF
@@ -133,23 +132,79 @@ def apply() -> None:
     })
 
 
-def title(ax, letter: str, text: str, **kw) -> None:
-    """"(a) Title", centered over the panel."""
-    ax.set_title(f"({letter}) {text}", color=TEXT, **kw)
+# --------------------------------------------------------------------------
+# layout helpers
+def axes(fig, x, y, w, h, **kw):
+    """Axes from inches, measured from the upper left corner of the figure to the upper left of the frame."""
+    W, H = fig.get_size_inches()
+    return fig.add_axes([x / W, 1 - (y + h) / H, w / W, h / H], **kw)
 
 
-def name_axis(ax, axis: str = "y") -> None:
-    """An axis that lists names instead of values: no ticks."""
+def letter(ax, s, dx=-0.34, dy=0.05, **kw):
+    """Bold panel letter; dx, dy: inches from the upper left corner of the frame."""
+    kw = {"fontsize": PANEL, "fontweight": "bold", "ha": "left", "va": "bottom", **kw}
+    ax.annotate(f"({s})", (0, 1), xycoords="axes fraction", xytext=(dx * 72, dy * 72), textcoords="offset points", **kw)
+
+
+def heading(ax, s, dy=0.055, **kw):
+    """Short panel heading over the frame, in the line of the panel letter."""
+    kw = {"fontsize": FS, "ha": "center", "va": "bottom", **kw}
+    ax.annotate(s, (0.5, 1), xycoords="axes fraction", xytext=(0, dy * 72), textcoords="offset points", **kw)
+
+
+def bare(ax, axis="x"):
+    """No ticks on an axis that lists names."""
     ax.tick_params(axis=axis, which="both", length=0)
 
 
-def fmt_s(v: float) -> str:
-    """Wall time label: 23.1 s, 967.6 s, 1,338 s."""
-    if v >= 1000:
-        return f"{v:,.0f} s"
+# --------------------------------------------------------------------------
+# text
+def fmt_time(v: float) -> str:
+    """5.5 s, 23 s, 4.4 min, 6.1 h."""
+    if v >= 5400:
+        return f"{v / 3600:.1f} h"
     if v >= 100:
-        return f"{v:.0f} s"
-    return f"{v:.1f} s"
+        return f"{v / 60:.1f} min"
+    return f"{v:.0f} s" if v >= 9.95 else f"{v:.1f} s"
+
+
+def sci(v: float, digits: int = 1) -> str:
+    """Mathtext scientific label: 1e-15 -> 10^-15, 4.5e-7 -> 4.5x10^-7."""
+    if v == 0:
+        return "0"
+    e = int(math.floor(math.log10(abs(v))))
+    m = f"{v / 10 ** e:.{digits}f}".rstrip("0").rstrip(".")
+    return f"10$^{{{e}}}$" if m == "1" else f"{m}\u00d710$^{{{e}}}$"
+
+
+def formula(s: str) -> str:
+    """Chemical formula with mathtext subscripts: MnIn2Se4 -> MnIn$_2$Se$_4$."""
+    return re.sub(r"(?<=[A-Za-z)\]])(\d+)", r"$_{\1}$", s)
+
+
+# --------------------------------------------------------------------------
+# files
+def here(file: str) -> Path:
+    return Path(os.path.dirname(os.path.abspath(file)))
+
+
+def read_table(path: str | Path) -> list[dict]:
+    """Read a CSV whose leading '#' lines are provenance comments."""
+    with open(path, newline="", encoding="utf-8") as fh:
+        rows = [ln for ln in fh if not ln.lstrip().startswith("#") and ln.strip()]
+    return list(csv.DictReader(rows))
+
+
+def read_meta(path: str | Path) -> dict:
+    """Read a two-column key,value CSV (comments allowed) into a dict."""
+    return {r["key"]: r["value"] for r in read_table(path)}
+
+
+def num(v, default=None):
+    """float() that maps '' / None to default."""
+    if v is None or str(v).strip() == "":
+        return default
+    return float(v)
 
 
 def save(fig, stem: str | Path, formats=("pdf", "png")) -> list[Path]:
@@ -161,72 +216,6 @@ def save(fig, stem: str | Path, formats=("pdf", "png")) -> list[Path]:
         meta = {"Creator": "pheasy-gpu article figures"}
         if ext == "pdf":
             meta["CreationDate"] = None  # reproducible bytes
-        fig.savefig(p, metadata=meta if ext == "pdf" else None,
-                    facecolor=SURFACE)
+        fig.savefig(p, metadata=meta if ext == "pdf" else None, facecolor="white")
         out.append(p)
     return out
-
-
-def here(file: str) -> Path:
-    return Path(os.path.dirname(os.path.abspath(file)))
-
-
-def read_table(path: str | Path) -> list[dict]:
-    """Read a CSV whose leading '#' lines are provenance comments."""
-    import csv
-    with open(path, newline="", encoding="utf-8") as fh:
-        rows = [ln for ln in fh if not ln.lstrip().startswith("#") and ln.strip()]
-    return list(csv.DictReader(rows))
-
-
-def num(v, default=None):
-    """float() that maps '' / None to default."""
-    if v is None or str(v).strip() == "":
-        return default
-    return float(v)
-
-
-def sci(v: float, digits: int = 1) -> str:
-    """Mathtext scientific label: 1e-15 -> 10^-15, 4.5e-7 -> 4.5x10^-7."""
-    import math
-    if v == 0:
-        return "0"
-    e = int(math.floor(math.log10(abs(v))))
-    m = v / 10 ** e
-    if abs(m - round(m)) < 1e-9:
-        m_txt = f"{int(round(m))}"
-    else:
-        m_txt = f"{m:.{digits}f}".rstrip("0").rstrip(".")
-    if m_txt == "1":
-        return f"10$^{{{e}}}$"
-    return f"{m_txt}\u00d710$^{{{e}}}$"
-
-
-def formula(s: str) -> str:
-    """Chemical formula with mathtext subscripts: MnIn2Se4 -> MnIn$_2$Se$_4$."""
-    import re
-    return re.sub(r"(?<=[A-Za-z)\]])(\d+)", r"$_{\1}$", s)
-
-
-def read_meta(path: str | Path) -> dict:
-    """Read a two-column key,value CSV (comments allowed) into a dict."""
-    return {r["key"]: r["value"] for r in read_table(path)}
-
-
-PENDING = "#c00000"   # same red as the placeholders in the manuscript
-
-
-def pending(ax, what: str, xlabel: str = "", ylabel: str = "") -> None:
-    """Draw an empty panel that says which data file it is waiting for.
-
-    Used while a figure's data have not been computed yet, so the layout, labels
-    and caption can be reviewed without inventing numbers.
-    """
-    ax.set_xticks([])
-    ax.set_yticks([])
-    if xlabel:
-        ax.set_xlabel(xlabel)
-    if ylabel:
-        ax.set_ylabel(ylabel)
-    ax.text(0.5, 0.5, f"DATA PENDING\n{what}", transform=ax.transAxes, ha="center",
-            va="center", fontsize=SMALL, color=PENDING, fontweight="bold", linespacing=1.3)

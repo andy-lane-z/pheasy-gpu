@@ -1,0 +1,10 @@
+# Problems of Figure 3a and 3b, ordered by the number of free force constants (logs of the runs). picture: crystal drawn over the bars.
+# '|' separates the two lines of a label.
+case,picture,atoms,free,label
+NaCl,NaCl,54,22,NaCl|2nd order
+Si,Si,128,154,Si|3rd order
+SrTiO3-4A,SrTiO3,40,538,"SrTiO$_3$|6th order, 4 Å"
+MnIn2Se4,MnIn2Se4,189,1303,MnIn$_2$Se$_4$|3rd order
+Si-6th,Si,128,2239,Si|6th order
+WS2-6th,WS2,108,2860,WS$_2$|6th order
+SrTiO3,SrTiO3,40,3126,"SrTiO$_3$|6th order, 6 Å"

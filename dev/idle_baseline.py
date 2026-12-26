@@ -19,7 +19,7 @@ CPU times by one to two orders of magnitude.  This script
 4) table for the paper, from any number of result files (runs can be split over short jobs)
      python dev/idle_baseline.py compare cpu1.json cpu2.json gpu.json
 
-5) agreement values of Figure 2c (GPU machine, not a timing)
+5) agreement of GPU and CPU, Section 4.2 (GPU machine, not a timing)
      python dev/idle_baseline.py agree --bench bench --out agree.json
 
 LSTSQ is the solver of the original pheasy for OLS (LAPACK gelsd), LASSO on the CPU its solver for LASSO
@@ -365,7 +365,7 @@ def cmd_compare(a):
 
 # ------------------------------------------------------------------ agree
 def cmd_agree(a):
-    """Figure 2c: relative differences GPU against CPU on the benchmark matrix (no timing, any load)."""
+    """Relative differences GPU against CPU on the benchmark matrix (Section 4.2; no timing, any load)."""
     import contextlib
     import io
     import numpy as np
@@ -421,7 +421,7 @@ def main():
     s = sub.add_parser("prepare")
     s.add_argument("--data-dir", required=True, help="folder with sm_prime, ns_harm, ns_anharm3, fm1d (.npz)")
     s.add_argument("--out", default="bench")
-    s.add_argument("--alphas", default="", help="Fig 2b grid as log10min,log10max,count; default: derived from the data")
+    s.add_argument("--alphas", default="", help="penalties as log10min,log10max,count; default: derived from the data")
     s = sub.add_parser("run")
     s.add_argument("--bench", default="bench")
     s.add_argument("--device", choices=("cpu", "gpu"), required=True)

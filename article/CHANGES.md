@@ -315,6 +315,42 @@ derived numbers are in this repository.
 * **License.** The program now has the license of pheasy, GPL-3.0-only (`LICENSE`); the data statement says so. The manuscript and
   the figure images are excluded, so that they can be handed to the journal.
 
+## Sixteenth pass: new figures (26 December 2026)
+
+* **Every figure is new.** Each one is a composite that makes one statement and shows one advantage of pheasy-gpu, with crystal
+  structures and physical results next to the timings. Models for layout and look: the figures of the papers on phono3py-gpu,
+  hiPhive, FourPhonon_GPU, Phono3GPU and pheasy.
+
+  | Figure | Statement | Before |
+  |---|---|---|
+  | 1 `fig1_concept` | Same input and output as pheasy, different algebra: 228 s become 2.7 s, 376 GiB become 8.4 GiB, 3 methods become 7 | drawing of the program structure |
+  | 2 `fig2_validation` | Same forces, phonons and conductivity as pheasy at sixth order, in about 90 s | new |
+  | 3 `fig3_performance` | Less time and memory on every problem, and the gap grows with the cutoff (2.9 to 7.5 times) and the order (1.4 to 16 times) | Fig 2a, b and d |
+  | 4 `fig4_methods` | The method changes κ by 28 %, so methods have to be compared; four of the seven exist only in pheasy-gpu | Fig 3, and the known-answer test that was a table in the README |
+  | 5 `fig5_naphthalene` | A 432-atom crystal is fitted on one consumer card | Figs 4 and 5 |
+
+* **No empty frames.** A figure shows finished runs only; what is missing is named in red in the captions.
+* **Dropped panels**, numbers kept in the text: relative differences of the force constants (Section 4.1), κ of Si by code
+  (Section 4.4), spread of κ against the cutoff (now the band in Fig 4b).
+* **New data.** Forces of configurations that the fit has not seen, dispersions, scattering rates and κ(T) for the two
+  sixth-order fits, from pheasy-gpu and from the constants published with ref 12a; time against the cutoff (MnIn2Se4, 4 to 8 Å) and the order
+  (SrTiO3, third to sixth), both programs (`dev/scaling.py`); κ(T) of MoS2 by method from the benchmark. The archive of ref 12a may not
+  be passed on (CC BY-NC), so the CSV files hold derived numbers only.
+* **Order of the results.** 4.1 same constants and physics, 4.2 CPU and GPU solvers, 4.3 time and memory, 4.4 choice of the method,
+  4.5 naphthalene, 4.6 Wigner conductivity, 4.7 limitations. Section 4.6 now states how far the 100-pair fit is from the reference.
+* **How the sensing matrix differs** is now said correctly: pheasy loops over the clusters in Python and fills a dense array, pheasy-gpu uses
+  sparse matrix products and stores the nonzeros. The development version also builds all configurations at once.
+* **References.** 26 (three measurements of silicon) and 27 (structure of naphthalene) are new; the two papers of Hellman are 28 and 29.
+  The eight references with an asterisk (6, 10, 11, 20 to 24) were checked against records of publishers, libraries or the authors: nothing had to change, and the
+  asterisks and the note about them are gone.
+* **Faster code, same numbers.** (1) An OLS fit is solved directly when the QR factorization is expected to take less time than LSMR, not only
+  below a fixed size: MnIn2Se4 with an 8 Å cutoff 28 s instead of 101 s for the fit. (2) The rank check of the constraints
+  tries a Cholesky factorization before a singular value decomposition. (3) The force-constant files are written block by block; they are identical to the
+  old ones byte for byte.
+* **All times of Fig 3a to d and of the upper part of Table 2 are new, for both programs.** The programs now take turns on every problem. Some times
+  of the official program of 25 December were taken while the machine was up to 1.4 times slower; they are replaced.
+  The estimate for silicon to sixth order (about 6 h) uses the fastest time per cluster of up to four measurements; the slowest would give 10 h.
+
 ## Placeholders still open
 
 * Authors, affiliations and e-mail.
@@ -324,4 +360,3 @@ derived numbers are in this repository.
 * The naphthalene results (`RUNS_NEEDED.md`).
 * Acknowledgments (funding, disclosure of AI tools) and Supporting Information contents.
 * Release version and DOI.
-* The references marked with an asterisk.

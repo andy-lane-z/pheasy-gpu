@@ -163,7 +163,7 @@ The choices that differ from other codes were tested against a known answer: phe
 7.2 Å, 716 constants, 8 configurations), with forces computed from known constants (a sparse set with 245 nonzeros and a
 dense one) plus random noise as large as the misfit of the DFT forces. Mean and standard deviation of ten draws of the
 noise, κ at 300 K on a 9 × 9 × 9 mesh, force error on two configurations left out
-(`article/figures/fig2_speed_agreement/data/selection_known.csv`):
+(`article/figures/fig4_methods/data/selection_known.csv`):
 
 | | force error, % | κ / known κ, sparse | κ / known κ, dense |
 |---|---|---|---|

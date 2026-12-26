@@ -1,0 +1,13 @@
+# Figure 3d. SrTiO3 of the official examples (40 atoms, 30 configurations, cutoffs of 4 Angstrom): time against the highest order.
+# Same command lines for both programs, which took turns; ordinary least squares, all four stages (s, c, d, f: seconds), median of three runs;
+# peak_GB: largest peak memory of a stage. program: dev = official pheasy, development version 555e64a; ours = pheasy-gpu on the CPU;
+# gpu = on one card. Written by dev/scaling.py. Machine: 4 Intel Xeon cores at 2.1 GHz, 15 GB, no GPU, 26 December 2026.
+order,free,program,s,c,d,f,peak_GB,status
+3,143,dev,2.09,2.48,2.33,2.08,0.26,
+4,456,dev,3.98,3.54,10.01,7.50,0.53,
+5,477,dev,5.84,5.64,22.27,8.61,0.90,
+6,538,dev,6.60,36.11,227.53,9.36,5.07,
+3,143,ours,1.27,1.82,1.57,1.68,0.17,
+4,456,ours,1.47,2.37,1.67,2.63,0.31,
+5,477,ours,1.87,4.28,2.28,2.98,0.45,
+6,538,ours,1.72,9.04,2.73,3.63,1.07,

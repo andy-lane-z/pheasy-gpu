@@ -3,7 +3,7 @@
 > **更正（2026-12-25）**：下文把腿2 的 κ = 34.2（参考 94.4）归因于"10 个构型不够"，这个结论不对。参考力常数用的是同一批 10 个构型；
 > 用官方 pheasy 的 Si 算例（同样 10 个构型、OLS、c3 = 6.0 Å）重做：二阶不截断时力误差 0.22 %、κ = 108；二阶截到 5.45 Å 时
 > 力误差 3.8 %、κ = 13.9，官方 pheasy 也是 13.9。原因是二阶截断太短，漏掉的力被拟合进三阶。
-> 数据：`article/figures/fig2_speed_agreement/data/cutoff2_si.csv`。
+> 数据：`article/figures/fig3_performance/data/cutoff2_si.csv`。
 
 ## 数据源
 - 集群 J kl-dft-cpu: <work>/Si_diamond/kl-dft-cpu
