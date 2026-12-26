@@ -1,0 +1,58 @@
+# Conductivity (W/m/K; WS2: in the plane, for a layer of 6.16 A) with ShengBTE 2.1.0, iterative solution, three-phonon
+# and isotope scattering, no nonanalytic term. Mesh: Si 30 x 30 x 30, WS2 90 x 90 x 1.
+# constants: pheasy = archive of the pheasy paper (npj Comput. Mater. 2026, 12, 343), ours = pheasy-gpu, fitted to the same forces;
+# pheasy_other = the same archive, fit to the other, independent ensemble (quoted in the text, not drawn);
+# ours_2858 = pheasy-gpu with the 2,858 free constants of the paper instead of 2,860 (see prepare_data.py).
+# The paper itself gives, at 300 K and for its two ensembles, 124.9 and 125.4 (Si), 243.7 and 241.6 (WS2).
+material,constants,T_K,kappa
+Si,pheasy,200,217.44
+Si,pheasy,300,126.66
+Si,pheasy,400,90.84
+Si,pheasy,600,58.92
+Si,pheasy,800,43.88
+Si,pheasy,1000,35.03
+Si,ours,200,218.98
+Si,ours,300,127.53
+Si,ours,400,91.45
+Si,ours,500,71.81
+Si,ours,600,59.31
+Si,ours,700,50.61
+Si,ours,800,44.17
+Si,ours,900,39.21
+Si,ours,1000,35.26
+WS2,pheasy,100,1220.58
+WS2,pheasy,200,410.13
+WS2,pheasy,300,263.05
+WS2,pheasy,400,198.37
+WS2,pheasy,500,160.73
+WS2,pheasy,600,135.69
+WS2,pheasy,700,117.67
+WS2,pheasy,800,104.02
+WS2,pheasy,900,93.28
+WS2,ours,100,1082.24
+WS2,ours,200,380.55
+WS2,ours,300,247.00
+WS2,ours,400,187.22
+WS2,ours,500,152.13
+WS2,ours,600,128.67
+WS2,ours,700,111.73
+WS2,ours,800,98.87
+WS2,ours,900,88.73
+WS2,pheasy_other,100,1235.49
+WS2,pheasy_other,200,410.03
+WS2,pheasy_other,300,262.66
+WS2,pheasy_other,400,198.03
+WS2,pheasy_other,500,160.44
+WS2,pheasy_other,600,135.45
+WS2,pheasy_other,700,117.46
+WS2,pheasy_other,800,103.83
+WS2,pheasy_other,900,93.10
+WS2,ours_2858,100,1201.49
+WS2,ours_2858,200,407.01
+WS2,ours_2858,300,261.43
+WS2,ours_2858,400,197.25
+WS2,ours_2858,500,159.88
+WS2,ours_2858,600,134.99
+WS2,ours_2858,700,117.08
+WS2,ours_2858,800,103.50
+WS2,ours_2858,900,92.81

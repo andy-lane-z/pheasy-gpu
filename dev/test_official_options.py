@@ -257,6 +257,32 @@ class PolarRotation(CommandLine):
             fit(polar)
 
 
+class LayerRotation(CommandLine):
+    """--rasr of a WS2 monolayer.  A pair that no operation maps onto itself keeps nine free components.  Versions of official
+    pheasy before its commit 9957967 (December 2026) took rounding noise of the elimination for conditions and also set
+    Phi_xy + Phi_yx = 0 for two of these shells: 140 constants instead of 142."""
+
+    @classmethod
+    def prepare(cls):
+        (cls.dir / "POSCAR").write_text("WS2\n1.0\n3.18 0 0\n-1.59 2.753960784034515 0\n0 0 20\nW S\n1 2\nDirect\n"
+                                        ".6666666667 .3333333333 .5\n.3333333333 .6666666667 .5785\n"
+                                        ".3333333333 .6666666667 .4215\n")
+
+    def test_pairs_in_general_positions(self):
+        import pickle
+        import scipy.sparse as sp
+        self.run_cli("-s -n 1 --dim 6 6 1")
+        self.run_cli("-c -n 1 --dim 6 6 1 --rasr BHH")
+        NS = sp.load_npz(self.dir / "ns_harm.npz").toarray()
+        self.assertEqual(NS.shape, (270, 142))
+        with open(self.dir / "cs.pkl", "rb") as fh:
+            pairs = pickle.load(fh)._CS[2]
+        general = [i for i, orbit in enumerate(pairs) if len(orbit[0].get_isotropy_group()) == 1]
+        self.assertEqual(len(general), 5)
+        for i in general:
+            self.assertEqual(np.linalg.matrix_rank(NS[9 * i:9 * i + 9], 1e-6), 9)
+
+
 
 READ = """
 import numpy as np

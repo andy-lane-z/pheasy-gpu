@@ -1,0 +1,6 @@
+# Time of the two fits from the displaced supercells to the force constants, four CPU cores and 15 GB: sums over the stages of the rows
+# Si-6th and WS2-6th of ../../fig3_performance/data/official_times.csv. pheasy, Si: without its fit, and its sensing matrix is
+# estimated from the measured rate.
+material,atoms,free,ours_s,pheasy_s,pheasy_status
+Si,128,2239,82.7,21528,
+WS2,108,2860,95.7,,out of memory

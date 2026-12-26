@@ -74,6 +74,8 @@ or `--offset` as in pheasy) and OLS agree to rounding. What differs:
   (`PHEASY_LASSO_DEBIAS=0`: they are not), and the L1 norm depends on the basis of the free constants, which the two
   programs choose differently. With both variables set and the same basis the constants agree to 1e-11.
 - `--is_magnetic` works here, for collinear and noncollinear moments; pheasy stops at the check of `--magmom`.
+- With `--rasr`, pheasy versions of 2025 and up to November 2026 can remove a few second-order constants too many (its commits 9957967 and
+  ea7278a corrected this). A monolayer of WS2 then has 140 instead of 142; the release 0.0.2, the version used here and pheasy-gpu agree.
 - Not here at all: phonons and thermodynamics, self-consistent phonons, SSCHA, multipoles beyond the dipole.
 
 ## Install

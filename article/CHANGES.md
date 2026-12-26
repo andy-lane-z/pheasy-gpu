@@ -273,7 +273,8 @@ derived numbers are in this repository.
 * **LASSO with penalties that begin too high returned least squares.** Above the largest useful penalty all anharmonic constants are zero and
   the validation error is flat; three such penalties were taken for the end of the path. The log then said "alpha* = 0 (OLS limit) is a
   FALLBACK". Fixed on the CPU and the GPU. The fits of Fig 2 and Table 2 resolved all their penalties and are not affected.
-* The paper counts 2,858 constants for WS2. The development version and pheasy-gpu find 142 instead of 140 of second order.
+* The paper counts 2,858 constants for WS2. The development version and pheasy-gpu find 142 instead of 140 of second order
+  (explained in the sixteenth pass).
 
 ## Fourteenth pass: main line, figure style (25 December 2026)
 
@@ -324,7 +325,7 @@ derived numbers are in this repository.
   | Figure | Statement | Before |
   |---|---|---|
   | 1 `fig1_concept` | Same input and output as pheasy, different algebra: 228 s become 2.7 s, 376 GiB become 8.4 GiB, 3 methods become 7 | drawing of the program structure |
-  | 2 `fig2_validation` | Same forces, phonons and conductivity as pheasy at sixth order, in about 90 s | new |
+  | 2 `fig2_validation` | The two sixth-order fits of the pheasy paper, reproduced from the forces to the conductivity in about 90 s | new |
   | 3 `fig3_performance` | Less time and memory on every problem, and the gap grows with the cutoff (2.9 to 7.5 times) and the order (1.4 to 16 times) | Fig 2a, b and d |
   | 4 `fig4_methods` | The method changes κ by 28 %, so methods have to be compared; four of the seven exist only in pheasy-gpu | Fig 3, and the known-answer test that was a table in the README |
   | 5 `fig5_naphthalene` | A 432-atom crystal is fitted on one consumer card | Figs 4 and 5 |
@@ -336,10 +337,34 @@ derived numbers are in this repository.
   sixth-order fits, from pheasy-gpu and from the constants published with ref 12a; time against the cutoff (MnIn2Se4, 4 to 8 Å) and the order
   (SrTiO3, third to sixth), both programs (`dev/scaling.py`); κ(T) of MoS2 by method from the benchmark. The archive of ref 12a may not
   be passed on (CC BY-NC), so the CSV files hold derived numbers only.
-* **Order of the results.** 4.1 same constants and physics, 4.2 CPU and GPU solvers, 4.3 time and memory, 4.4 choice of the method,
+* **Order of the results.** 4.1 agreement with pheasy, 4.2 CPU and GPU solvers, 4.3 time and memory, 4.4 choice of the method,
   4.5 naphthalene, 4.6 Wigner conductivity, 4.7 limitations. Section 4.6 now states how far the 100-pair fit is from the reference.
 * **How the sensing matrix differs** is now said correctly: pheasy loops over the clusters in Python and fills a dense array, pheasy-gpu uses
   sparse matrix products and stores the nonzeros. The development version also builds all configurations at once.
+* **Why our WS2 differs from the published one.** The two free constants that the published fit lacks explain the whole difference: the paper
+  counts 140 of second order (2,858 in total), pheasy-gpu 142 (2,860). In the published FC2, and in that of the second set of configurations, the W–S pairs at 5.12 and 8.18 Å obey Φxy + Φyx = 0 for the
+  representative pair to 1e-9; no symmetry maps such a pair onto itself, so all nine components are free, and the sum rules (Born–Huang, Huang) hold to
+  1e-8 with or without it.
+  - *Origin.* pheasy at commits 3e0127c (May 2025) and 657e6db (24 November 2026) gives 140 constants of second order with exactly these two conditions. The
+    release 0.0.2, the development version 555e64a and pheasy-gpu give 142 and the same space to 1e-14. The sparse elimination of the rotational conditions took
+    rounding noise for a pivot; its developers corrected this in December 2026 (commits 9957967 and ea7278a).
+  - *Check.* With the constraints of commit 3e0127c (`ns_harm.npz`) put in place of ours before `-d` and `-f`, pheasy-gpu returns the published fit:
+
+    | WS2, LASSO | 2,860 constants | 2,858 constants | ref 12a |
+    |---|---|---|---|
+    | difference from the published FC2 / FC3 / FC4 | 0.40 / 0.35 / 9.4 % | 0.08 / 0.20 / 4.8 % | – |
+    | error on the fitted forces (meV/Å) | 2.29 | 2.63 | – |
+    | error on the forces of the second set (meV/Å) | 2.82 | 3.28 | 3.28 |
+    | κ at 300 K, 90 × 90 × 1, same transport code (W/m·K) | 247.0 | 261.4 | 263.1 |
+
+  - *Consequences.* Figure 2f shows the third curve, Section 4.1 explains it, and `dev/test_official_options.py` (`LayerRotation`) keeps the 142
+    constants. Times, memory and every other comparison refer to the present development version and do not change; for silicon the paper and pheasy-gpu count the same 2,239
+    constants. The authors of pheasy should hear of this before the paper is submitted.
+* **Outdated statements removed.** The product SM′·NS of MnIn2Se4 does not take 1,421 s any more but seconds, so Section 4.7 now gives the share of
+  the stages before the fit (15 of 43 s at 8 Å). Section 2.3 no longer says that pheasy stores SM′ as a sparse matrix.
+* **GPU regression in other codes.** The sources of hiPhive 1.5, trainstation 1.2 and symfc 1.9.0 (PyPI) contain no GPU code; a web search found
+  none in ALAMODE 2.0.0 and TDEP. The placeholder in the introduction now asks for these two only.
+* **Tables** have horizontal rules only, as in the journal, and stay on one page; figures stay with their captions.
 * **References.** 26 (three measurements of silicon) and 27 (structure of naphthalene) are new; the two papers of Hellman are 28 and 29.
   The eight references with an asterisk (6, 10, 11, 20 to 24) were checked against records of publishers, libraries or the authors: nothing had to change, and the
   asterisks and the note about them are gone.
@@ -354,7 +379,7 @@ derived numbers are in this repository.
 ## Placeholders still open
 
 * Authors, affiliations and e-mail.
-* The literature check on GPU regression in other codes.
+* GPU regression in other codes: none found, but the authors should confirm this for ALAMODE and TDEP.
 * GPU times on a host with idle cores (runs R5a and R11) and every GPU speedup.
 * The force source for MnIn2Se4.
 * The naphthalene results (`RUNS_NEEDED.md`).

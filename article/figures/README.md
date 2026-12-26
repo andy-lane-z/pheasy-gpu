@@ -14,7 +14,7 @@ figN_<name>/
 | Folder | What it says | Panels |
 |---|---|---|
 | `fig1_concept` | The input and the output are those of pheasy; what lies between needs less memory and time. | (a) input; (b, c) the two programs, step by step, with measured times and the memory of the 432-atom cell to scale; (d) output |
-| `fig2_validation` | The constants give the same physics as those of pheasy. | For the two materials of the pheasy paper (silicon, a WS2 monolayer, sixth order): forces of configurations that no fit has seen, phonon dispersion, conductivity with scattering rates |
+| `fig2_validation` | pheasy-gpu reproduces the two sixth-order fits of the pheasy paper, from the forces to the conductivity. | For the two materials of the pheasy paper (silicon, a WS2 monolayer, sixth order): forces of configurations that no fit has seen, phonon dispersion, conductivity with scattering rates; for WS2 also the conductivity of a fit with the same free constants as the published one |
 | `fig3_performance` | The same problems take less time and memory, and the gap grows with the problem. | (a) time and (b) memory of seven problems; (c) time against the cutoff; (d) time against the highest order; (e) the fit alone |
 | `fig4_methods` | The fitting method changes the conductivity, so methods have to be compared, which seven methods in one program make easy. | (a) monolayer MoS2 with the six cutoffs; (b) κ against the cutoff; (c) κ against temperature; (d) test with a known answer |
 | `fig5_naphthalene` | A 432-atom molecular crystal is fitted on one consumer card. | (a) the supercell; (b) memory; (c) κP and κC against temperature; (d) κ at 300 K against the number of supercells |
