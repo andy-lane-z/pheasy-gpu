@@ -1,4 +1,4 @@
-"""CPU / GPU wall times for Figures 2a and 2b, measured so that they can be quoted.
+"""CPU / GPU wall times of single fits (Figure 3e, lower part of Table 2), measured so that they can be quoted.
 
 dev/speed_parallel.py ran 56 BLAS threads on a host that was already busy, which inflated the
 CPU times by one to two orders of magnitude.  This script
