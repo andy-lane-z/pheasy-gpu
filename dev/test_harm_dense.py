@@ -284,21 +284,26 @@ class IllConditionedTests(HarmDenseBase):
                 # the old way: free block inside the iteration, same budget --
                 # documents the failure mode (and that its KKT reads ~1e-5)
                 info = {}
-                x_old = opt._fista_lasso(A, y, a, penalty_weights=opt._free_penalty_weights(free),
-                                         gram=(G, b), tol=1e-14, max_iter=3000,
-                                         x0=opt._free_block_x0(G, b, free), _info=info,
-                                         warn_nonconvergence=False, auto_floor=False)
-                self.assertGreater(np.linalg.norm(x_old - ref) / np.linalg.norm(ref), 1e-2)
-                with patch.dict(os.environ, env):
-                    o = opt.Optimizer("LASSO", alpha=[a], cv=3, rand_seed=0, tol=1e-12,
-                                      max_iter=3000, unpenalized=free)
-                    o.fit(A, y)
-                c = o.results["coef"]
-                self.assertLess(np.linalg.norm(c - ref) / np.linalg.norm(ref), 1e-7,
-                                "seed %d frac %g" % (seed, frac))
-                self.assertEqual(o.results["regularized_solver_info"].get("harm_dense_reduction"),
-                                 "schur_complement+jacobi")
-                self.assert_free_kept(c, free)
+                def direct():
+                    return opt._fista_lasso(A, y, a, penalty_weights=opt._free_penalty_weights(free),
+                                            gram=(G, b), tol=1e-14, max_iter=3000,
+                                            x0=opt._free_block_x0(G, b, free), _info=info,
+                                            warn_nonconvergence=False, auto_floor=False)
+                with patch.dict(os.environ, PHEASY_ACTIVE_SET_MAX="0"):
+                    self.assertGreater(np.linalg.norm(direct() - ref) / np.linalg.norm(ref), 1e-2)
+                self.assertLess(np.linalg.norm(direct() - ref) / np.linalg.norm(ref), 1e-9)   # active set
+                for limit, solver in (("0", "FISTA"), ("6000", "active set")):
+                    with patch.dict(os.environ, env, PHEASY_ACTIVE_SET_MAX=limit):
+                        o = opt.Optimizer("LASSO", alpha=[a], cv=3, rand_seed=0, tol=1e-12,
+                                          max_iter=3000, unpenalized=free)
+                        o.fit(A, y)
+                    c = o.results["coef"]
+                    self.assertLess(np.linalg.norm(c - ref) / np.linalg.norm(ref), 1e-7,
+                                    "seed %d frac %g" % (seed, frac))
+                    info = o.results["regularized_solver_info"]
+                    self.assertEqual((info["harm_dense_reduction"], info["solver"]),
+                                     ("schur_complement+jacobi", solver))
+                    self.assert_free_kept(c, free)
 
     @unittest.skipIf(torch is None, "torch not installed")
     def test_gpu_dense_reduced_fista_on_raw_scales(self):

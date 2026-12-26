@@ -92,6 +92,7 @@ def _write_blocks(Phi, scell, clusters, order, filename):
     tensor = "".join("".join("%4d" % i for i in ind) + number + "\n"
                      for ind in itertools.product([1, 2, 3], repeat=order))
     central = set(np.asarray(scell.pmap).tolist())
+    place = scell.scaled_positions                  # computed anew at every access
     text = []
     for idx, orbit in enumerate(clusters):
         for cluster in orbit[1:]:
@@ -104,7 +105,7 @@ def _write_blocks(Phi, scell, clusters, order, filename):
                         for i, atom in enumerate(cluster.atom_index):
                             j = left.index(atom)
                             axes[j], left[j] = i, -1
-                        ind_map, cell_pos = _relative_cell_positions(at_idx, cluster, scell)
+                        ind_map, cell_pos = _relative_cell_positions(at_idx, cluster, scell, place)
                         text.append(head % (len(text) + 1, *cell_pos.ravel().tolist(),
                                             *(cluster.s2u[ind_map, 1] + 1).tolist()))
                         text[-1] += tensor % tuple((Phi_tmp.transpose(axes).ravel() + 0.0).tolist())  # no -0.0
@@ -113,7 +114,7 @@ def _write_blocks(Phi, scell, clusters, order, filename):
         fd.writelines(text)
 
 
-def _relative_cell_positions(indices, cluster, scell):
+def _relative_cell_positions(indices, cluster, scell, place):
     """Calculate relative positions of rest cells with respect to central cell.
 
     Parameters
@@ -124,6 +125,8 @@ def _relative_cell_positions(indices, cluster, scell):
         A Cluster instance for the target atoms.
     scell : pheasy.Atoms
         Supercell structure.
+    place : numpy.ndarray
+        Fractional positions of its atoms.
 
     Returns:
     -------
@@ -145,8 +148,7 @@ def _relative_cell_positions(indices, cluster, scell):
     for i, idx in enumerate(ind_map[1:]):
         at_idx = indices[i + 1]
         at_cell0 = cluster.s2u[idx, 1]
-        pos_tmp = scell.scaled_positions[scell.pmap[at_cell0]]
-        pos_tmp = scell.scaled_positions[at_idx] + trans_vecs[at_idx][0] - pos_tmp
+        pos_tmp = place[at_idx] + trans_vecs[at_idx][0] - place[scell.pmap[at_cell0]]
         cell_pos[i, :] = np.dot(scell.cell.real.T, pos_tmp)
     cell_pos = np.where(np.abs(cell_pos) < 1e-4, 0, cell_pos)
 

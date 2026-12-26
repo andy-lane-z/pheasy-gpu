@@ -1,0 +1,23 @@
+# Figure 3a and 3b. The examples of the official pheasy repository and MnIn2Se4, same command lines, one
+# program at a time, in turns (dev/official_examples.py). Seconds per stage: median of `runs` runs. peak_GB: largest
+# peak memory of the four stages. status: empty, or the stage at which the program stopped,
+# or how the time of a stage that was not finished was estimated.
+# Machine: 4 Intel Xeon cores at 2.1 GHz, 15 GB, no GPU, 26 December 2026; where pheasy stopped: 25 December 2026
+case,program,s,c,d,f,runs,peak_GB,status
+NaCl,0.0.2,1.92,1.22,1.57,1.37,3,0.14,
+NaCl,dev,1.77,1.67,1.37,1.38,3,0.23,
+NaCl,ours,1.12,1.32,1.32,1.52,3,0.14,
+Si,0.0.2,7.36,2.88,31.35,6.15,3,0.44,
+Si,dev,7.50,3.33,4.94,7.20,3,0.79,
+Si,ours,2.04,1.82,2.22,3.13,3,0.28,
+MnIn2Se4,0.0.2,6.95,16.48,162.13,21.00,1,2.19,
+MnIn2Se4,dev,7.25,10.36,16.34,18.60,3,2.13,
+MnIn2Se4,ours,2.69,2.68,3.03,5.39,3,1.05,
+SrTiO3-4A,dev,6.60,36.11,227.53,9.36,3,5.07,
+SrTiO3-4A,ours,1.72,9.04,2.73,3.63,3,1.07,
+SrTiO3,dev,20.35,,,,1,13.26,-c stopped after 90.22 s (137)
+SrTiO3,ours,4.33,17.01,5.29,152.58,1,4.03,
+Si-6th,dev,101.41,89.47,21337.00,,1,10.90,estimate: -d from the fastest measured time per cluster (252 ms at the sixth order); fit not run
+Si-6th,ours,11.27,18.08,29.77,23.62,3,4.78,
+WS2-6th,dev,,,,,0,13.26,-s stopped after 28.17 s (137)
+WS2-6th,ours,4.38,10.10,17.37,63.83,3,4.29,

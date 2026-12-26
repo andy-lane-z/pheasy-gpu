@@ -1,0 +1,25 @@
+# Figure 5c. Wigner conductivity of naphthalene, trace/3 (W/m/K), 9 x 13 x 9 mesh, no isotope scattering.
+# reference: constants from finite differences, 140,022 displaced supercells, Legenstein et al., npj Comput. Mater. 2025, 11, 29;
+#   averages of the tensors in the output files of its data repository (TU Graz). At 300 K: 0.3283 + 0.0900 = 0.4183.
+# fit: pheasy-gpu, OLS, 200 supercells (100 mirrored pairs); add further temperatures when run R6 has them.
+constants,T_K,kappa_P,kappa_C
+reference,50,1.5807,0.0300
+reference,75,1.0330,0.0423
+reference,100,0.7863,0.0513
+reference,125,0.6453,0.0577
+reference,150,0.5553,0.0633
+reference,175,0.4920,0.0683
+reference,200,0.4443,0.0730
+reference,225,0.4070,0.0773
+reference,250,0.3763,0.0817
+reference,275,0.3507,0.0857
+reference,300,0.3283,0.0900
+reference,325,0.3090,0.0940
+reference,350,0.2917,0.0980
+reference,375,0.2763,0.1020
+reference,400,0.2627,0.1063
+reference,425,0.2503,0.1103
+reference,450,0.2387,0.1147
+reference,475,0.2280,0.1187
+reference,500,0.2187,0.1230
+fit,300,0.1983,0.1088

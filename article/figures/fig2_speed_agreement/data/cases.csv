@@ -1,7 +1,0 @@
-# Rows of Figure 2. label, note_c: '|' breaks the line. Atoms of the supercell, highest order, free force constants (logs of the runs).
-case,label,short,note_c
-NaCl,"NaCl, order 2|54 atoms, 22 constants",NaCl,
-Si,"Si, order 3|128 atoms, 154 constants",Si,
-MnIn2Se4,"MnIn$_2$Se$_4$, order 3|189 atoms, 1,303 constants","MnIn$_2$Se$_4$, order 3",
-SrTiO3-4A,"SrTiO$_3$ (4 Å), order 6|40 atoms, 538 constants","SrTiO$_3$ (4 Å), order 6",solver cutoff|in pheasy
-SrTiO3,"SrTiO$_3$ (6 Å), order 6|40 atoms, 3,126 constants","SrTiO$_3$ (6 Å)",against the|shipped constants

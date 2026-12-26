@@ -313,6 +313,11 @@ class WorkFlow(object):
             # fixed search exactly when this is 0 (see _check_cache_fingerprint)
             "ws_extended_pairs": int(getattr(getattr(self, "nn_list", None),
                                              "ws_extended_pairs", None) or 0),
+            # rule for "--c3 -N" with several atoms (get_neighbor_cutoff_distance):
+            # the nearest n-th shell until 25 December 2026, now the farthest
+            "farthest_shell": int(len(getattr(getattr(self, "nn_list", None), "_nn_dists", None) or ()) > 1 and any(
+                float(getattr(settings, "CUT" + str(n), None) or 0) < 0
+                for n in range(2, int(settings.MAX_ORDER) + 1))),
         }
 
     def _check_cache_fingerprint(self, path, what):
@@ -345,8 +350,9 @@ class WorkFlow(object):
         # [FIX WS-IMAGES] a sidecar from before the fix has no ws_extended_pairs:
         # read it as 0, so the cache stays valid exactly where the old search was
         # right, and a cell it got wrong rebuilds cs.pkl / the null space
+        # (farthest_shell: the same)
         diff = [k for k in now
-                if (old.get(k, 0) if k == "ws_extended_pairs" else old.get(k)) != now[k]]
+                if old.get(k, 0 if k in ("ws_extended_pairs", "farthest_shell") else None) != now[k]]
         if diff:
             logger.error(
                 "%s (%s) was built for DIFFERENT settings: %s changed. Refusing "
@@ -509,16 +515,28 @@ class WorkFlow(object):
             lambda name: read_interatomic_forces(name, format="qe" if qe else "vasp") - rforces)
 
     def _build_sensing_matrix(self, u_vecs):
-        """SM_prime as CSR for the displacements (configurations, atoms, 3)."""
-        from pheasy_gpu.core.matrix_free import DisplacementSM
+        """Write SM_prime for the displacements (configurations, atoms, 3) and return it:
+        CSR, or the reduced matrix as an array (see matrix_free.store_reduced)."""
+        from pheasy_gpu.core import matrix_free as _mfree
+        DisplacementSM = _mfree.DisplacementSM
         start = datetime.datetime.now()
         # PHEASY_N_JOBS=N: N threads; not set: the cores of the job.  At most 16: part of
         # the work holds the interpreter lock, and more threads mostly wait for it.
         n_jobs = int(os.environ.get("PHEASY_N_JOBS", "").strip() or 0)
-        op = DisplacementSM(self.CS_full, np.asarray(u_vecs, dtype=np.float64),
+        basis = self._reduction_basis()
+        op = DisplacementSM(self.CS_full, np.asarray(u_vecs, dtype=np.float64), basis,
                             threads=n_jobs if n_jobs > 0 else None)
         op.tables.threads = min(op.tables.threads, 16)
         dtype = np.dtype(_sm_dtype())
+        if basis is not None and _mfree.store_reduced(op, dtype):
+            matrix = op.reduced(dtype)
+            np.savez(self.SensingMatrixFile, SM=matrix, null_space=_mfree.basis_id(basis))
+            logger.info("- Sensing matrix times null space: shape %s, %.2f GB (%s), %.1f s; before the "
+                        "symmetry it would take about %.1f GB (PHEASY_SM_REDUCE_GB)."
+                        % (matrix.shape, matrix.nbytes / 1e9, dtype.name,
+                           (datetime.datetime.now() - start).total_seconds(),
+                           op.estimated_nnz() * (dtype.itemsize + 4) / 1e9))
+            return matrix
         logger.info("- Sensing matrix: %d configurations at once, %d thread(s), at most %d "
                     "nonzeros (%.2f GB)." % (op.nconf, op.tables.threads, op.explicit_nnz(),
                                              op.explicit_nnz() * (dtype.itemsize + 4) / 1e9))
@@ -527,7 +545,24 @@ class WorkFlow(object):
                     % (matrix.shape, matrix.nnz,
                        (matrix.data.nbytes + matrix.indices.nbytes + matrix.indptr.nbytes) / 1e9,
                        dtype.name, (datetime.datetime.now() - start).total_seconds()))
+        # [FIX save-speed] compressed=npz runs zlib on 30+ GB of SM data;
+        # on a loaded shared box that takes hours. Store uncompressed
+        # (load_npz handles both; the fit re-materializes the same CSR).
+        spmat.save_npz(self.SensingMatrixFile, matrix, compressed=False)
         return matrix
+
+    def _reduction_basis(self):
+        """The null space the stored matrix may be multiplied with, or None: not built yet, or the
+        fit needs the columns of single force constants (fixed FC2, polar rotational conditions)."""
+        settings = self.settings
+        if settings.FIX_FC2 or os.path.isfile(SymmetryConstraints.ParticularFile):
+            return None
+        if getattr(self, "NS_full", None) is None and all(
+                os.path.isfile("ns_harm.npz" if k == 2 else "ns_anharm%d.npz" % k)
+                for k in range(2, settings.MAX_ORDER + 1)):
+            self._check_cache_fingerprint("ns_harm.npz", "null space")
+            self.NS_full = SymmetryConstraints.construct_null_space_restart(settings.MAX_ORDER)
+        return getattr(self, "NS_full", None)
 
     def run_sensing_matrix(self):
         """Create displaced configurations and construct sensing matrix."""
@@ -619,10 +654,6 @@ class WorkFlow(object):
                 )
 
             self.SM_prime = self._build_sensing_matrix(u_vecs_list)
-            # [FIX save-speed] compressed=npz runs zlib on 30+ GB of SM data;
-            # on a loaded shared box that takes hours. Store uncompressed
-            # (load_npz handles both; the fit re-materializes the same CSR).
-            spmat.save_npz(self.SensingMatrixFile, self.SM_prime, compressed=False)
 
             end_time_sub = datetime.datetime.now()
             time_cost = end_time_sub - start_time_sub
@@ -644,7 +675,22 @@ class WorkFlow(object):
                     from pheasy_gpu.core.sparse_io import load_csr as _load_csr
                 except ImportError:                    # flat-layout checkout
                     from core.sparse_io import load_csr as _load_csr
-                self.SM_prime = _load_csr(self.SensingMatrixFile)
+                self.SM_prime = self._load_reduced()
+                if self.SM_prime is None:
+                    self.SM_prime = _load_csr(self.SensingMatrixFile)
+
+    def _load_reduced(self):
+        """The array of a reduced sm_prime.npz, None for the usual file."""
+        from pheasy_gpu.core import matrix_free as _mfree
+        with np.load(self.SensingMatrixFile) as file:
+            if "SM" not in file.files or "null_space" not in file.files:
+                return None
+            if self.settings.FIX_FC2 or os.path.isfile(SymmetryConstraints.ParticularFile):
+                raise ValueError("%s holds the matrix after the symmetry reduction, and this fit needs the one before "
+                                 "it: repeat -d with the options of the fit." % self.SensingMatrixFile)
+            if str(file["null_space"]) != _mfree.basis_id(self.NS_full):
+                raise ValueError("%s was made with another null space: repeat -d." % self.SensingMatrixFile)
+            return file["SM"]
 
     def run_fit_force_constants(self):
         """Fit interatomic force constants."""
@@ -672,6 +718,11 @@ class WorkFlow(object):
             # (n_keep, n_free_NS) only.
             from pheasy_gpu.core import matrix_free as _mfree
             _mf = _mfree.requested()
+            _null_space = self.NS_full
+            if isinstance(self.SM_prime, np.ndarray):
+                # -d stored SM_prime @ NS: the matrix of the fit is this times one
+                self.NS_full = spmat.identity(self.SM_prime.shape[1], format="csr")
+                self.SM_prime = spmat.csr_matrix(self.SM_prime)
             _fm_dtype = np.float64 if _mf else _sm_dtype()
             if _mf:
                 _mfree.check_settings(settings)
@@ -1404,6 +1455,7 @@ class WorkFlow(object):
                             except Exception as _e:
                                 print(f'[SM-cache] save fail: {_e}', flush=True)
                 FM = FM.astype(_sm_dtype())
+            self.NS_full = _null_space
             if _phi_given is not None:
                 FM = (FM - self._given_forces).astype(FM.dtype)
 

@@ -1,7 +1,6 @@
 # Figures for the pheasy-gpu article
 
-Each figure lives in its own folder. A folder holds the figure's data, the
-script that draws it, and the output:
+Each figure says one thing, and each lives in its own folder with its data, its script and its output:
 
 ```
 figN_<name>/
@@ -9,69 +8,58 @@ figN_<name>/
   make_figN.py      reads only ./data, writes the two outputs below
   figN_<name>.pdf   vector, TrueType fonts embedded (for the journal)
   figN_<name>.png   600 dpi (for the Word draft)
-  prepare_data.py   (Figs 2 and 3) rebuilds ./data from the raw results
+  prepare_data.py   (Figs 1 to 4) rebuilds ./data from the raw results
 ```
 
-`common/pgstyle.py` holds the shared style. No figure script reads anything
-outside its own `data/` folder, so a figure can be checked or redrawn without
-the raw results.
+| Folder | What it says | Panels |
+|---|---|---|
+| `fig1_concept` | The input and the output are those of pheasy; what lies between needs less memory and time. | (a) input; (b, c) the two programs, step by step, with measured times and the memory of the 432-atom cell to scale; (d) output |
+| `fig2_validation` | pheasy-gpu reproduces the two sixth-order fits of the pheasy paper, from the forces to the conductivity. | For the two materials of the pheasy paper (silicon, a WS2 monolayer, sixth order): forces of configurations that no fit has seen, phonon dispersion, conductivity with scattering rates; for WS2 also the conductivity of a fit with the same free constants as the published one |
+| `fig3_performance` | The same problems take less time and memory, and the gap grows with the problem. | (a) time and (b) memory of seven problems; (c) time against the cutoff; (d) time against the highest order; (e) the fit alone |
+| `fig4_methods` | The fitting method changes the conductivity, so methods have to be compared, which seven methods in one program make easy. | (a) monolayer MoS2 with the six cutoffs; (b) κ against the cutoff; (c) κ against temperature; (d) test with a known answer |
+| `fig5_naphthalene` | A 432-atom molecular crystal is fitted on one consumer card. | (a) the supercell; (b) memory; (c) κP and κC against temperature; (d) κ at 300 K against the number of supercells |
+| `toc_graphic` | Sketch only. ACS does not accept AI-generated images as TOC graphic; the authors draw it. | |
+
+`common/` holds what the figures share: `pgstyle.py` (sizes, colors, axes), `render.py` (ball-and-stick pictures with
+numpy only), `structures.py`, `icons.py`, and `crystals/*.vasp`, the structures that every crystal picture is drawn from (VESTA opens them).
 
 ## Rebuild
 
 ```bash
 pip install matplotlib numpy            # tested with matplotlib 3.11, numpy 2.5
-python article/figures/build_all.py     # all six
+python article/figures/build_all.py     # all six, about a minute
 python article/figures/build_all.py fig4
 ```
 
-To refresh the data of Figs 2 and 3 from the raw results (not needed to redraw):
+To refresh the data from raw results (not needed to redraw), see the top of each `prepare_data.py`:
 
 ```bash
-python article/figures/fig2_speed_agreement/prepare_data.py "CPU, cores, GPU, date" <output directory of dev/official_examples.py>
+python article/figures/fig3_performance/prepare_data.py "CPU, cores, GPU, date" <output directory of dev/official_examples.py>
 ```
 
 ```bash
-python article/figures/fig3_mos2_screening/prepare_data.py <AutoZT-benchmark checkout>
+python article/figures/fig4_methods/prepare_data.py <AutoZT-benchmark checkout>
 ```
 
-Figures 4 and 5 are templates for the 432-atom naphthalene supercell that is
-still being computed (`article/RUNS_NEEDED.md`). Each `data/*.csv` there has its header and
-a comment block that says what to put in every column. A panel whose file has
-no rows yet is drawn as a frame with a red "DATA PENDING" note, so the layout
-and caption can be read now; fill the rows and rerun the script.
+## Data that is still missing
 
-## What each figure shows and where the numbers come from
+Runs are listed in `article/RUNS_NEEDED.md`. A figure never shows an empty frame or an invented number: a curve or bar
+appears as soon as its rows are in the CSV file.
 
-| Folder | Panels | Source of the data |
+| Run | File | What appears |
 |---|---|---|
-| `fig1_architecture` | (a) drop-in workflow; (b) resident dense solves; (c) matrix-free SM′·NS operator with row-view folds; (d) nonzero-balanced shards and the shared fold queue. The callouts give the speed-up of (b) (**pending**, run R11) and the memory scaling of (c) and (d); (a) marks the four methods that the official pheasy does not offer | `data/key_numbers.csv`: each row names its source (`dev/speed_parallel_report.md`) |
-| `fig2_speed_agreement` | Against the official pheasy: (a) wall time, (b) peak memory and (c) difference of the force constants on the official examples and MnIn2Se4, **GPU row pending**; (d) time per stage; (e) κ of Si for the coefficients that each code selects | `dev/official_examples.py` (run R5a) through `prepare_data.py`; `selection_si.csv` names its settings, `selection_known.csv` has the test against known constants that the text quotes. `single_fits.csv` feeds Table 2 only |
-| `fig3_mos2_screening` | (a) κ2D of monolayer MoS2 vs FC3 cutoff for all seven methods; (b) κ2D at each method's selected cutoff, with the LASSO debias correction; (c) spread of κ across methods by cutoff, **fit error of each method pending** | AutoZT-benchmark, `MoS2/pheasy-gpu_8methods` (see `prepare_data.py`) |
-| `fig4_large_production` | **naphthalene (432 atoms), template, data pending.** (a) OLS wall time vs number of configurations, GPU and CPU; (b) force error on unseen configurations; (c) memory: what pheasy 0.0.2 would form, dense A and AᵀA, vs what pheasy-gpu keeps resident, against one card | runs R1–R5 and R7 of `article/RUNS_NEEDED.md` |
-| `fig5_large_wigner` | **naphthalene; the finite-difference reference is filled, the fits are pending.** (a) κP + κC from the fit and from finite differences; (b) κ vs number of training configurations; (c) cumulative κP and κC vs frequency | runs R6–R7 of `article/RUNS_NEEDED.md`; Legenstein et al., npj Comput. Mater. 11, 29 (2025) |
-| `toc_graphic` | LASSO time against the algorithm that pheasy calls (**GPU value pending**) and the fitting methods on the command line, pheasy (3) vs pheasy-gpu (7) | run R11 of `article/RUNS_NEEDED.md`; `basic_io.py` of the official development version (`-l/--model`) |
+| R5a | `fig3_performance/data/official_times.csv`, program `gpu` | dark blue bars in a and b |
+| R11 | `fig3_performance/data/single_fits.csv`, column `gpu_s` | dark blue bars in e |
+| R13 | `fig4_methods/data/mos2_scan.csv` | same panels, new values |
+| R6, R7 | `fig5_naphthalene/data/kappa_vs_nconf.csv` | bars for 400 and 800 supercells in d |
+| R6 | `fig5_naphthalene/data/kappa_T.csv` | the temperature dependence of the fits in c (300 K now) |
+| R2 to R5 | `fig5_naphthalene/data/{fit_times,holdout,memory}.csv` | numbers for the text and Table 2 |
 
-Numbers that the scripts derive rather than read (speed-up ratios, the share
-of κP carried below the 80 % frequency in Fig 5c, the method spread in Fig 3c) are printed to the terminal when the script
-runs, so the text of the article can be checked against them.
+## Style
 
-## Style rules
-
-* Drawn at print size: 6.5 in wide for full-width figures, 3.25 × 1.75 in for
-  the TOC graphic. Text is 6–7.5 pt Arial-metric sans (Arial, else Liberation
-  Sans); panel letters are 9 pt bold.
-* One color meaning across all figures: **blue = pheasy-gpu (GPU)**,
-  **gray = the official pheasy or another CPU reference** (light gray = pheasy 0.0.2). In Fig 5,
-  blue = κP and orange = κC. The seven fitting methods keep one fixed color
-  and marker each (`pgstyle.METHODS`), so a method looks the same in every
-  panel. The palette was checked for color-vision deficiency: blue against
-  gray and blue against orange stay apart (CVD ΔE 14 and 27). Orange and light
-  gray are low-contrast on white, so every such mark also carries a direct
-  label or a hatch.
-* One y-axis per panel. No dual axes.
-* Values are written on the bars where the reader needs them. A CPU run that
-  was stopped before it finished is hatched and marked as a lower bound.
-* CPU times are plotted only if they come from an idle node with pinned cores. An
-  empty CPU cell is drawn as DATA PENDING, not estimated.
-* Placeholders are red (`pgstyle.PENDING`, the same red as the placeholders in
-  the manuscript) and say which data file they wait for. Nothing is simulated.
+* 7.0 in wide, drawn at print size; Arial-metric sans serif, 7 pt labels, nothing below 5.4 pt; closed frames with ticks
+  inward; bold "(a)" at the upper left of a panel; one y axis per panel.
+* One color, one meaning in all figures: gray = pheasy (light gray for the release 0.0.2), blue = pheasy-gpu, dark blue =
+  pheasy-gpu on a GPU, red = a limit. κP is blue and κC orange. Every fitting method keeps its color and marker.
+* Colors are never the only cue: markers, direct labels or position repeat them.
+* A run that ended for lack of memory is hatched; an estimated time has a dashed outline and says so.

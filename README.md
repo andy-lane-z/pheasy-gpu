@@ -23,19 +23,28 @@ also need dense matrices that grow with the square of the number of force consta
 "Fits without a sensing matrix in memory" in [`GPU.md`](GPU.md).
 
 **Fast sensing matrix (`-d`):** the matrix is built for all configurations at once, directly in
-sparse form, instead of configuration by configuration. 45 configurations of a 189-atom cell take
+sparse form, instead of configuration by configuration as in pheasy 0.0.2. 45 configurations of a 189-atom cell take
 1 s instead of 84 s on one core, 450 take 3 s; the matrix is the same to rounding (1e-16).
 `PHEASY_N_JOBS` sets the number of threads (default: the cores of the job, at most 16). The threads
 share one copy of the cluster space, so more of them do not need more memory.
+
+**Fifth and sixth order:** the rotations of the clusters and the images of the atoms are looked up once, the sum rules
+are eliminated on the small matrix of the constraints instead of the whole basis, and `-d` stores the matrix after the
+symmetry reduction when that is much smaller (`PHEASY_SM_REDUCE_GB` in [`GPU.md`](GPU.md)). Silicon to sixth order
+(2,239 constants, an example of the pheasy paper) takes a minute and a half and 5 GB on four cores.
+
+**Exact LASSO on the CPU:** LASSO and ALASSO with up to 6,000 nonzero constants are solved by an active set, to
+rounding, in a few linear solves per penalty instead of thousands of iterations (`PHEASY_ACTIVE_SET_MAX`).
 
 **Interrupted fits continue:** every method saves its progress every 10 minutes (OLS to
 `ols_checkpoint.npz`, the others to `fit_checkpoint/`). Start the same command again after a
 time limit and it goes on from there, on the CPU and on the cards (`PHEASY_OLS_CHECKPOINT` and
 `PHEASY_FIT_CHECKPOINT` in [`GPU.md`](GPU.md)).
 
-**Small OLS fits are solved directly:** a fit whose matrix fits in memory and takes at most 2 × 10¹²
-operations is factorized instead of iterated. 3600 × 538 with constants up to sixth order: 2 s instead of 140 s
-on four cores. `PHEASY_OLS_DIRECT=0`, or any setting of the iterative solver, keeps the iterative one.
+**Small OLS fits are solved directly:** a fit whose matrix fits in memory is factorized instead of iterated when
+that takes at most 2 × 10¹² operations or less time than about 300 iterations. 3600 × 538 with constants up to
+sixth order: 2 s instead of 140 s on four cores. `PHEASY_OLS_DIRECT=0`, or any setting of the iterative solver,
+keeps the iterative one.
 
 This is a separate package named `pheasy_gpu` and a separate console command
 `pheasy-gpu`, so it can be installed alongside the original `pheasy` without
@@ -65,6 +74,8 @@ or `--offset` as in pheasy) and OLS agree to rounding. What differs:
   (`PHEASY_LASSO_DEBIAS=0`: they are not), and the L1 norm depends on the basis of the free constants, which the two
   programs choose differently. With both variables set and the same basis the constants agree to 1e-11.
 - `--is_magnetic` works here, for collinear and noncollinear moments; pheasy stops at the check of `--magmom`.
+- With `--rasr`, pheasy versions of 2025 and up to November 2026 can remove a few second-order constants too many (its commits 9957967 and
+  ea7278a corrected this). A monolayer of WS2 then has 140 instead of 142; the release 0.0.2, the version used here and pheasy-gpu agree.
 - Not here at all: phonons and thermodynamics, self-consistent phonons, SSCHA, multipoles beyond the dipole.
 
 ## Install
@@ -154,7 +165,7 @@ The choices that differ from other codes were tested against a known answer: phe
 7.2 Å, 716 constants, 8 configurations), with forces computed from known constants (a sparse set with 245 nonzeros and a
 dense one) plus random noise as large as the misfit of the DFT forces. Mean and standard deviation of ten draws of the
 noise, κ at 300 K on a 9 × 9 × 9 mesh, force error on two configurations left out
-(`article/figures/fig2_speed_agreement/data/selection_known.csv`):
+(`article/figures/fig4_methods/data/selection_known.csv`):
 
 | | force error, % | κ / known κ, sparse | κ / known κ, dense |
 |---|---|---|---|
@@ -187,6 +198,20 @@ noise, κ at 300 K on a 9 × 9 × 9 mesh, force error on two configurations left
 
 With few configurations least squares puts noise into FC3, and that lowers κ: compare κ for more configurations before
 trusting an OLS value.
+
+### Do not cut the second order short
+
+Leave `--c2` out, so that the second-order constants span the whole supercell, unless a test shows that a shorter cutoff
+changes nothing. Forces that a short cutoff leaves out do not disappear: with random displacements they are fitted as noise into
+the third order. The silicon example of pheasy (ten configurations, OLS, `--c3 6.0`, 300 K, 15 × 15 × 15 mesh):
+
+| `--c2` | relative force error | κ (W m⁻¹ K⁻¹) |
+|---|---|---|
+| not given | 0.22 % | 108 |
+| 5.45 Å | 3.8 % | 13.9 (pheasy: 13.9) |
+
+The third order is what goes wrong: with the second order of the first fit and the third order of the second one κ is 23, the
+other way round 102. A relative force error of a few percent on DFT forces is the warning sign.
 
 ## Cross-validation on large fits (alpha-resolved CV)
 
@@ -469,3 +494,17 @@ pheasy-gpu --dim 3 3 3 -w 3 -f --c3 5.2 --ndata 45 -l OLS --full_ifc --hdf5
   only.
 - `tools/prepare_dataset.py` is a repository utility (not installed by pip);
   run it from the checkout, not from the installed package.
+
+## License
+
+pheasy-gpu is free software under the GNU General Public License, version 3 only
+(`GPL-3.0-only`, full text in [`LICENSE`](LICENSE)). It comes without any warranty.
+
+* It is a modified version of [pheasy](https://gitlab.com/cplin/pheasy) 0.0.2, Copyright (C) 2021-2023
+  Changpeng Lin, which has the same license. The changes were made in 2026 (GPU solvers, matrix-free operators,
+  new fitting methods, faster stages before the fit); the git history lists them. Changes: Copyright (C)
+  2026 the pheasy-gpu authors.
+* The LSMR and LSQR routines in `core/ols_checkpoint.py` follow SciPy and keep its BSD license, printed in that file.
+* The manuscript and the figure images in `article/` are not covered by this license. All rights to them stay
+  with their authors. The scripts that draw the figures are covered.
+* If you use the program, please cite pheasy: C. Lin, J. Han, B. Xu and N. Marzari, npj Comput. Mater. 12, 343 (2026).

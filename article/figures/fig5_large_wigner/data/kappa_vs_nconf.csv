@@ -1,3 +1,0 @@
-# Figure 5b. Wigner kappa at T_K against the number of training configurations for the
-# production method (same cutoffs, same q-mesh). RUNS_NEEDED.md R7.
-method,n_conf,kappa_P,kappa_C

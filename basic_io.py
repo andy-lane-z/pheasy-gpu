@@ -657,6 +657,11 @@ class InputParser(argparse.ArgumentParser):
             help="""Only valid when MODEL='LASSO'. Tolerance for
                     LASSO optimization.""",
         )
+        for name, kind in (("--w_tol", float), ("--max_lasso_iter", int)):
+            self.add_argument(
+                name, type=kind, default=None,
+                help="Accepted for pheasy's command lines and not used: pheasy repeats the adaptive "
+                     "LASSO with new weights; here the weights are computed once.")
         self.add_argument(
             "--seed",
             dest="RAND_SEED",

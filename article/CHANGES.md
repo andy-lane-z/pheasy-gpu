@@ -1,6 +1,7 @@
-# Revision of the JPCL draft (2026-12-22)
+# Revision of the draft (started 2026-12-22)
 
-`pheasy-gpu_JPCL_draft.docx` is the revised draft. The first two pages are notes
+`pheasy-gpu_JCTC_draft.docx` is the revised draft; until the fourteenth pass it was a JPCL Letter
+(`pheasy-gpu_JPCL_draft.docx`). The first two pages are notes
 for the authors, to be deleted before submission. All figures are rebuilt from
 `figures/` (see `figures/README.md`).
 
@@ -230,14 +231,160 @@ of force constants was checked against this program. Three were missing and are 
 ignored, and the supercell was built in another order of atoms), and a clear message when symmetry leaves no constant of
 an order. `dev/official_options.py` has a case for each of the first two, 33 in all.
 
+## Twelfth pass: the published pheasy paper read in full (25 December 2026)
+
+Until now only the preprint had been read, and mainly its fitting section. The published version and its supplement confirm what the
+draft says about pheasy (three solvers; no fitting time or memory given). Changes:
+
+* **A wrong explanation is gone.** The outlook said that an OLS fit of Si gave κ = 34.2 instead of 94.4 W m⁻¹ K⁻¹ because ten
+  configurations are too few. The paper gets a good κ from ten, and the 94.4 came from the same ten configurations. Repeated
+  with the Si example of pheasy, the cause is the second-order cutoff of 5.45 Å: 13.9 with it (pheasy gives the same), 108
+  without (`cutoff2_si.csv`). The draft and the README now warn against a short second-order cutoff.
+* **κ of Si is compared with the value of the paper** at equal cutoff, mesh and solution: 124.3 W m⁻¹ K⁻¹ against 125.4 (pheasy)
+  and 124.3 (finite differences) (`kappa_si_paper.csv`).
+* **Fourth order is no longer called a future extension**: the SrTiO3 example is fitted to sixth order.
+* **Number of configurations**: the rule of the paper (three to five equations per constant for OLS) is quoted for naphthalene.
+* The introduction says how many supercells regression saves.
+
+## Thirteenth pass: the two fits of the pheasy paper (25 December 2026)
+
+The archive of the paper (doi 10.24435/materialscloud:8b-q1, CC BY-NC 4.0) contains the forces of its sixth-order fits of Si (second
+set of configurations) and monolayer WS2 (both sets). Both programs were run on them with `dev/official_examples.py --archive`; only
+derived numbers are in this repository.
+
+* **Fig 2, Table 2 and a new paragraph** have these two cases, the largest of the official ones. The development version finishes
+  neither on the 15 GB machine: WS2 runs out of memory in `-s`; for Si the sensing matrix alone would take about 6 h
+  (`estimated_stages.csv`: time per cluster, measured with its own routine), and the fit holds two copies of 8.3 GB.
+* **Checked against the official code where it can run.** Sensing matrix of the first Si configuration: 2e-16. OLS constants of
+  Si, official fit routine on our matrix without the singular-value cutoff of scikit-learn: 1e-14, 3e-14 and 1e-13 (FC2, FC3, FC4). With
+  the cutoff, pheasy drops 134 of 2,239 directions and differs by 4e-4, 7e-4 and 3e-2.
+* **Against the published constants**: `official_accuracy.csv`. κ: `kappa_paper_fits.csv`.
+* **Sparse solvers of pheasy** on our reduced matrices, settings of the archive, four cores: stopped unfinished after 25 min (WS2, LASSO)
+  and 40 min (Si, A-LASSO). The fit stage of pheasy-gpu takes 84 and 33 s.
+* **SrTiO3 with 6 Å cutoffs** changed: the old iterative solver had stopped slightly early. The new solution fulfils the optimality
+  conditions to 1e-7 of the penalty (checked separately), and the differences from the shipped constants are 1.9%, 2.3% and 16%
+  instead of 1.2%, 2.2% and 14%. The 301 constants and the force error of adaptive LASSO in Fig 2e are the same with the new solver.
+* **Code.** Clusters, null space, sensing matrix and the CPU LASSO are faster for the fifth and sixth order (README), so all times of
+  pheasy-gpu in Fig 2 and Table 2 were measured again.
+* **A cutoff was too short.** `--c3 -6` means "up to the sixth neighbor shell". pheasy 0.0.2 and pheasy-gpu took the shortest of the
+  sixth shells of the atoms; the development version of pheasy takes the longest, and now so does pheasy-gpu. For WS2 the old rule gave
+  1,646 constants instead of 2,860. It changes only crystals with inequivalent atoms and cutoffs given as a negative number; none
+  of the other examples and results of this article is affected. Files built with the old rule are refused.
+* **LASSO with penalties that begin too high returned least squares.** Above the largest useful penalty all anharmonic constants are zero and
+  the validation error is flat; three such penalties were taken for the end of the path. The log then said "alpha* = 0 (OLS limit) is a
+  FALLBACK". Fixed on the CPU and the GPU. The fits of Fig 2 and Table 2 resolved all their penalties and are not affected.
+* The paper counts 2,858 constants for WS2. The development version and pheasy-gpu find 142 instead of 140 of second order
+  (explained in the sixteenth pass).
+
+## Fourteenth pass: main line, figure style (25 December 2026)
+
+* **Main line.** Forces and transport are fast, so the fit limits large cells and high orders; pheasy-gpu removes that
+  limit in memory and time and returns the numbers of the official pheasy. Abstract, end of the introduction and
+  summary now say this in the same order. phono3py-gpu is cited for the shared design and is no longer the frame of
+  the text; Table 1 starts from what limits a fit instead of from the techniques of phono3py-gpu.
+* **pheasy-gpu is the only subject.** AutoZT is no longer named in the article text. The data statement has a
+  placeholder for one archive with a DOI. The notes page still says where the raw MoS2 data are.
+* **Filled in from measured data** (`figures/fig4_large_production/data`): the 432-atom fit has 90,569 free constants,
+  SM′ and A would take 376 GiB in dense form and the Gram matrix 61 GiB; it runs on **one** RTX 3090 with a peak of
+  8.4 GiB, or 2.5 GiB without cached products. The time of this fit is still open (R2, R3).
+* **Dropped placeholders** that no result depends on: memory bandwidth, time per shard, even against balanced split,
+  data-center GPUs.
+* **Figures.** All five follow the look of the figures in the phono3py-gpu paper (rules in `figures/README.md`). Fig 1 is a pure
+  schematic without callouts and pending numbers; its `key_numbers.csv` is gone. Fig 3a writes the free constants below the
+  cutoffs instead of on a second axis.
+* **Journal.** The format is still that of a JPCL Letter. The notes page says where the headings go for a JCTC
+  Article. The JCTC guidelines could not be opened during this pass, so check them first.
+* **Code.** Up to fourth order `sm_prime.npz` keeps the layout of a scipy CSR file, whatever its size, because other
+  programs read it. The smaller layout after the symmetry reduction is used from fifth order on.
+
+## Fifteenth pass: JCTC Article (25 December 2026)
+
+* **Sections.** 1 Introduction, 2 Theory and Implementation, 3 Computational Details (moved in front of the results),
+  4 Results and Discussion, 5 Conclusions, with numbered subsections. Then Associated Content, Author Information, Acknowledgments,
+  References; the TOC graphic is on the last page. No result or number changed; long paragraphs are split and
+  cross-references name the sections.
+* **New text.** Section 2.2 defines the regression: the force expansion (eq 1) and the least-squares problem (eq 2).
+* **Equations** are Word equations now, not pictures. Formulas have subscripts, variables are italic.
+* **References.** Ref 13 repeated ref 11b and is gone. New numbers: old 14–23 are 13–22, old 28 is 23; 1–12 and 24–27 are
+  unchanged. Passes above this one use the old numbers. Journal and volume are italic, the year is bold.
+* **Checked against the author guidelines** (18 December 2026): abstract cut from five to four sentences (3–4 are asked for; the
+  LASSO speedup now stands only in Section 4.1, Table 2 and the TOC graphic), a Data Availability Statement under Associated Content, the
+  Materials Cloud data set of the pheasy paper cited as ref 12c, justified text. Articles have no length limit. The ACS sheets
+  on mathematics and on TOC graphics were not read.
+* **AI tools.** The ACS policy (6 November 2026) asks for a disclosure and excludes AI-written interpretation, AI-generated images of
+  results and AI-generated TOC graphics. The notes page says what the authors have to do; the Acknowledgments have a placeholder.
+* **License.** The program now has the license of pheasy, GPL-3.0-only (`LICENSE`); the data statement says so. The manuscript and
+  the figure images are excluded, so that they can be handed to the journal.
+
+## Sixteenth pass: new figures (26 December 2026)
+
+* **Every figure is new.** Each one is a composite that makes one statement and shows one advantage of pheasy-gpu, with crystal
+  structures and physical results next to the timings. Models for layout and look: the figures of the papers on phono3py-gpu,
+  hiPhive, FourPhonon_GPU, Phono3GPU and pheasy.
+
+  | Figure | Statement | Before |
+  |---|---|---|
+  | 1 `fig1_concept` | Same input and output as pheasy, different algebra: 228 s become 2.7 s, 376 GiB become 8.4 GiB, 3 methods become 7 | drawing of the program structure |
+  | 2 `fig2_validation` | The two sixth-order fits of the pheasy paper, reproduced from the forces to the conductivity in about 90 s | new |
+  | 3 `fig3_performance` | Less time and memory on every problem, and the gap grows with the cutoff (2.9 to 7.5 times) and the order (1.4 to 16 times) | Fig 2a, b and d |
+  | 4 `fig4_methods` | The method changes κ by 28 %, so methods have to be compared; four of the seven exist only in pheasy-gpu | Fig 3, and the known-answer test that was a table in the README |
+  | 5 `fig5_naphthalene` | A 432-atom crystal is fitted on one consumer card | Figs 4 and 5 |
+
+* **No empty frames.** A figure shows finished runs only; what is missing is named in red in the captions.
+* **Dropped panels**, numbers kept in the text: relative differences of the force constants (Section 4.1), κ of Si by code
+  (Section 4.4), spread of κ against the cutoff (now the band in Fig 4b).
+* **New data.** Forces of configurations that the fit has not seen, dispersions, scattering rates and κ(T) for the two
+  sixth-order fits, from pheasy-gpu and from the constants published with ref 12a; time against the cutoff (MnIn2Se4, 4 to 8 Å) and the order
+  (SrTiO3, third to sixth), both programs (`dev/scaling.py`); κ(T) of MoS2 by method from the benchmark. The archive of ref 12a may not
+  be passed on (CC BY-NC), so the CSV files hold derived numbers only.
+* **Order of the results.** 4.1 agreement with pheasy, 4.2 CPU and GPU solvers, 4.3 time and memory, 4.4 choice of the method,
+  4.5 naphthalene, 4.6 Wigner conductivity, 4.7 limitations. Section 4.6 now states how far the 100-pair fit is from the reference.
+* **How the sensing matrix differs** is now said correctly: pheasy loops over the clusters in Python and fills a dense array, pheasy-gpu uses
+  sparse matrix products and stores the nonzeros. The development version also builds all configurations at once.
+* **Why our WS2 differs from the published one.** The two free constants that the published fit lacks explain the whole difference: the paper
+  counts 140 of second order (2,858 in total), pheasy-gpu 142 (2,860). In the published FC2, and in that of the second set of configurations, the W–S pairs at 5.12 and 8.18 Å obey Φxy + Φyx = 0 for the
+  representative pair to 1e-9; no symmetry maps such a pair onto itself, so all nine components are free, and the sum rules (Born–Huang, Huang) hold to
+  1e-8 with or without it.
+  - *Origin.* pheasy at commits 3e0127c (May 2025) and 657e6db (24 November 2026) gives 140 constants of second order with exactly these two conditions. The
+    release 0.0.2, the development version 555e64a and pheasy-gpu give 142 and the same space to 1e-14. The sparse elimination of the rotational conditions took
+    rounding noise for a pivot; its developers corrected this in December 2026 (commits 9957967 and ea7278a).
+  - *Check.* With the constraints of commit 3e0127c (`ns_harm.npz`) put in place of ours before `-d` and `-f`, pheasy-gpu returns the published fit:
+
+    | WS2, LASSO | 2,860 constants | 2,858 constants | ref 12a |
+    |---|---|---|---|
+    | difference from the published FC2 / FC3 / FC4 | 0.40 / 0.35 / 9.4 % | 0.08 / 0.20 / 4.8 % | – |
+    | error on the fitted forces (meV/Å) | 2.29 | 2.63 | – |
+    | error on the forces of the second set (meV/Å) | 2.82 | 3.28 | 3.28 |
+    | κ at 300 K, 90 × 90 × 1, same transport code (W/m·K) | 247.0 | 261.4 | 263.1 |
+
+  - *Consequences.* Figure 2f shows the third curve, Section 4.1 explains it, and `dev/test_official_options.py` (`LayerRotation`) keeps the 142
+    constants. Times, memory and every other comparison refer to the present development version and do not change; for silicon the paper and pheasy-gpu count the same 2,239
+    constants. The authors of pheasy should hear of this before the paper is submitted.
+* **Crystal pictures from structure files.** The coordinates are now in `figures/common/crystals/*.vasp` (Si, NaCl, SrTiO3, WS2, MoS2, MnIn2Se4, naphthalene)
+  and no longer in the scripts; `common/render.py` draws them. The figures did not change (at most 1 of 255 color steps). Naphthalene is drawn
+  with the structure measured at 298 K; the calculations used the relaxed cell of ref 25 (8.09, 5.92, 8.62 Å, 124.6°).
+* **Outdated statements removed.** The product SM′·NS of MnIn2Se4 does not take 1,421 s any more but seconds, so Section 4.7 now gives the share of
+  the stages before the fit (15 of 43 s at 8 Å). Section 2.3 no longer says that pheasy stores SM′ as a sparse matrix.
+* **GPU regression in other codes.** The sources of hiPhive 1.5, trainstation 1.2 and symfc 1.9.0 (PyPI) contain no GPU code; a web search found
+  none in ALAMODE 2.0.0 and TDEP. The placeholder in the introduction now asks for these two only.
+* **Tables** have horizontal rules only, as in the journal, and stay on one page; figures stay with their captions.
+* **References.** 26 (three measurements of silicon) and 27 (structure of naphthalene) are new; the two papers of Hellman are 28 and 29.
+  The eight references with an asterisk (6, 10, 11, 20 to 24) were checked against records of publishers, libraries or the authors: nothing had to change, and the
+  asterisks and the note about them are gone.
+* **Faster code, same numbers.** (1) An OLS fit is solved directly when the QR factorization is expected to take less time than LSMR, not only
+  below a fixed size: MnIn2Se4 with an 8 Å cutoff 28 s instead of 101 s for the fit. (2) The rank check of the constraints
+  tries a Cholesky factorization before a singular value decomposition. (3) The force-constant files are written block by block; they are identical to the
+  old ones byte for byte.
+* **All times of Fig 3a to d and of the upper part of Table 2 are new, for both programs.** The programs now take turns on every problem. Some times
+  of the official program of 25 December were taken while the machine was up to 1.4 times slower; they are replaced.
+  The estimate for silicon to sixth order (about 6 h) uses the fastest time per cluster of up to four measurements; the slowest would give 10 h.
+
 ## Placeholders still open
 
 * Authors, affiliations and e-mail.
-* The literature check on GPU regression in other codes.
+* GPU regression in other codes: none found, but the authors should confirm this for ALAMODE and TDEP.
 * GPU times on a host with idle cores (runs R5a and R11) and every GPU speedup.
-* Data-center GPU timings.
 * The force source for MnIn2Se4.
 * The naphthalene results (`RUNS_NEEDED.md`).
-* Acknowledgments and Supporting Information contents.
-* License, release version and DOI.
-* The references marked with an asterisk.
+* Acknowledgments (funding, disclosure of AI tools) and Supporting Information contents.
+* Release version and DOI.

@@ -117,8 +117,9 @@ class OptimizerLargeRegressions(unittest.TestCase):
         y = np.array([0., 1e-6])
         for gram in (None, (dense.T @ dense, dense.T @ y)):
             info = {}
-            opt._fista_lasso(dense, y, 1e-16, max_iter=80, tol=1e-7,
-                             lipschitz=1., gram=gram, _info=info)
+            with patch.dict(os.environ, PHEASY_ACTIVE_SET_MAX="0"):
+                opt._fista_lasso(dense, y, 1e-16, max_iter=80, tol=1e-7,
+                                 lipschitz=1., gram=gram, _info=info)
             self.assertEqual(info["n_iter"], 80)
             self.assertFalse(info["converged"])
             self.assertGreater(info["kkt_relative"], 0.9)

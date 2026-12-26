@@ -198,6 +198,40 @@ class MatrixFree(unittest.TestCase):
                     self.assertRaisesRegex(OSError, "PHEASY_SM_SAVE=0"):
                 self.op().save_npz(f)
 
+    def test_reduced_matrix(self):
+        """High orders and small cells: the product with the null space is stored instead."""
+        for threads in (1, 3):
+            self.same(self.op(threads=threads).reduced(), self.A)
+        X = self.op()
+        self.same(X.reduced(np.float32), self.A, 1e-6)
+        with mock.patch.object(mf, "_distinct_rows", lambda NS: (np.arange(NS.shape[0]), NS.T.tocsr())):
+            self.same(X.reduced(), self.A)
+        same = sp.csr_matrix(np.array([[1, .5, 0], [0, 0, 2], [1, .5 + 1e-15, 0], [1, .5, 0]]))
+        group, distinct = mf._distinct_rows(same)
+        self.assertEqual(group.tolist(), [0, 1, 0, 0])
+        self.same(distinct.T.toarray()[group], same.toarray())
+        same.data[3] += 1e-10                               # equal to nine digits only: kept apart
+        self.assertEqual(mf._distinct_rows(same)[1].shape, (3, 4))
+        self.assertEqual(X.estimated_nnz(self.N), X.explicit_nnz())
+        few = mf.DisplacementSM(self.cs, self.u, self.NS[:, :4])
+        for limit, op, want in (("2", few, False), ("inf", few, False), ("0", few, True),
+                                ("0", mf.DisplacementSM(self.cs, self.u), False)):
+            with mock.patch.dict(os.environ, PHEASY_SM_REDUCE_GB=limit):
+                self.assertEqual(mf.store_reduced(op, np.float64), want)
+        # without the setting: only from the fifth order on, whatever the size
+        few.shape = (10 ** 6, 40)
+        with mock.patch.dict(os.environ), mock.patch.object(few, "estimated_nnz", lambda: 1e9):
+            os.environ.pop("PHEASY_SM_REDUCE_GB", None)
+            top = max(few.terms, key=lambda t: t.order)
+            self.assertLess(top.order, 5)
+            self.assertFalse(mf.store_reduced(few, np.float64))
+            with mock.patch.object(top, "order", 5):
+                self.assertTrue(mf.store_reduced(few, np.float64))
+                os.environ["PHEASY_SM_REDUCE_GB"] = "inf"
+                self.assertFalse(mf.store_reduced(few, np.float64))
+        self.assertEqual(mf.basis_id(self.NS), mf.basis_id(self.NS.tocoo()))
+        self.assertNotEqual(mf.basis_id(self.NS), mf.basis_id(2 * self.NS))
+
     def fit(self, method, A, **env):
         """Coefficients and results; folds are whole configurations, the truth is sparse."""
         X = (self.SM @ self.NS[:, :24]).toarray()

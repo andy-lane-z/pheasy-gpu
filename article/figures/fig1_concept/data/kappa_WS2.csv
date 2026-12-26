@@ -1,0 +1,11 @@
+# Monolayer WS2, constants of pheasy-gpu; rows of ../fig2_validation/data/kappa_T.csv.
+T_K,kappa
+100.0,1082.24
+200.0,380.55
+300.0,247.00
+400.0,187.22
+500.0,152.13
+600.0,128.67
+700.0,111.73
+800.0,98.87
+900.0,88.73

@@ -7,6 +7,9 @@ name = "pheasy-gpu"
 version = "0.0.2"
 description = "GPU-accelerated force-constant extraction from finite displacements via compressive sensing (PyTorch/CUDA backend for pheasy)"
 requires-python = ">=3.9"
+classifiers = [
+    "License :: OSI Approved :: GNU General Public License v3 (GPLv3)",
+]
 dependencies = [
     "numpy>=1.22",
     "scipy>=1.8",

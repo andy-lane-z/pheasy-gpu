@@ -1,0 +1,18 @@
+# Not drawn; quoted in Section 4.4. Silicon example of the official pheasy repository (4 x 4 x 4 supercell, 128 atoms), FC3 cutoff 7.2 A, 716 free
+# constants (44 harmonic), fitted to configurations 1-8. The same matrix and forces for every code.
+# code: pheasy = official development version 555e64a (A-LASSO, standardized, 20 penalties 1e-7..1e-3, 4 folds);
+#   hiPhive = its regression library trainstation 1.2 (rfe, adaptive-lasso, ardr; default settings);
+#   pheasy-gpu = this repository (grouped 4-fold cross-validation, harmonic constants never removed).
+# kept: number of nonzero constants. heldout_pct: relative force error on configurations 9 and 10.
+# kappa_W_mK: phono3py 4.15.0, 300 K, 15 x 15 x 15 mesh, relaxation-time approximation. kappa_9: the same on 9 x 9 x 9.
+# The same fits against a known answer: selection_known.csv.
+method,code,kept,heldout_pct,kappa_W_mK,kappa_9
+ALASSO,pheasy-gpu,301,0.2440,103.50,96.84
+ALASSO,pheasy,245,0.2404,111.50,103.26
+ALASSO,hiPhive,118,0.2387,112.42,103.55
+RFE-OLS,pheasy-gpu,182,0.2507,98.13,93.09
+RFE-OLS,hiPhive,156,0.2478,101.09,95.47
+RFE-OLS-TSQR,pheasy-gpu,312,0.2591,93.89,87.68
+ARDR,pheasy-gpu,662,0.2477,103.34,96.13
+OLS,pheasy-gpu,716,0.2666,91.51,85.17
+OLS,pheasy,716,0.2666,91.51,85.17

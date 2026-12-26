@@ -287,7 +287,7 @@ class ResidentRowViewTransposeTest(unittest.TestCase):
         self.assertEqual(pristine.results["execution_backend"],
                          cached.results["execution_backend"])
         self.assertEqual(cached.results["execution_backend"],
-                         "cpu_iterative_fista")
+                         "cpu_active_set")
         np.testing.assert_array_equal(np.asarray(cached.results["coef"]),
                                       np.asarray(pristine.results["coef"]))
 

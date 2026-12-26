@@ -1,0 +1,8 @@
+# Stages of Figure 3a that a program would need too long for, estimated from its own rate. Used only while the stage is not finished.
+# Si-6th, sensing matrix (-d) of the official development version: its routine (build_all_sensing_matrix) was timed for all 64 configurations on
+# 1,000 to 2,000 evenly spaced clusters of each order up to the fifth and 200 to 400 of the sixth, two to four times (25 and 26 December 2026, one
+# core, otherwise idle machine). There are 8,256, 25,472, 39,808, 50,304, 80,768 clusters of order 2 to 6.
+# The speed of this shared machine varies, so the fastest time per cluster of each order is used: 0.1, 0.5, 2.8, 17.7, 251.6 ms.
+# The slowest (0.1, 0.6, 4.2, 22.2, 428.4 ms) would give 10.0 h instead of 5.9 h.
+case,program,stage,seconds,how
+Si-6th,dev,d,21337,from the fastest measured time per cluster (252 ms at the sixth order); fit not run

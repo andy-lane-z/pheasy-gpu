@@ -1,0 +1,12 @@
+# Figure 3e and Table 2, lower half. Fit stage alone, MnIn2Se4 (c3 = 7.0 A), 8 configurations, 4,536 x 3,678 float64.
+# official_algorithm_s: what the official pheasy calls for the method (scikit-learn LinearRegression = LAPACK gelsd; coordinate descent),
+#   cpu_s: pheasy-gpu on the CPU. Both: dual EPYC 9755, exclusive node, pinned cores, fastest process x thread layout, median of
+#   three runs (dev/idle_baseline.py, run R11 of article/RUNS_NEEDED.md).
+# gpu_s: EMPTY until R11 is repeated on a host with idle cores. Best values so far, one RTX 3090 on a shared host: OLS 0.455,
+#   RIDGE 5.40, LASSO 15.7, ALASSO 21.0, RFE-OLS 2.74.
+method,official_algorithm_s,cpu_s,gpu_s
+OLS,3.92,0.780,
+RIDGE,,6.31,
+LASSO,272.6,20.4,
+ALASSO,772,26.8,
+RFE-OLS,,7.39,

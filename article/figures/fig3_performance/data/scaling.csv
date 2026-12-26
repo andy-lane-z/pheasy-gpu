@@ -1,0 +1,15 @@
+# Figure 3c. MnIn2Se4 (189 atoms, 45 configurations): time against the cutoff of the third order (Angstrom).
+# Same command lines for both programs, which took turns; ordinary least squares, all four stages (s, c, d, f: seconds), one run each;
+# peak_GB: largest peak memory of a stage. program: dev = official pheasy, development version 555e64a; ours = pheasy-gpu on the CPU;
+# gpu = on one card. Written by dev/scaling.py. Machine: 4 Intel Xeon cores at 2.1 GHz, 15 GB, no GPU, 26 December 2026.
+cutoff,free,program,s,c,d,f,peak_GB,status
+4,639,dev,5.19,3.54,7.40,11.22,1.55,
+5.2,1303,dev,7.29,9.55,15.28,17.54,2.13,
+6,1837,dev,7.90,13.57,20.05,23.12,2.45,
+7,3678,dev,13.93,32.32,37.43,48.35,4.12,
+8,6787,dev,27.35,53.40,66.05,172.67,7.27,
+4,639,ours,1.92,1.97,2.22,3.23,0.57,
+5.2,1303,ours,2.63,2.23,3.53,4.79,1.05,
+6,1837,ours,2.68,2.53,3.38,6.70,1.42,
+7,3678,ours,3.78,2.98,3.98,13.37,2.72,
+8,6787,ours,5.44,3.83,5.54,27.82,5.01,

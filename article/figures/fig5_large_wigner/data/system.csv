@@ -1,9 +1,0 @@
-# Figure 5 / Table 3. Same system as Figure 4 (copy name, formula, n_atom from
-# fig4_large_production/data/system.csv). q_mesh and T_K describe the Wigner runs (R6): the
-# naphthalene mesh of ref 25 and phono3py-gpu (9x13x9) at 300 K, no isotope scattering.
-key,value
-name,naphthalene
-formula,C10H8
-n_atom,432
-q_mesh,9x13x9
-T_K,300

@@ -132,7 +132,7 @@ class FistaToleranceTests(unittest.TestCase):
         amax = np.abs(b).max() / X.shape[0]
         a = 1e-4 * amax
         loose, aware = {}, {}
-        with warnings.catch_warnings():
+        with warnings.catch_warnings(), patch.dict(os.environ, PHEASY_ACTIVE_SET_MAX="0"):
             warnings.simplefilter("ignore")
             opt._fista_lasso(X, y, a, gram=(G, b), tol=1e-3, max_iter=4000, _info=loose,
                              warn_nonconvergence=False, auto_floor=False)
@@ -435,6 +435,9 @@ class GridExtensionTests(unittest.TestCase):
         ex = self.exact(alphas)
         self.assertAlmostEqual(alpha, float(alphas[int(np.argmin(ex))]), delta=1e-12)
 
+    def check_extended(self, decades):
+        self.assertGreater(decades, 0)
+
     def test_sklearn_dense_path_extends(self):
         with patch.dict(os.environ, {"PHEASY_CV_GROUP_SIZE": "6"}), \
                 contextlib.redirect_stdout(io.StringIO()):
@@ -443,7 +446,7 @@ class GridExtensionTests(unittest.TestCase):
             o.fit(self.Xs, self.y)
         self.check(o.results["alpha"], np.sort(o._model.alphas_))
         self.assertFalse(o.results["alpha_at_grid_edge"])
-        self.assertGreater(o.results["cv_selection"]["extended_decades"], 0)
+        self.check_extended(o.results["cv_selection"]["extended_decades"])
 
     def test_cpu_fista_path_extends(self):
         A = opt.TwoLevelSM(sp.csr_matrix(self.Xs), sp.eye(40, format="csr"))
@@ -468,7 +471,7 @@ class GridExtensionTests(unittest.TestCase):
                               ols_reference=True)
             m.fit(self.Xs, self.y)
         self.check(m.alpha_, m.alphas_)
-        self.assertGreater(m.cv_selection_["extended_decades"], 0)
+        self.check_extended(m.cv_selection_["extended_decades"])
 
     @_emulated
     def test_resident_path_extends(self):
@@ -485,7 +488,30 @@ class GridExtensionTests(unittest.TestCase):
                                       ols_reference=True)
             m.fit(A, self.y)
         self.check(m.alpha_, m.alphas_)
-        self.assertGreater(m.cv_selection_["extended_decades"], 0)
+        self.check_extended(m.cv_selection_["extended_decades"])
+
+
+class GridAboveAlphaMaxTests(GridExtensionTests):
+    """A grid that begins far above alpha_max: the validation error is flat there because every constant is
+    zero.  That must not be taken for the alpha -> 0 plateau, which ended the path and returned OLS."""
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.grid = cls.amax * np.logspace(-4, 3, 22)            # nine penalties above alpha_max
+
+    def check(self, alpha, alphas):
+        ex = self.exact(self.grid)
+        self.assertGreater(alpha, 0.0)
+        self.assertAlmostEqual(alpha, float(self.grid[int(np.argmin(ex))]), delta=1e-12)
+
+    def check_extended(self, decades):
+        self.assertEqual(decades, 0)
+
+    def test_plateau_is_still_found(self):
+        state = [None, 0]
+        steps = [opt._plateau_step(state, m, True, 1e-5) for m in (9., 9., 9., 9., 4., 2., 1., 1., 1.)]
+        self.assertEqual(steps, [False] * 8 + [True])
 
 
 if __name__ == "__main__":
