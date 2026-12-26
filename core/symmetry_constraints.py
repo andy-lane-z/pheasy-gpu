@@ -26,6 +26,7 @@ from .utilities import (
     permutation_places,
     permutation_rows,
     rotation_power,
+    surely_full_rank,
 )
 from pheasy_gpu.basic_io import logger
 
@@ -597,7 +598,11 @@ class SymmetryConstraints(object):
             import os as _os_nsr
             _rank_tol = float(_os_nsr.environ.get("PHEASY_NS_RANK_TOL", "1e-8"))
             _rank_maxcol = int(_os_nsr.environ.get("PHEASY_NS_RANK_MAXCOL", "5000"))
-            if _rank_tol > 0 and 1 < ns_mat.shape[1] <= _rank_maxcol:
+            if 0 < _rank_tol <= 1e-5 and 1 < ns_mat.shape[1] <= _rank_maxcol and surely_full_rank(ns_mat):
+                logger.info(
+                    "- [ns-rank] order {}: full column rank ({}), "
+                    "sigma_min/sigma_max > 1e-5".format(order, ns_mat.shape[1]))
+            elif _rank_tol > 0 and 1 < ns_mat.shape[1] <= _rank_maxcol:
                 _d = ns_mat.toarray() if spmat.issparse(ns_mat) else np.asarray(ns_mat)
                 _u, _sv, _vh = np.linalg.svd(_d, full_matrices=False)
                 _keep = int(np.sum(_sv > _sv[0] * _rank_tol))

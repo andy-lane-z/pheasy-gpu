@@ -9,6 +9,7 @@ __all__ = [
     "kron_product_sparse",
     "rref_dense",
     "null_space_dense",
+    "surely_full_rank",
     "eliminate_rows",
     "block_diag_sparse",
     "get_permutation_matrix",
@@ -468,6 +469,22 @@ def null_space_dense(mat, eps=1e-4):
 
     return null_space
 
+
+def surely_full_rank(mat, ratio=1e-5):
+    """True if the smallest singular value of a tall matrix is certainly above ratio times the largest.
+
+    One Cholesky factorization of the Gram matrix G instead of a singular value decomposition:
+    G - ratio**2 * max_i sum_j |G_ij| has a factor only if this holds, because the row sum bounds the
+    largest eigenvalue of G.  False means "not known": decompose the matrix then.
+    """
+    gram = mat.T.dot(mat)
+    gram = gram.toarray() if hasattr(gram, "toarray") else np.array(gram)
+    gram[np.diag_indices_from(gram)] -= ratio ** 2 * np.abs(gram).sum(axis=0).max()
+    try:
+        np.linalg.cholesky(gram)
+    except np.linalg.LinAlgError:
+        return False
+    return True
 
 
 def eliminate_rows(prod, ns, eps, thr=0.0):

@@ -13,6 +13,8 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
 
 import numpy as np
 import scipy.sparse as sp
@@ -20,7 +22,8 @@ import scipy.sparse as sp
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from core.utilities import eliminate_rows, null_space_dense                 # noqa: E402
+from core import optimizer as opt                                           # noqa: E402
+from core.utilities import eliminate_rows, null_space_dense, surely_full_rank  # noqa: E402
 
 C = {2: 6.0, 3: -5.0, 4: 8.0, 5: -9.0, 6: 40.0}      # eV/A^k of the bond polynomial
 
@@ -52,6 +55,18 @@ class NullSpace(unittest.TestCase):
         ns = null_space_dense(rows)
         self.assertEqual(ns.shape, (600, 593))
         self.assertLess(np.abs(rows @ ns).max(), 1e-6)
+
+    def test_rank_check_without_a_decomposition(self):
+        # certain only well above the ratio 1e-5; below it the caller decomposes the matrix
+        rng = np.random.default_rng(3)
+        left, _ = np.linalg.qr(rng.normal(size=(300, 120)))
+        right, _ = np.linalg.qr(rng.normal(size=(120, 120)))
+        for smallest, sure in ((1e-2, True), (1e-4, True), (1e-6, False), (1e-9, False), (0.0, False)):
+            sv = np.geomspace(1.0, 1e-2, 120)
+            sv[-1] = smallest
+            mat = left * sv @ right
+            self.assertEqual(surely_full_rank(mat), sure, smallest)
+            self.assertEqual(surely_full_rank(sp.csr_matrix(mat)), sure, smallest)
 
     def test_null_space_of_a_large_block_is_sparse(self):
         # x_i = +-x_j in pairs, as a mirror plane gives: one free constant for each pair
@@ -152,6 +167,27 @@ class SixthOrder(unittest.TestCase):
         log, rmse = self.fit(PHEASY_OLS_DIRECT="0")
         self.assertNotIn("solved directly", log)
         self.assertLess(rmse, 1e-6)
+
+
+class DirectOrIterative(unittest.TestCase):
+    """The choice of the OLS solver depends on the cost of both."""
+
+    def choice(self, rows, free, nnz, memory=64e9, **env):
+        A = opt.TwoLevelSM.__new__(opt.TwoLevelSM)
+        A.shape, A.SM_prime = (rows, free), SimpleNamespace(nnz=nnz)
+        clean = {k: v for k, v in os.environ.items() if not k.startswith("PHEASY_")}
+        with patch.dict(os.environ, dict(clean, **env), clear=True), \
+                patch.object(opt, "_available_memory_bytes", return_value=memory):
+            return opt._direct_ols(A)
+
+    def test_rule(self):
+        self.assertTrue(self.choice(25515, 3678, 52843590))         # MnIn2Se4, 7 A: 0.7e12 operations
+        self.assertTrue(self.choice(25515, 6787, 96157800))         # 8 A: 2.4e12, 24 s against 87 s of LSMR
+        self.assertFalse(self.choice(25515, 6787, 96157800, PHEASY_OLS_DIRECT="0"))
+        self.assertFalse(self.choice(25515, 6787, 96157800, PHEASY_OLS_ATOL="1e-8"))
+        self.assertFalse(self.choice(25515, 6787, 96157800, memory=4e9))
+        self.assertFalse(self.choice(25515, 6787, 10 ** 6))         # nearly empty: products cost nothing
+        self.assertFalse(self.choice(259200, 90569, 2700000000))    # naphthalene, 432 atoms
 
 
 if __name__ == "__main__":

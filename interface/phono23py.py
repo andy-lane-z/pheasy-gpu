@@ -281,18 +281,26 @@ def _write_blocks(fd, name, Phi, clusters, order, first_atoms, natoms):
                                 shape[:order]) for p, k in zip(perms, use)]
     which = np.repeat(np.arange(len(perms)), [len(k) for k in use])
     use, key = np.concatenate(use), np.concatenate(key)
-    chunk = key // natoms
+    chunk, last = np.divmod(key, natoms)
     by = np.argsort(chunk, kind="stable")
-    cut = np.flatnonzero(np.diff(chunk[by])) + 1
+    start = np.concatenate([[0], np.flatnonzero(np.diff(chunk[by])) + 1, [len(by)]])
 
-    def pack(part):
-        block = np.zeros((natoms, size))
-        for j in np.unique(which[part]):         # ascending: the first permutation comes last
-            q = part[which[part] == j]
-            block[key[q] % natoms] = values[use[q]].transpose(
-                (0,) + tuple(a + 1 for a in perms[j])).reshape(-1, size)
-        return np.unravel_index(chunk[part[0]], shape[:order - 1]), zlib.compress(block.tobytes(), 4)
+    def pack(lo, hi):
+        """The compressed chunks lo to hi; the first permutation is written last."""
+        part = by[start[lo]:start[hi]]
+        slot = np.repeat(np.arange(hi - lo), np.diff(start[lo:hi + 1]))
+        block = np.zeros((hi - lo, natoms, size))
+        for j in np.unique(which[part]):
+            m = which[part] == j
+            q = part[m]
+            block[slot[m], last[q]] = values[use[q]].transpose((0,) + tuple(a + 1 for a in perms[j])).reshape(-1, size)
+        return [zlib.compress(b, 4) for b in block]
 
+    n = len(start) - 1
+    many = max(1, min(256, 2 ** 24 // (natoms * size * 8)))              # chunks at a time, at most 16 MB
+    first = range(0, n, many)
     with ThreadPoolExecutor(min(8, os.cpu_count() or 1)) as pool:
-        for at, data in pool.map(pack, np.split(by, cut)):
-            ds.id.write_direct_chunk(at + (0,) * (order + 1), data)
+        for lo, packed in zip(first, pool.map(pack, first, [min(n, i + many) for i in first])):
+            for i, data in enumerate(packed):
+                at = np.unravel_index(chunk[by[start[lo + i]]], shape[:order - 1])
+                ds.id.write_direct_chunk(at + (0,) * (order + 1), data)

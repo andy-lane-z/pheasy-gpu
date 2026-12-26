@@ -23,7 +23,7 @@ also need dense matrices that grow with the square of the number of force consta
 "Fits without a sensing matrix in memory" in [`GPU.md`](GPU.md).
 
 **Fast sensing matrix (`-d`):** the matrix is built for all configurations at once, directly in
-sparse form, instead of configuration by configuration. 45 configurations of a 189-atom cell take
+sparse form, instead of configuration by configuration as in pheasy 0.0.2. 45 configurations of a 189-atom cell take
 1 s instead of 84 s on one core, 450 take 3 s; the matrix is the same to rounding (1e-16).
 `PHEASY_N_JOBS` sets the number of threads (default: the cores of the job, at most 16). The threads
 share one copy of the cluster space, so more of them do not need more memory.
@@ -31,7 +31,7 @@ share one copy of the cluster space, so more of them do not need more memory.
 **Fifth and sixth order:** the rotations of the clusters and the images of the atoms are looked up once, the sum rules
 are eliminated on the small matrix of the constraints instead of the whole basis, and `-d` stores the matrix after the
 symmetry reduction when that is much smaller (`PHEASY_SM_REDUCE_GB` in [`GPU.md`](GPU.md)). Silicon to sixth order
-(2,239 constants, an example of the pheasy paper) takes about two minutes and 5 GB on four cores.
+(2,239 constants, an example of the pheasy paper) takes a minute and a half and 5 GB on four cores.
 
 **Exact LASSO on the CPU:** LASSO and ALASSO with up to 6,000 nonzero constants are solved by an active set, to
 rounding, in a few linear solves per penalty instead of thousands of iterations (`PHEASY_ACTIVE_SET_MAX`).
@@ -41,9 +41,10 @@ rounding, in a few linear solves per penalty instead of thousands of iterations 
 time limit and it goes on from there, on the CPU and on the cards (`PHEASY_OLS_CHECKPOINT` and
 `PHEASY_FIT_CHECKPOINT` in [`GPU.md`](GPU.md)).
 
-**Small OLS fits are solved directly:** a fit whose matrix fits in memory and takes at most 2 × 10¹²
-operations is factorized instead of iterated. 3600 × 538 with constants up to sixth order: 2 s instead of 140 s
-on four cores. `PHEASY_OLS_DIRECT=0`, or any setting of the iterative solver, keeps the iterative one.
+**Small OLS fits are solved directly:** a fit whose matrix fits in memory is factorized instead of iterated when
+that takes at most 2 × 10¹² operations or less time than about 300 iterations. 3600 × 538 with constants up to
+sixth order: 2 s instead of 140 s on four cores. `PHEASY_OLS_DIRECT=0`, or any setting of the iterative solver,
+keeps the iterative one.
 
 This is a separate package named `pheasy_gpu` and a separate console command
 `pheasy-gpu`, so it can be installed alongside the original `pheasy` without

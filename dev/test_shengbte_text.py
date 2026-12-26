@@ -17,7 +17,7 @@ class ShengBTEText(unittest.TestCase):
         rng = np.random.default_rng(order)
         size, shape, natoms = 3 ** order, (3,) * order, 6
         s2u = np.column_stack([np.arange(natoms) // 3, np.arange(natoms) % 3])     # cell, atom of the cell
-        scell = SimpleNamespace(pmap=np.arange(3))
+        scell = SimpleNamespace(pmap=np.arange(3), scaled_positions=None)
         groups = [[0, 0, 0, 0], [0, 1, 1, 4], [0, 2, 3, 5], [3, 4, 4, 5]]
         phi, clusters, want = rng.standard_normal((2,) + shape), [], []
         phi[0, 0], phi[1, 1] = 0.0, -0.0
@@ -34,7 +34,7 @@ class ShengBTEText(unittest.TestCase):
                         tensor = get_permutation_tensor(atoms, list(at)).reshape(size, size) @ (gamma @ phi[i].ravel())
                         want.append((at, tensor))
 
-        def cells(at, cluster, _):
+        def cells(at, cluster, *_):
             # the places of the atoms in the cluster and a position that identifies them
             return np.argsort(np.argsort(at, kind="stable"), kind="stable"), np.outer(at[1:], [1.0, 0.5, -0.25])
 

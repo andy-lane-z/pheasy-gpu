@@ -1864,9 +1864,12 @@ def dense_product(A, B, dtype):
 
 def _direct_ols(A):
     """True when OLS on the stored two-level operator should form the matrix and
-    factorize it: it fits the dense budget above and the factorization takes at most
-    2e12 operations (tens of seconds).  Any explicit choice of an iterative solver or
-    of one of its options keeps the iterative solver."""
+    factorize it: it fits the dense budget above, and the factorization takes at most
+    2e12 operations (tens of seconds) or less time than 300 iterations of LSMR.  LSMR
+    needs hundreds to thousands; one iteration is two products with SM', 4 operations
+    per nonzero, at a speed about 36 times below that of the QR factorization (4 cores,
+    98 against 2.7 Gflop/s).  Any explicit choice of an iterative solver or of one of
+    its options keeps the iterative solver."""
     if type(A) is not TwoLevelSM or not os.environ.get("PHEASY_OLS_DIRECT", "1").strip().lower() in ("1", "true", "yes", "on"):
         return False
     if any(os.environ.get(k, "").strip() for k in (
@@ -1877,7 +1880,8 @@ def _direct_ols(A):
     if os.environ.get("PHEASY_OLS_CHECKPOINT", "ols_checkpoint.npz") != "ols_checkpoint.npz":
         return False                      # asked for by name, not run_pheasy's default
     m, n = A.shape
-    return m >= n and 2.0 * m * n * n <= 2e12 and _should_densify_sparse(A)
+    limit = max(2e12, 300 * 36 * 4.0 * (getattr(A.SM_prime, "nnz", None) or 0))
+    return m >= n and 2.0 * m * n * n <= limit and _should_densify_sparse(A)
 
 
 def _resident_lasso_requested():
