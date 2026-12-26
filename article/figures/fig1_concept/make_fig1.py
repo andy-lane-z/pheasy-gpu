@@ -18,6 +18,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "common"))
 import pgstyle as st  # noqa: E402
 import render  # noqa: E402
+from structures import poscar  # noqa: E402
 from icons import cpu, gpu, panel  # noqa: E402
 
 plt = st.plt
@@ -51,18 +52,18 @@ def cluster(ax, points, color, d=0.040, lw=1.3, z=5):
 
 def supercell(ax, x, y, w):
     """2 x 2 x 2 supercell of SrTiO3 with displacements (arrows; enlarged)."""
-    a = 3.905
+    cell, elements, frac = poscar("SrTiO3")
     el, pos = [], []
     for g in np.ndindex(3, 3, 3):
-        for e, q in (("Sr", (0, 0, 0)), ("Ti", (.5, .5, .5)), ("O", (.5, .5, 0)), ("O", (.5, 0, .5)), ("O", (0, .5, .5))):
+        for e, q in zip(elements, frac):
             p = np.array(g, float) + q
             if (p <= 2.001).all():
                 el.append(e)
-                pos.append(p * a)
+                pos.append(p @ cell)
     pos = np.array(pos)
     u = np.random.default_rng(12).normal(0, 0.62, pos.shape)
     s = render.crystal(el, pos, {("Ti", "O"): 2.2}, stick=0.15)
-    s.cell(np.eye(3) * a * 2, radius=0.05, color="#7b858f")
+    s.cell(cell * 2, radius=0.05, color="#7b858f")
     R = render.look((1, 0.46, 0.34))
     for i in np.argsort(-(pos @ R[2]))[:34]:
         d = u[i] - 0.7 * (u[i] @ R[2]) * R[2]

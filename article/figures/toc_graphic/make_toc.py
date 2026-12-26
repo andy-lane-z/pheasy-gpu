@@ -17,7 +17,7 @@ sys.path.insert(0, str(HERE.parent / "common"))
 import pgstyle as st  # noqa: E402
 import render  # noqa: E402
 from icons import gpu  # noqa: E402
-from structures import NAPHTHALENE, naphthalene  # noqa: E402
+from structures import naphthalene  # noqa: E402
 
 
 def main():
@@ -26,9 +26,9 @@ def main():
     m = st.read_meta(HERE / "data" / "toc_numbers.csv")
     fig = st.plt.figure(figsize=(W, H))
     ax = fig.add_axes([0, 0, 1, 1])
-    el, x, _ = naphthalene(HERE / "data" / "naphthalene_cell.csv")
+    cell, el, x, _ = naphthalene()
     s = render.crystal(el, x, {("C", "C"): 1.6, ("C", "H"): 1.2}, stick=0.13)
-    s.cell(NAPHTHALENE, repeat=(2, 3, 2), radius=0.06, color="#7b858f")
+    s.cell(cell, repeat=(2, 3, 2), radius=0.06, color="#7b858f")
     pic = s.render(render.look((0.42, 0.30, 1.0), up=(0, 1, 0)), px_per_A=36, haze=0.42)
     x0, x1, y0, y1 = pic.extent
     w = 1.30

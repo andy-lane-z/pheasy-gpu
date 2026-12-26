@@ -360,6 +360,9 @@ derived numbers are in this repository.
   - *Consequences.* Figure 2f shows the third curve, Section 4.1 explains it, and `dev/test_official_options.py` (`LayerRotation`) keeps the 142
     constants. Times, memory and every other comparison refer to the present development version and do not change; for silicon the paper and pheasy-gpu count the same 2,239
     constants. The authors of pheasy should hear of this before the paper is submitted.
+* **Crystal pictures from structure files.** The coordinates are now in `figures/common/crystals/*.vasp` (Si, NaCl, SrTiO3, WS2, MoS2, MnIn2Se4, naphthalene)
+  and no longer in the scripts; `common/render.py` draws them. The figures did not change (at most 1 of 255 color steps). Naphthalene is drawn
+  with the structure measured at 298 K; the calculations used the relaxed cell of ref 25 (8.09, 5.92, 8.62 Å, 124.6°).
 * **Outdated statements removed.** The product SM′·NS of MnIn2Se4 does not take 1,421 s any more but seconds, so Section 4.7 now gives the share of
   the stages before the fit (15 of 43 s at 8 Å). Section 2.3 no longer says that pheasy stores SM′ as a sparse matrix.
 * **GPU regression in other codes.** The sources of hiPhive 1.5, trainstation 1.2 and symfc 1.9.0 (PyPI) contain no GPU code; a web search found

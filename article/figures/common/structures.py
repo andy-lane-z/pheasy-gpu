@@ -1,87 +1,90 @@
-"""Pictures of the crystals that the figures show."""
+"""Pictures of the crystals that the figures show, from the POSCAR files in ./crystals (open them in VESTA to compare)."""
+from pathlib import Path
+
 import numpy as np
 
-import pgstyle as st
 import render
 
-A, B, C, BETA = 8.0348, 5.8899, 8.565, np.radians(123.59)
-NAPHTHALENE = np.array([[A, 0, 0], [0, B, 0], [C * np.cos(BETA), 0, C * np.sin(BETA)]])
+
+def poscar(name):
+    """Lattice (rows, Angstrom), elements and fractional coordinates of crystals/<name>.vasp."""
+    q = (Path(__file__).resolve().parent / "crystals" / f"{name}.vasp").read_text(encoding="utf-8").split("\n")
+    cell = float(q[1]) * np.array([r.split() for r in q[2:5]], float)
+    el = [e for e, n in zip(q[5].split(), q[6].split()) for _ in range(int(n))]
+    assert q[7].startswith("Direct")
+    return cell, el, np.array([r.split()[:3] for r in q[8:8 + len(el)]], float)
 
 
-def naphthalene(table, dim=(2, 3, 2)):
-    """Elements, positions (Angstrom) and molecule numbers of a supercell.
+def naphthalene(dim=(2, 3, 2)):
+    """Lattice, and elements, positions (Angstrom) and molecule numbers of a supercell.
 
-    table: CSV with the asymmetric unit, space group P2_1/a, molecules on inversion centers.
     The molecules are moved into the box that the cell edges draw.
     """
-    rows = st.read_table(table)
-    x = np.array([[float(r[k]) for k in "xyz"] for r in rows])
-    one = np.vstack([x, -x])
-    two = np.c_[0.5 - one[:, 0], 0.5 + one[:, 1], -one[:, 2]]
+    cell, e, f = poscar("naphthalene")
+    e = np.array(e)
+    half = np.zeros(len(e), int)                            # the first half of each element is one molecule
+    for s in set(e):
+        k = np.flatnonzero(e == s)
+        half[k[len(k) // 2:]] = 1
     el, pos, mol = [], [], []
     for n, g in enumerate(np.ndindex(*dim)):
-        for m, q in enumerate((one, two)):
-            el += [r["element"] for r in rows] * 2
-            pos.append((q + g + [0.25, 0.25, 0.5]) @ NAPHTHALENE)
-            mol += [2 * n + m] * len(q)
-    return el, np.vstack(pos), np.array(mol)
+        el += list(e)
+        pos.append((f + g + [0.25, 0.25, 0.5]) @ cell)
+        mol += list(2 * n + half)
+    return cell, el, np.vstack(pos), np.array(mol)
 
 
-def cubic(basis, a, bonded, view=(1, 0.34, 0.26), stick=0.17, scale=1.05, px=130, haze=0.15, edge=0.045):
-    """One cubic cell with the atoms on all of its faces. basis: [(element, fractional coordinates)]."""
+def cubic(name, bonded, view=(1, 0.34, 0.26), stick=0.17, scale=1.05, px=130, haze=0.15, edge=0.045):
+    """One cubic cell with the atoms on all of its faces."""
+    cell, elements, frac = poscar(name)
     el, x = [], []
-    for e, f in basis:
+    for e, f in zip(elements, frac):
         for g in np.ndindex(2, 2, 2):
-            p = np.asarray(f, float) + g
+            p = f + g
             if (p <= 1.001).all():
                 el.append(e)
-                x.append(p * a)
+                x.append(p @ cell)
     s = render.crystal(el, np.array(x), bonded, stick=stick, scale=scale)
-    s.cell(np.eye(3) * a, radius=edge)
+    s.cell(cell, radius=edge)
     return s.render(render.look(view), px_per_A=px, haze=haze)
 
 
-FCC = [(0, 0, 0), (0, .5, .5), (.5, 0, .5), (.5, .5, 0)]
-
-
 def silicon(px=130):
-    return cubic([("Si", f) for f in FCC] + [("Si", np.array(f) + 0.25) for f in FCC], 5.4332, {("Si", "Si"): 2.5}, px=px)
+    return cubic("Si", {("Si", "Si"): 2.5}, px=px)
 
 
 def nacl(px=130):
-    return cubic([("Cl", f) for f in FCC] + [("Na", (np.array(f) + (0.5, 0, 0)) % 1) for f in FCC], 5.64,
-                 {("Na", "Cl"): 2.9}, stick=0.10, scale=0.95, px=px)
+    return cubic("NaCl", {("Na", "Cl"): 2.9}, stick=0.10, scale=0.95, px=px)
 
 
 def srtio3(px=150):
-    return cubic([("Sr", (0, 0, 0)), ("Ti", (.5, .5, .5)), ("O", (.5, .5, 0)), ("O", (.5, 0, .5)), ("O", (0, .5, .5))],
-                 3.905, {("Ti", "O"): 2.1}, stick=0.13, scale=0.95, px=px, edge=0.035)
+    return cubic("SrTiO3", {("Ti", "O"): 2.1}, stick=0.13, scale=0.95, px=px, edge=0.035)
 
 
-def dichalcogenide(metal, a, dz, size=(4, 3), view=(0.22, -1, 0.5), px=90, haze=0.12):
-    """Monolayer patch. a: lattice constant, dz: height of the chalcogen atoms over the metal plane."""
-    v = np.array([[a, 0, 0], [-a / 2, a * 3 ** .5 / 2, 0]])
+def dichalcogenide(name, size=(4, 3), view=(0.22, -1, 0.5), px=90, haze=0.12):
+    """Patch of a monolayer; the metal atom is the first of the file."""
+    v, elements, frac = poscar(name)
+    p = (frac - frac[0]) @ v
     el, x = [], []
     for i in range(size[0]):
         for j in range(size[1]):
             o = i * v[0] + j * v[1] + ((j + 1) // 2) * v[0]
-            c = o + (v[0] + 2 * v[1]) / 3
-            el += [metal, "S", "S"]
-            x += [o, c + [0, 0, dz], c - [0, 0, dz]]
-    s = render.crystal(el, np.array(x), {(metal, "S"): 2.7}, stick=0.17)
+            el += elements
+            x += list(o + p)
+    s = render.crystal(el, np.array(x), {(elements[0], "S"): 2.7}, stick=0.17)
     return s.render(render.look(view), px_per_A=px, haze=haze)
 
 
 def ws2(**kw):
-    return dichalcogenide("W", 3.1882, 1.571, **kw)       # structure of the archive of the pheasy paper
+    return dichalcogenide("WS2", **kw)
 
 
 def mnin2se4(size=(5, 3), px=60):
     """One Se-In-Se-Mn-Se-In-Se layer of the cell in test/MnIn2Se4."""
-    p = np.array([[0, -2.349425, -13.195364], [-2.034662, 1.174713, -13.195364], [2.034662, 1.174713, -13.195364]])
+    p, elements, frac = poscar("MnIn2Se4")
     el, x = [], []
-    for e, f in (("Mn", 0), ("In", .2357334), ("In", .7642666), ("Se", .1289498), ("Se", .8710502), ("Se", .2994108), ("Se", .7005892)):
-        r = f * p.sum(0)
+    for e, f in zip(elements, frac):
+        r = f @ p
         r = r - np.rint(r[2] / p[0, 2]) * p[0]
         for i in range(size[0]):
             for j in range(size[1]):

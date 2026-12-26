@@ -21,7 +21,7 @@ figN_<name>/
 | `toc_graphic` | Sketch only. ACS does not accept AI-generated images as TOC graphic; the authors draw it. | |
 
 `common/` holds what the figures share: `pgstyle.py` (sizes, colors, axes), `render.py` (ball-and-stick pictures with
-numpy only), `icons.py` and `structures.py`.
+numpy only), `structures.py`, `icons.py`, and `crystals/*.vasp`, the structures that every crystal picture is drawn from (VESTA opens them).
 
 ## Rebuild
 

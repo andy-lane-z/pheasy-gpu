@@ -19,7 +19,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "common"))
 import pgstyle as st  # noqa: E402
 import render  # noqa: E402
-from structures import NAPHTHALENE, naphthalene  # noqa: E402
+from structures import naphthalene  # noqa: E402
 
 plt = st.plt
 GIB = 2 ** 30
@@ -31,7 +31,7 @@ def pale(c, f):
 
 
 def structure(ax, meta):
-    el, x, mol = naphthalene(HERE / "data" / "naphthalene_cell.csv", DIM)
+    cell, el, x, mol = naphthalene(DIM)
     R = render.look((0.42, 0.30, 1.0), up=(0, 1, 0))
     mid = x.mean(0)
     carbon = [i for i, e in enumerate(el) if e == "C"]
@@ -45,7 +45,7 @@ def structure(ax, meta):
         return st.OURS if near[i] and el[i] == "C" else "#d5e6f6" if near[i] else pale(c, 0.45) if el[i] == "C" else c
 
     s = render.crystal(el, x, {("C", "C"): 1.6, ("C", "H"): 1.2}, stick=0.13, color=color)
-    s.cell(NAPHTHALENE, repeat=DIM, radius=0.045, color="#7b858f")
+    s.cell(cell, repeat=DIM, radius=0.045, color="#7b858f")
     pic = s.render(R, px_per_A=62, haze=0.42)
     pic.draw(ax)
     c = pic.xy(x[i0])[0]

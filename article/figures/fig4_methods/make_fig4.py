@@ -18,6 +18,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "common"))
 import pgstyle as st  # noqa: E402
 import render  # noqa: E402
+from structures import poscar  # noqa: E402
 
 plt = st.plt
 UNIT = "$κ$ (W m$^{-1}$ K$^{-1}$)"
@@ -31,14 +32,13 @@ def layer(ax):
     """The layer from above, circles around one Mo atom; atoms outside the largest one are pale."""
     scan = st.read_table(HERE / "data" / "mos2_scan.csv")
     cut = sorted((float(r["cutoff_A"]), int(r["free_ifcs"])) for r in scan if r["method"] == "OLS")    # ARDR carries two more
-    a, dz = 3.14, 1.555
-    A = np.array([[a, 0, 0], [-a / 2, a * 3 ** .5 / 2, 0]])
-    el, x, mid = [], [], None
+    A, elements, frac = poscar("MoS2")
+    site = (frac - frac[0]) @ A
+    el, x = [], []
     for i in range(-4, 5):
         for j in range(-4, 5):
             o = i * A[0] + j * A[1]
-            c = o + (A[0] + 2 * A[1]) / 3
-            for e, p in (("Mo", o), ("S", c + [0, 0, dz]), ("S", c - [0, 0, dz])):
+            for e, p in zip(elements, o + site):
                 if np.linalg.norm(p[:2]) < 9.2:
                     el.append(e)
                     x.append(p)
