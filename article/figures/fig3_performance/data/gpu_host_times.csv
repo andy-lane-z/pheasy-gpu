@@ -1,0 +1,24 @@
+# Table 2. The examples of the official pheasy repository and MnIn2Se4, same command lines, one
+# program at a time, in turns (dev/official_examples.py). Seconds per stage: median of `runs` runs. peak_GB: largest
+# peak memory of the four stages. status: empty, or the stage at which the program stopped,
+# or how the time of a stage that was not finished was estimated.
+# Machine: 4 cores of an Intel Xeon E5-2680 v4 at 2.4 GHz and one GeForce RTX 3090 of a host with other users, 26 December 2026
+case,program,s,c,d,f,runs,peak_GB,status
+NaCl,0.0.2,3.68,2.33,3.27,2.48,3,0.14,
+NaCl,dev,3.33,2.98,2.32,2.72,3,0.24,
+NaCl,ours,2.62,2.62,2.77,3.23,3,0.18,
+NaCl,gpu,2.67,2.62,2.47,5.98,3,0.84,
+Si,0.0.2,14.21,4.89,64.34,12.33,3,0.44,
+Si,dev,13.87,5.48,10.00,13.76,3,0.80,
+Si,ours,4.18,3.17,4.23,6.33,3,0.35,
+Si,gpu,3.99,3.43,4.28,8.64,3,0.98,
+MnIn2Se4,0.0.2,16.01,20.12,351.34,31.97,3,2.19,
+MnIn2Se4,dev,14.01,15.91,25.89,40.55,3,2.12,
+MnIn2Se4,ours,5.28,5.99,5.69,12.21,3,1.09,
+MnIn2Se4,gpu,5.08,6.18,5.08,13.00,3,1.41,
+SrTiO3-4A,0.0.2,12.75,129.15,420.88,35.87,3,3.73,
+SrTiO3-4A,dev,11.55,56.20,247.79,19.44,3,2.25,
+SrTiO3-4A,ours,3.02,,4.28,6.64,3,1.10,no clean time for -c
+SrTiO3-4A,gpu,2.92,,4.33,8.59,3,1.56,no clean time for -c
+SrTiO3,ours,7.73,,10.54,406.98,3,4.33,no clean time for -c
+SrTiO3,gpu,7.63,,10.59,67.74,3,3.11,no clean time for -c

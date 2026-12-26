@@ -1,0 +1,27 @@
+# Not drawn; quoted in Section 4.1. Relative norm of the difference of the written force constants from those of the official
+# development version, or, where that version did not finish, from those shipped with the example
+# or in the archive of the pheasy paper (npj Comput. Mater. 2026, 12, 343).
+# Same runs as gpu_host_times.csv. rmse: force error of the fit reported by each program.
+# SrTiO3: the shipped second-order constants lack the dipole-dipole part, so fc2 is empty; after
+# subtracting that part (long_range.py of the official code) from ours the difference is 1.91e-2.
+# Two scikit-learn LASSO fits with the settings of that example that differ only in the random seed
+# are 6.4e-2 (fc3) and 4.4e-1 (fc4) apart.
+case,program,rmse_eV_per_A,reference,fc2,fc3,fc4
+NaCl,0.0.2,0.00019326111287438702,dev,8.27e-08,,
+NaCl,dev,0.00019326109689892163,dev,0.00e+00,,
+NaCl,ours,0.00019326109689892163,dev,1.63e-15,,
+NaCl,gpu,0.00019326109689892144,dev,1.51e-15,,
+Si,0.0.2,0.0006716612894118213,dev,8.27e-08,8.27e-08,
+Si,dev,0.0006716612338914207,dev,0.00e+00,0.00e+00,
+Si,ours,0.000671661233891419,dev,3.32e-15,1.61e-14,
+Si,gpu,0.0006716612338914144,dev,3.40e-15,1.62e-14,
+MnIn2Se4,0.0.2,0.0009454251465756962,dev,1.64e-10,3.44e-10,
+MnIn2Se4,dev,0.0009454251464123408,dev,0.00e+00,0.00e+00,
+MnIn2Se4,ours,0.0009454251465790485,dev,1.64e-10,3.59e-10,
+MnIn2Se4,gpu,0.0009454251465790479,dev,1.64e-10,3.59e-10,
+SrTiO3-4A,0.0.2,0.03587505415091758,dev,8.59e-03,5.98e-03,7.34e-02
+SrTiO3-4A,dev,0.03631403168316015,dev,0.00e+00,0.00e+00,0.00e+00
+SrTiO3-4A,ours,0.03565500517777981,dev,1.45e-02,6.16e-03,1.59e-01
+SrTiO3-4A,gpu,0.035655005177779815,dev,1.45e-02,6.16e-03,1.59e-01
+SrTiO3,ours,0.006970408047803396,shipped,,2.30e-02,1.61e-01
+SrTiO3,gpu,0.006970408047807416,shipped,,2.30e-02,1.61e-01

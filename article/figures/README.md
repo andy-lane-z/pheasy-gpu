@@ -34,7 +34,7 @@ python article/figures/build_all.py fig4
 To refresh the data from raw results (not needed to redraw), see the top of each `prepare_data.py`:
 
 ```bash
-python article/figures/fig3_performance/prepare_data.py "CPU, cores, GPU, date" <output directory of dev/official_examples.py>
+python article/figures/fig3_performance/prepare_data.py "CPU, cores, date" <output directory of dev/official_examples.py>
 ```
 
 ```bash
@@ -48,8 +48,8 @@ appears as soon as its rows are in the CSV file.
 
 | Run | File | What appears |
 |---|---|---|
-| R5a | `fig3_performance/data/official_times.csv`, program `gpu` | dark blue bars in a and b |
-| R11 | `fig3_performance/data/single_fits.csv`, column `gpu_s` | dark blue bars in e |
+| R5a, last part | `fig3_performance/data/orders.csv`, program `gpu` | the GPU line in d |
+| R5a, last part | `fig3_performance/data/gpu_host_times.csv` (`prepare_data.py --gpu-host`) | the SrTiO3 rows of Table 2; not drawn |
 | R13 | `fig4_methods/data/mos2_scan.csv` | same panels, new values |
 | R6, R7 | `fig5_naphthalene/data/kappa_vs_nconf.csv` | bars for 400 and 800 supercells in d |
 | R6 | `fig5_naphthalene/data/kappa_T.csv` | the temperature dependence of the fits in c (300 K now) |

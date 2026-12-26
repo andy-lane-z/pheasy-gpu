@@ -96,8 +96,9 @@ def panels_problems(ax, bx, cases):
         for i in range(1, len(cases)):
             a.axvline(i - 0.5, color=st.HAIR, lw=0.5, zorder=0)
         st.bare(a)
-    h = [plt.Rectangle((0, 0), 1, 1, fc=STYLE[p][1]) for p in progs]
-    ax.legend(h, [STYLE[p][0] for p in progs], loc="upper left", handlelength=1.0, handleheight=0.8, fontsize=st.FS)
+    label = dict((p, STYLE[p][0]) for p in progs)
+    label.setdefault("gpu", "pheasy-gpu, fit on one GPU (panels c, e)")
+    ax.legend([plt.Rectangle((0, 0), 1, 1, fc=STYLE[p][1]) for p in label], list(label.values()), loc="upper left", handlelength=1.0, handleheight=0.8, fontsize=st.FS)
 
 
 def pictures(fig, ax, cases, y, h):
@@ -150,7 +151,13 @@ def panel_growth(ax, table, key, xlabel, lo, hi, note):
     clock(ax, lo, hi)
     j = len(x) // 2
     ax.annotate("pheasy", (x[j], a[j]), xytext=(-2, 7), textcoords="offset points", ha="right", va="bottom", color=st.INK2)
-    ax.annotate("pheasy-gpu", (x[j], b[j]), xytext=(4, -7), textcoords="offset points", ha="left", va="top", color=st.OURS)
+    if "gpu" not in line:
+        ax.annotate("pheasy-gpu", (x[j], b[j]), xytext=(4, -7), textcoords="offset points", ha="left", va="top", color=st.OURS)
+        return
+    g = line["gpu"][1]
+    ax.annotate("pheasy-gpu", (x[0], b[0]), xytext=(-2, -7), textcoords="offset points", ha="left", va="top", color=st.OURS)
+    ax.annotate("one GPU\n" + factor(a[-1] / g[-1]), (x[-1], g[-1]), xytext=(3, -8), textcoords="offset points", ha="right", va="top",
+                color=STYLE["gpu"][1], fontweight="bold", linespacing=1.1)
 
 
 def panel_fit(ax):
@@ -166,8 +173,9 @@ def panel_fit(ax):
                 continue
             x = i + (j - (len(series) - 1) / 2) * w
             ax.bar(x, v, w * 0.92, color=c, lw=0, zorder=2)
-            ax.text(x, v * 1.15, st.fmt_time(v) if j == 0 else factor(float(rows[m]["official_algorithm_s"]) / v), ha="center", va="bottom",
-                    fontsize=st.SMALL if j == 0 else st.FS, color=st.INK if j == 0 else c, fontweight="normal" if j == 0 else "bold")
+            shift = (0, 0, 0.05)[j] if len(series) == 3 else 0
+            ax.text(x + shift, v * 1.15, st.fmt_time(v) if j == 0 else factor(float(rows[m]["official_algorithm_s"]) / v), ha="center", va="bottom",
+                    fontsize=st.SMALL, color=st.INK if j == 0 else c, fontweight="normal" if j == 0 else "bold")
     ax.set(ylabel="Time of the fit", xlim=(-0.58, len(ms) - 0.42))
     clock(ax, 0.3, 5e3)
     ax.set_xticks(range(len(ms)), ms)
