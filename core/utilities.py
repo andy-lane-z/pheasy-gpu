@@ -23,8 +23,10 @@ __all__ = [
     "manifest_value",
 ]
 
+import contextlib
 import numbers
 import itertools
+import threading
 from copy import deepcopy
 from collections import deque
 
@@ -353,6 +355,37 @@ def generate_uniform_grid(grid_size):
     grid = np.where(grid >= 0.5, grid - 1.0, grid)
 
     return grid
+
+
+class OneBlasThread:
+    """BLAS on one thread: for many small matrices, or while the work is spread over threads.
+
+    Counted, because CV folds may run at the same time: only the first one in and the
+    last one out touch the setting.
+    """
+
+    def __init__(self):
+        self.lock, self.users, self.limit = threading.Lock(), 0, None
+        try:
+            from threadpoolctl import ThreadpoolController
+            self.ctl = ThreadpoolController()
+        except Exception:
+            self.ctl = None
+
+    @contextlib.contextmanager
+    def __call__(self):
+        with self.lock:
+            self.users += 1
+            if self.users == 1 and self.ctl is not None:
+                self.limit = self.ctl.limit(limits=1)
+        try:
+            yield
+        finally:
+            with self.lock:
+                self.users -= 1
+                if self.users == 0 and self.limit is not None:
+                    self.limit.restore_original_limits()
+                    self.limit = None
 
 
 def rref_dense(mat, eps=1e-4):
